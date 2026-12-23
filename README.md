@@ -1,16 +1,21 @@
 # wallroofer
 
-**wallroofer** turns building footprints and a sparse airborne point cloud into textured 3D buildings with roofs, windows, doors, overhangs and drainpipes. It writes glTF tiles that a game engine such as Godot can load directly.
+**wallroofer** is a fork of [roofer](https://github.com/3DBAG/roofer) by 3DBAG, with the main difference being that wallroofer not only makes roof shapes but also makes the resulting building models have textures, windows, doors, overhangs and drainpipes (the latter not being implemented yet).
 
-It is a fork of [roofer](https://github.com/3DBAG/roofer) by 3DBAG and is used the same way: a point cloud and footprints go in, buildings come out.
+Roofer only works with quite dense point cloud data, but wallroofer accepts much sparser data and is confirmed to produce acceptable results from building footprints accompanied by a point cloud with 0,5pts/m2 density. The utility/program is designed to be used with airborne point clouds from Maanmittauslaitos (The National Land Survey of Finland). Wallroofer writes currently / by default glTF tiles that a game engine such as GODOT can load directly.
 
-![Buildings generated from a 0.5 points/m² point cloud](wallroofer/docs/img/tile.jpg)
+This project is related to my other project: [historical_city_model](https://github.com/saabismi/historical_city_model)
 
+![Buildings generated from a 0.5 points/m² point cloud](wallroofer/previews/2026-12-23_four_tiles_v2/v3_tile_4_5_overview.png)
+
+Use it with the same command that you would use roofer (this is to be changed later for clarity reasons):
 ```shell
 roofer pointcloud.laz footprints.gpkg output
 ```
 
-## Highlights
+Disclaimer: the making of this roofer fork has involved extensive use of AI. Some people have mixed or negative feelings towards things made with AI but for me it is an incredible tool that allows me to progress with projects that I have been dreaming of making for some 10 years already (modeling the area of Tapiola and Otaniemi as they were in the early 2000s, before they faced extensive demolition and new construction as well as trees being cut).
+
+## Highlights (AI written)
 
 - Works with sparse national lidar, such as the National Land Survey of Finland's 0.5 points/m² data.
 - Fits clean flat, shed, gable and hip roofs. Stray points from trees do not turn into towers.
@@ -18,7 +23,7 @@ roofer pointcloud.laz footprints.gpkg output
 - Marks what was measured and what was assumed, with a confidence for each feature.
 - Lets you change one building by hand, or replace it with your own model.
 
-## Documentation
+## Documentation (AI written)
 
 - [Usage](wallroofer/docs/usage.md): installing, running, the config file, and changing the result
 - [How it works, and how it differs from roofer](wallroofer/docs/how-it-works.md)
