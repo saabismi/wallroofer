@@ -1,0 +1,45 @@
+{
+ "id": "17_vesitorni",
+ "title": "Water tower on pillars",
+ "years": "1960-1979",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 24,
+   "d": 24,
+   "wall": "concrete_bare",
+   "roof": {
+    "type": "flat",
+    "material": "felt_grey",
+    "pitch": 0,
+    "overhang": 0,
+    "thickness": 0.2,
+    "trim": "concrete_light"
+   },
+   "storeys": 5,
+   "storey_h": 3.5,
+   "plinth": 0.3,
+   "windows": null,
+   "water_tower": {
+    "tank_bottom": 30,
+    "tank_top": 42,
+    "tank_wall": "concrete_boards",
+    "funnel": 4,
+    "shaft_radius": 3.5,
+    "pillar": [1.1, 1.8],
+    "arch": 2.0,
+    "house_share": 0.74,
+    "house_top": 19,
+    "storey_h": 3.5,
+    "window": "ribbon",
+    "door": "glass",
+    "stairs": {"width": 5.0, "depth": 4.0, "above": 1.0, "bearing": null},
+    "rooms": [
+     {"radius": 4.0, "height": 4.0, "material": "concrete_light"}
+    ]
+   }
+  }
+ ],
+ "site": {"entrance": null}
+}

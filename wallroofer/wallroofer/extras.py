@@ -6,16 +6,19 @@ level, which is `ground` in report.json.
 import math
 
 import numpy as np
+import shapely
 from shapely.geometry import Polygon
 
 from .geometry import triangles
 
 SIDES = 16
+SECTOR = 7.5            # degrees in one straight piece of an auditorium
+EDGE = 0.4              # thickness of its side walls
 
 
 def add(mesh, items, middle, ground, library):
     """Draw the items into a mesh whose origin is the map point `middle` at height zero."""
-    draw = dict(chimney=chimney, pipe=pipe, block=block, panel=panel)
+    draw = dict(chimney=chimney, pipe=pipe, block=block, panel=panel, auditorium=auditorium)
     for i, item in enumerate(items):
         kind = item.get("kind")
         if kind not in draw:
@@ -25,6 +28,17 @@ def add(mesh, items, middle, ground, library):
                        item, lambda p: np.asarray(p, float) - middle, library)
         except KeyError as e:
             raise ValueError(f"extras: item {i + 1} ({kind}) needs {e}") from e
+
+
+def instead_of(items):
+    """The area in map coordinates where these things stand in the place of the building's own walls and roof, or None."""
+    areas = []
+    for item in items or []:
+        if item.get("kind") == "auditorium":
+            stops, _ = sectors(item)
+            outer = [(reach(item, a, b), a, b) for a, b in zip(stops, stops[1:])]
+            areas += [Polygon([item["at"]] + [np.array(item["at"]) + r * direction(d) for d in (a, b)]) for r, a, b in outer]
+    return shapely.union_all(areas, grid_size=0.001) if areas else None
 
 
 def known(material, library):
@@ -62,6 +76,90 @@ def chimney(face, item, local, _):
             uv = [(0, lo), (s["depth"], lo), (s["depth"], hi), (0, hi)]
             face(quad, uv, s["material"])
             face(quad[::-1], uv[::-1], s["material"])
+
+
+def direction(degrees):
+    return np.array((math.cos(math.radians(degrees)), math.sin(math.radians(degrees))))
+
+
+def sectors(item):
+    """Angles where the straight pieces of an auditorium meet, and its usual outer radius."""
+    a, b = item["from"], item["to"]
+    fixed = [a] + sorted(q[0] for q in item.get("shorter", []) if a < q[0] < b) + [b]
+    stops = [a]
+    for p, q in zip(fixed, fixed[1:]):
+        stops += list(np.linspace(p, q, max(1, round((q - p) / SECTOR)) + 1)[1:])
+    return stops, item["profile"][-1][0]
+
+
+def reach(item, a, b):
+    """Outer radius between two angles. shorter: [angle, radius] applies from `from` up to that angle."""
+    return next((r for angle, r in sorted(item.get("shorter", [])) if b <= angle + 1e-6), item["profile"][-1][0])
+
+
+def auditorium(face, item, local, library):
+    """A fan-shaped hall whose roof rises from the middle outwards in curved rows.
+
+    profile: [radius, height, material up to the next point], from the inner edge to the outer one.
+    side_top: [radius, height] along the top of the two straight side walls.
+    """
+    c, stops, low = local(item["at"]), sectors(item)[0], item["bottom"]
+    at = lambda d, r, z: (*(c + direction(d) * r), z)
+    for a, b in zip(stops, stops[1:]):
+        out, line = reach(item, a, b), [list(q) for q in item["profile"]]
+        while line[-2][0] >= out:
+            line.pop()
+        if line[-1][0] > out:
+            (r0, z0, *_), (r1, z1, *_) = line[-2:]
+            line[-1] = [out, z0 + (z1 - z0) * (out - r0) / (r1 - r0)]
+        run = 0.0                                               # along the profile, for the textures
+        turn = math.radians(b - a)
+        for (r0, z0, mat), (r1, z1, *_) in zip(line, line[1:]):
+            step, w = math.hypot(r1 - r0, z1 - z0), turn * (r0 + r1) / 2
+            whole = library.materials[known(mat, library)]["group"] == "opening"
+            u = math.radians(a) * (r0 + r1) / 2
+            uv = [(0, 0), (1, 0), (1, 1), (0, 1)] if whole else [(-u - w, run), (-u, run), (-u, run + step), (-u - w, run + step)]
+            face([at(b, r0, z0), at(a, r0, z0), at(a, r1, z1), at(b, r1, z1)], uv, mat)
+            run += step
+        r, z = line[-1][:2]                                     # the curved outer wall, up to a low edge
+        u, w, top = math.radians(a) * r, turn * r, z + 0.15
+        face([at(a, r, low), at(b, r, low), at(b, r, top), at(a, r, top)], [(u, low), (u + w, low), (u + w, top), (u, top)], item["material"])
+        face([at(b, r - 0.3, z - 0.3), at(a, r - 0.3, z - 0.3), at(a, r - 0.3, top), at(b, r - 0.3, top)],
+             [(0, 0), (w, 0), (w, 0.4), (0, 0.4)], item["trim"])
+        face([at(a, r - 0.3, top), at(a, r, top), at(b, r, top), at(b, r - 0.3, top)], [(0, 0), (0, 0.3), (w, 0.3), (w, 0)], item["trim"])
+        after = [reach(item, *q) for q in zip(stops, stops[1:]) if q[0] == b]
+        if after and abs(after[0] - out) > 0.01:                # the roof reaches further on one side: a wall between
+            near, far = sorted((out, after[0]))
+            z0, z1 = (float(np.interp(q, *zip(*[t[:2] for t in item["profile"][-2:]]))) for q in (near, far))
+            pts = [at(b, near, low), at(b, far, low), at(b, far, z1 + 0.15), at(b, near, z0 + 0.15)]
+            uv = [(near, low), (far, low), (far, z1), (near, z0)]
+            face(pts if after[0] > out else pts[::-1], uv if after[0] > out else uv[::-1], item["material"])
+        r, z = line[0][:2]
+        if z > low + 0.01:
+            w = turn * r
+            face([at(b, r, low), at(a, r, low), at(a, r, z), at(b, r, z)], [(0, low), (w, low), (w, z), (0, z)], item["material"])
+    tops = item["side_top"]
+    for angle, into in ((stops[0], 1), (stops[-1], -1)):
+        d, end = direction(angle), reach(item, angle, stops[1]) if into > 0 else item["profile"][-1][0]
+        n = np.array((-d[1], d[0])) * into * EDGE               # towards the hall
+        radii = [q[0] for q in tops if q[0] < end - 0.01] + [end]
+        points = [(r, float(np.interp(r, *zip(*tops)))) for r in radii]
+        spot = lambda r, z, k: (*(c + d * r + n * k), z)
+
+        def flat(pts, uv, mat):                                 # the same drawing, mirrored for the other side
+            face(pts[::-1] if into < 0 else pts, uv[::-1] if into < 0 else uv, mat)
+        for (r0, z0), (r1, z1) in zip(points, points[1:]):
+            flat([spot(r0, low, 0), spot(r1, low, 0), spot(r1, z1, 0), spot(r0, z0, 0)],
+                 [(r0, low), (r1, low), (r1, z1), (r0, z0)], item["material"])
+            flat([spot(r1, low, 1), spot(r0, low, 1), spot(r0, z0, 1), spot(r1, z1, 1)],
+                 [(-r1, low), (-r0, low), (-r0, z0), (-r1, z1)], item["material"])
+            L = math.hypot(r1 - r0, z1 - z0)
+            flat([spot(r0, z0, 0), spot(r1, z1, 0), spot(r1, z1, 1), spot(r0, z0, 1)], [(0, 0), (L, 0), (L, EDGE), (0, EDGE)], item["trim"])
+        rim = float(np.interp(end, *zip(*[q[:2] for q in item["profile"][-2:]]))) + 0.15       # the outer wall reaches up to here
+        for (r, z), (p, q), foot in ((points[0], (1, 0), low), (points[-1], (0, 1), rim)):
+            if z > foot:
+                flat([spot(r, foot, p), spot(r, foot, q), spot(r, z, q), spot(r, z, p)],
+                     [(0, foot), (EDGE, foot), (EDGE, z), (0, z)], item["material"])
 
 
 def pipe(face, item, local, _):

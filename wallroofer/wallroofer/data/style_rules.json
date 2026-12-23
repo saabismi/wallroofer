@@ -1,6 +1,16 @@
 {
- "_help": "The first rule whose conditions all hold picks the style. class_starts: MTK LUOKKA; length and height in metres; area in square metres; pitch in degrees; storeys as estimated from the wall height.",
+ "_help": "The first rule whose conditions all hold picks the style. class_starts: MTK LUOKKA; length and height in metres; area in square metres; pitch in degrees; storeys as estimated from the wall height; roundness is 1 for a circle; measured is 1 if the point cloud shows the roof, else 0.",
  "rules": [
+  {
+   "when": {
+    "min_roundness": 0.95,
+    "min_area": 500,
+    "max_measured": 1
+   },
+   "style": "17_vesitorni",
+   "why": "large round building with no roof points: too tall for the point cloud",
+   "confidence": 0.3
+  },
   {
    "when": {
     "class_starts": [

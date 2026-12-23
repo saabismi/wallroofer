@@ -42,6 +42,8 @@ wallroofer -c wallroofer/examples/otaniemi.toml --tile 4_5 output     # one 150 
 wallroofer -c wallroofer/examples/otaniemi.toml output                # everything
 ```
 
+If a building cannot be built, for example because of a mistake in its file, it is left out and the run continues. The last lines of the output list the buildings that were left out, and the reason is in the report.
+
 If a run stops midway, start it again with the same command. It builds everything again from the start, so no tile is left from the interrupted run. Your edits in `buildings` are kept.
 
 Your edits to single buildings are in `buildings` inside the output folder. To use them in a new output folder, copy `buildings` there first.
@@ -103,7 +105,7 @@ robocopy output\tiles ..\Godot_projects\tapio-ota-viewer\tiles_wallroofer /E
 
 Drag `report.gpkg` into QGIS. It has two layers, already coloured:
 
-- `buildings`: one footprint per building, coloured by `status`. Red means "check first", and `why` gives the reason: the roof fits the points badly, a roof was measured too close to the ground, the style is a weak guess, or the entrance faces a highway. Orange means that the roof is partly or fully assumed because there were few points or none. Green means that the roof fits the points. `assumed` lists what was not measured, `edited` marks buildings you have changed, and `file` is the file to edit.
+- `buildings`: one footprint per building, coloured by `status`. Red means "check first", and `why` gives the reason: the roof fits the points badly, a roof was measured too close to the ground, the style is a weak guess, or the entrance faces a highway. Orange means that the roof is partly or fully assumed because there were few points or none. Green means that the roof fits the points. Purple means that the building was left out because of an error, which is in `why`. `assumed` lists what was not measured, `edited` marks buildings you have changed, and `file` is the file to edit.
 - `roof_parts`: every roof part with its shape, pitch, heights and fit.
 
 Green says nothing about windows, doors and colours. They are always assumed unless you set them. Each run replaces the report, and it covers only the tiles of that run. Close the layers in QGIS before running again.
@@ -129,9 +131,18 @@ Red plank walls get white windows and doors. To keep the style's own colours in 
 
 The roof shape normally comes from the point cloud. To choose it yourself, set `"parts.0.roof.type"` to `flat`, `shed`, `gable` or `hip`, and `"parts.0.roof.pitch"` in degrees. The whole building then gets one roof of that shape at the measured height. A `hip` roof on a square building is a pyramid.
 
-Two more entries in the same file are for buildings that need to look like one particular building. All plan coordinates are map coordinates, and heights are metres above `ground` in `report.json`.
+More entries in the same file are for buildings that need to look like one particular building. All plan coordinates are map coordinates, and heights are metres above `ground` in `report.json`.
 
 `outline` is a list of corners that replaces the footprint, for example `[[379549.1, 6674330.2], ...]`.
+
+`roofs` is a list of roof parts drawn by hand, for example to leave ventilation machines out of a roof. Each has an `outline` (corners) and a `type`: `flat`, `shed`, `gable` or `hip`. The points inside the outline give the height and slope. A flat roof can have a `height` instead. The rest of the building is still fitted automatically.
+
+`passages` is a list of openings through the building at ground level. Each has an `outline` (corners) and a `height`, the underside of the building above it. Draw the outline a little past the walls it goes through.
+
+```json
+"roofs": [{"outline": [[379620, 6674319], [379628, 6674323], [379631, 6674319], [379622, 6674315]], "type": "flat", "height": 11.9}],
+"passages": [{"outline": [[379629, 6674309], [379634, 6674311], [379637, 6674304], [379632, 6674302]], "height": 5.0}]
+```
 
 `extras` is a list of things to add. Chimneys are never made from the point cloud, so add them here:
 
@@ -141,12 +152,15 @@ Two more entries in the same file are for buildings that need to look like one p
 | `pipe` | A round pipe or duct | `from` and `to`, each with x, y and height; `radius`, `material` |
 | `block` | A solid with vertical sides | `corners`, `bottom`, `top` (one height, or one for each corner), `material`, optional `roof` |
 | `panel` | Glazing, a door or a window on a wall | `from` (left end seen from outside), `to`, `bottom`, `top`, `material`, optional `each` (width of one copy) or `panes` (width and height of a pane, so that only whole panes show) |
+| `auditorium` | A fan-shaped hall with a roof that rises outwards in curved rows. It replaces the walls and the roof that would be there | `at` (the middle of the fan); `from` and `to`, angles in degrees anticlockwise from the east; `profile`: radius, height and texture up to the next point, from the inner edge to the outer; `side_top`: radius and height along the top of the side walls; `bottom`, `material`, `trim`; optional `shorter`: angle and outer radius up to that angle. Example: the building file `E379658_N6674139.json` |
 
 ```json
 "extras": [
  {"kind": "chimney", "at": [379565.5, 6674342.7], "rings": [[16, 1.0, "copper_dark"], [34, 1.4, "copper_dark"]]}
 ]
 ```
+
+Doors belong to `site.entrance` (the side facing the road) and `site.back_doors` (the opposite side). Set either one to `null` to leave that side without doors. Two more settings work in both: `"site.back_doors.bays": [0, 3, 6]` chooses the window places that get a door, counted from 0 at the left end seen from outside, and `"site.back_doors.basement": true` puts the doors at the basement floor, without steps. If such a door is too low or too high for the basement windows, change `parts.0.plinth`.
 
 To make a building without automatic windows and doors, set `"parts.0.windows"`, `"site.entrance"` and `"site.back_doors"` to `null` in `overrides`.
 
@@ -162,7 +176,11 @@ Everything is in [wallroofer/data](../wallroofer/data):
 | `textures/human/` | Your textures. A PNG with the same name as one in `textures/generated/` replaces it |
 | `textures/materials.json` | The real size of each texture in metres. A new texture needs a line here |
 
-Sizes and positions under `parts` describe the example building. On real buildings the footprint and the point cloud decide the shape, and `site` says where doors and balconies go. Only the first part of a style is used for real buildings.
+In a style with a flat roof, `sloped_material` under `roof` is the texture of the parts whose roof turns out to slope.
+
+Sizes and positions under `parts` describe the example building. On real buildings the footprint and the point cloud decide the shape, and `site` says where doors and balconies go. Only the first part of a style is used for real buildings, except in `01_rintamamiestalo`, where the second part describes the closed porch.
+
+`17_vesitorni` is a water tower on pillars. Its sizes are under `water_tower`, in metres above the ground, and one building can change them in `overrides`, for example `"parts.0.water_tower.tank_top": 38`. `rooms` are the round or rectangular blocks on top of the tank, from the bottom up. `stairs.bearing` is the compass direction of the stair tower; set `stairs` to `null` to leave it out.
 
 `windows` normally belongs to every side of a building. With `sides` it covers only those sides (`front`, `back`, `side`), and `others` inside it describes the windows of the rest; see `14_paivakoti.json`.
 

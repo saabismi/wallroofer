@@ -1,0 +1,84 @@
+{
+ "id": "16_rivitalo_1950",
+ "title": "1950s row house",
+ "years": "1950-1959",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 38.4,
+   "d": 9.5,
+   "wall": "planks_horizontal_light_yellow",
+   "roof": {
+    "type": "gable",
+    "material": "tile_red",
+    "pitch": 12,
+    "overhang": 0.6,
+    "thickness": 0.2,
+    "trim": "trim_brown"
+   },
+   "storeys": 1,
+   "storey_h": 2.8,
+   "plinth": 0.3,
+   "windows": {
+    "pattern": [
+     "vent_medium",
+     "vent_medium",
+     "wide"
+    ],
+    "bay": 3.2
+   },
+   "ends": 1,
+   "doors": {
+    "front": [
+     [
+      0,
+      "wood"
+     ],
+     [
+      3,
+      "wood"
+     ],
+     [
+      6,
+      "wood"
+     ],
+     [
+      9,
+      "wood"
+     ]
+    ],
+    "back": [
+     [
+      0,
+      "wood"
+     ],
+     [
+      3,
+      "wood"
+     ],
+     [
+      6,
+      "wood"
+     ],
+     [
+      9,
+      "wood"
+     ]
+    ]
+   }
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "wood",
+   "every": 3,
+   "first": 0
+  },
+  "back_doors": {
+   "type": "wood",
+   "every": 3,
+   "first": 0
+  }
+ }
+}

@@ -239,8 +239,10 @@ class Part:
                 raise ValueError(f"{name}: opening outside the wall: {o}")
             shape = shape.difference(box(o["s0"], o["z0"], o["s1"], o["z1"]))
         plinth, lower = self.base(name)
-        layers = [(shape.intersection(plinth), "plinth_concrete")]
-        layers += [(shape.intersection(box(-1, z0, L + 1, z1)).difference(plinth), mat) for z0, z1, mat in self.bands(lower)]
+        flashing = self.flashing(name)
+        layers = [(shape.intersection(plinth), "plinth_concrete")] if not flashing else [(shape, flashing)]
+        if not flashing:
+            layers += [(shape.intersection(box(-1, z0, L + 1, z1)).difference(plinth), mat) for z0, z1, mat in self.bands(lower)]
         if self.s.get("under_window"):                          # coloured panel from the sill to the floor
             s = self.s
             floor = lambda z: s["plinth"] + math.floor((z - s["plinth"]) / s["storey_h"]) * s["storey_h"]
@@ -256,6 +258,10 @@ class Part:
         for o in ops:
             self.opening(name, o)
         self.log += ops
+
+    def flashing(self, name):
+        """The material of a wall that is only a low step between two roofs, or None for a real wall."""
+        return None
 
     def opening(self, name, o):
         P = lambda s, z, d: self.at(name, s, z, -d)

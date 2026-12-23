@@ -113,6 +113,16 @@ def plain(name, rgb):
     return paint(rgb, 1.5 * noise(rng_for(name), 6))
 
 
+def boards(name, rgb, vertical):
+    """Bare concrete cast against boards: faint seams, a different shade for every board, stains and rain streaks."""
+    r = rng_for(name)
+    n = 16
+    shade = np.repeat(r.uniform(-5, 5, n), N // n)[:, None] + np.zeros((N, N))
+    shade[::N // n] -= 10
+    shade = shade.T if vertical else shade
+    return paint(rgb, shade + 3 * noise(r, N / 12) + 2.5 * noise(r, 3, N / 6) + 2 * noise(r, 1))
+
+
 def patina(name, rgb, streak):
     """Weathered copper or steel: broad sheets with faint vertical streaks."""
     rng = rng_for(name)
@@ -190,8 +200,10 @@ TEXTURES = {
     "panel_infill_ochre": ("wall", 3.0, 3.0, render, ((186, 156, 116),)),
     "render_white": ("wall", 3.0, 3.0, render, ((226, 223, 213),)),
     "render_yellow": ("wall", 3.0, 3.0, render, ((222, 197, 143),)),
+    "render_light_brown": ("wall", 3.0, 3.0, render, ((190, 164, 132),)),
     "planks_horizontal_white": ("wall", 2.4, 2.4, planks, ((224, 222, 212), False)),
     "planks_horizontal_yellow": ("wall", 2.4, 2.4, planks, ((217, 189, 126), False)),
+    "planks_horizontal_light_yellow": ("wall", 2.4, 2.4, planks, ((232, 214, 160), False)),
     "planks_horizontal_red": ("wall", 2.4, 2.4, planks, ((139, 60, 48), False)),
     "planks_vertical_red": ("wall", 2.4, 2.4, planks, ((139, 60, 48), True)),
     "planks_vertical_brown": ("wall", 2.4, 2.4, planks, ((104, 77, 57), True)),
@@ -199,6 +211,9 @@ TEXTURES = {
     "metal_sheet_grey": ("wall", 3.2, 3.2, corrugated, ((172, 178, 181),)),
     "metal_sheet_blue": ("wall", 3.2, 3.2, corrugated, ((98, 130, 158),)),
     "plinth_concrete": ("wall", 2.0, 2.0, plain, ((150, 148, 143),)),
+    "concrete_light": ("wall", 4.0, 4.0, boards, ((198, 196, 189), True)),
+    "concrete_bare": ("wall", 4.0, 4.0, boards, ((170, 169, 165), True)),
+    "concrete_boards": ("wall", 4.0, 4.0, boards, ((163, 162, 158), False)),
     "glass_grid": ("wall", 5.2, 4.0, glass_grid, ((122, 116, 88),)),
     "copper_dark": ("wall", 3.0, 3.0, patina, ((58, 62, 61), 3.0)),
     "copper_brown": ("wall", 2.0, 2.0, patina, ((128, 84, 54), 8.0)),

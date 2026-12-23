@@ -14,12 +14,15 @@ COLOURS = {                         # value of `status`: fill colour and legend 
     CHECK: ("#d7301f", "Check first"),
     "roof assumed": ("#fdae61", "Roof partly or fully assumed"),
     "ok": ("#74c476", "Roof fits the points"),
+    "not built": ("#762a83", "Left out because of an error"),
     "own model": ("#6baed6", "Hidden while your own model or scan shows"),
 }
 
 
 def row(b, titles):
     """One building of report.json as a flat row."""
+    if "failed" in b:
+        return dict(id=b["id"], tile=b["tile"], status="not built", why=b["failed"], own_model="", file=f"buildings/{b['id']}.json")
     parts = [p for p in b["parts"] if p.get("points")]
     n = sum(p["points"] for p in parts)
     fit = sum(p["points"] * p["within_30cm"] for p in parts) / n if n else None

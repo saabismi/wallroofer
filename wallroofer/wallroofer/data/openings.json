@@ -28,6 +28,20 @@
    "sill": 0.7,
    "low": "window_low_brown"
   },
+  "vent_medium": {
+   "texture": "window_vent_white",
+   "width": 1.5,
+   "height": 1.2,
+   "sill": 0.9,
+   "low": "window_low_white"
+  },
+  "wide": {
+   "texture": "window_vent_white",
+   "width": 2.4,
+   "height": 1.5,
+   "sill": 0.7,
+   "low": "window_low_white"
+  },
   "small": {
    "texture": "window_single_white",
    "width": 0.6,

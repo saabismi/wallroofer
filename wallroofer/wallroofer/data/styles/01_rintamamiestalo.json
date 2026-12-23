@@ -17,6 +17,8 @@
     "thickness": 0.2,
     "trim": "trim_white"
    },
+   "one_roof": true,
+   "porch_part": 1,
    "storeys": 1,
    "storey_h": 2.8,
    "plinth": 0.6,

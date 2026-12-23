@@ -338,7 +338,11 @@ def write_terrain(path, grid, key, ground, roads, highways):
 
 
 def fit_job(job):
-    return roofs.fit(*job)
+    shape, points = job
+    out = []
+    for g in shapely.get_parts(shape):
+        out += roofs.fit(g, points if g is shape else points[shapely.contains_xy(g, points[:, 0], points[:, 1])])
+    return out
 
 
 def run(s):
@@ -379,12 +383,16 @@ def run(s):
     shapes, ids = [source.geometry[i] for i in chosen], [names[i] for i in chosen]
     if len(set(ids)) < len(ids):
         sys.exit("wallroofer: building ids are not unique; choose another --id-attribute")
-    specs = []
+    specs, halls = [], []
     for n, i in enumerate(ids):
         file = out / "buildings" / f"{i}.json"
         specs.append(json.loads(file.read_text(encoding="utf-8")) if file.exists() else dict(id=i, style=None, overrides={}))
         if specs[n].get("outline"):                         # a footprint corrected by hand
             shapes[n] = clean(shapely.Polygon(specs[n]["outline"]))
+        halls.append(extras.instead_of(specs[n].get("extras")))
+        if halls[n] is not None:                                # drawn separately: the rest gets its roof without it
+            rest = shapes[n].difference(halls[n])
+            shapes[n] = clean(rest.buffer(-0.25, join_style="mitre").buffer(0.25, join_style="mitre"))      # no slivers beside it
     log.info("%d buildings in %d tiles", len(chosen), len({keys[i] for i in chosen}))
 
     area = shapely.union_all([box(*g.bounds) for g in shapes + [models[m.name].shape for m in own]]).buffer(30).bounds
@@ -407,7 +415,12 @@ def run(s):
     for m in own:
         m.settle(terrain_heights(s, grid, ground, models[m.name].shape.buffer(10).bounds))
 
-    jobs = [(g, building[building_tree.query(g, predicate="contains")]) for g in shapes]
+    # roofs drawn by hand are left out of the fit; what remains beside them must be wide enough for a roof
+    left = [shapely.MultiPolygon([p for p in shapely.get_parts(g.difference(shapely.union_all([shapely.Polygon(r["outline"]).buffer(0) for r in spec["roofs"]]))
+                                                               .buffer(-0.25, join_style="mitre").buffer(0.25, join_style="mitre")) if p.area > 2])
+            if spec.get("roofs") else g for g, spec in zip(shapes, specs)]
+    every = [building[building_tree.query(g, predicate="contains")] for g in shapes]
+    jobs = [(g, building[building_tree.query(g, predicate="contains")]) for g in left]
     if s["jobs"] > 1 and len(jobs) > 8:
         with ProcessPoolExecutor(s["jobs"]) as pool:
             fitted = list(pool.map(fit_job, jobs, chunksize=4))
@@ -418,34 +431,40 @@ def run(s):
     footprint_tree = shapely.STRtree(source.geometry.values)
     tiles, covered, report, pieces = {}, {}, [], []
     (out / "buildings").mkdir(parents=True, exist_ok=True)
-    for n, ((_, points), cells) in enumerate(zip(jobs, fitted)):
+    for n, (points, cells) in enumerate(zip(every, fitted)):
         key, shape = keys[chosen[n]], shapes[n]
         scan = models.get(hidden.get(chosen[n]))
         middle = scan.middle if scan else grid.middle(key)
         local = lambda g: shapely.transform(g, lambda c: c - middle)
+        level, below = ground_level(shape, ground, ground_tree)
+        file, spec = out / "buildings" / f"{ids[n]}.json", specs[n]
+        if spec.get("roofs"):
+            cells = cells + roofs.drawn(spec["roofs"], shape, points, level)
         for c in cells:
             c.polygon = local(c.polygon)
             c.roof = c.roof.moved(*-middle)
         near = [local(source.geometry[i]) for i in footprint_tree.query(shape.buffer(1)) if i != chosen[n]]
+        if halls[n] is not None:
+            near.append(local(halls[n]))
         road = nearby(roads, road_tree, shape)
         highway = nearby(highways, highway_tree, shape)
-        level, below = ground_level(shape, ground, ground_tree)
         terrain = surface(shape, ground, ground_tree, middle)
-        file = out / "buildings" / f"{ids[n]}.json"
-        spec = specs[n]
+        passages = [(local(shapely.Polygon(p["outline"])), p["height"]) for p in spec.get("passages", [])]
         try:
             mesh, facts = site.build(local(shape), cells, level, below, terrain, classes[n], near,
                                      local(road) if road else None, local(highway) if highway else None,
-                                     spec, library, rules)
+                                     spec, library, rules, passages)
             if spec.get("extras"):
-                extras.add(mesh, spec["extras"], middle, level, library)
+                extras.add(mesh, spec["extras"], middle, facts["ground"], library)
                 facts["extras"] = [e["kind"] for e in spec["extras"]]
         except Exception as e:
-            raise RuntimeError(f"building {ids[n]} ({file}): {e}") from e
+            log.warning("building %s was left out: %s: %s (its file: %s)", ids[n], type(e).__name__, e, file)
+            report.append(dict(id=ids[n], failed=f"{type(e).__name__}: {e}", tile="{}_{}".format(*key)))
+            continue
         save({file: json.dumps(spec, indent=1, ensure_ascii=False)})
         for k, p in enumerate(facts["parts"]):
             pieces.append((ids[n], k, shapely.transform(p.pop("shape"), lambda c: c + middle)))
-        facts["edited"] = bool(spec.get("overrides") or spec.get("outline") or spec.get("extras") or spec["style"] != spec["suggested_style"])
+        facts["edited"] = bool(any(spec.get(k) for k in ("overrides", "outline", "extras", "roofs", "passages")) or spec["style"] != spec["suggested_style"])
         if scan:
             facts["scan"] = scan.name
         report.append(dict(facts, points=len(points), tile="{}_{}".format(*key)))
@@ -488,16 +507,15 @@ def run(s):
           out / "report.json": json.dumps(report, indent=1, ensure_ascii=False)})
     qgis.write(out / "report.gpkg", report, dict(zip(ids, shapes)), pieces,
                {k: v["title"] for k, v in library.styles.items()}, source.crs)
+    failed = [b["id"] for b in report if "failed" in b]
+    if failed:
+        log.warning("%d of %d buildings were left out because of errors: %s", len(failed), len(report), ", ".join(failed))
     log.info("done in %.0f s: %s", time.time() - started, out / "tiles")
 
 
 def main():
     logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)-7s %(message)s", stream=sys.stderr)
-    s = settings(sys.argv[1:])
-    try:
-        run(s)
-    except RuntimeError as e:
-        sys.exit(f"wallroofer: {e}")
+    run(settings(sys.argv[1:]))
 
 
 if __name__ == "__main__":

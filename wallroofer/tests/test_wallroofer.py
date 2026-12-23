@@ -8,10 +8,11 @@ import geopandas as gpd
 import laspy
 import numpy as np
 import pytest
+import shapely
 from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon, box
 
-from wallroofer import cli, geometry, gltf, roofs, scans, site
+from wallroofer import cli, extras, geometry, gltf, roofs, scans, site
 
 SLOPE = math.tan(math.radians(20))
 
@@ -357,8 +358,10 @@ def test_outline_and_extras_by_hand(area):
     (doc,) = (area / "out/tiles").glob("*_buildings.gltf")
     top = max(a["max"][1] for a in json.loads(doc.read_text(encoding="utf-8"))["accessors"] if "max" in a)
     assert top == pytest.approx(40, abs=0.2)                # 30 m above ground at 10 m
-    with pytest.raises(RuntimeError, match="no texture called"):
-        edit(area, "b", extras=[dict(things[1], material="gold")])
+    b = edit(area, "b", extras=[dict(things[1], material="gold")])
+    assert "no texture called gold" in b["failed"]          # left out; the other building is still made
+    layer = gpd.read_file(area / "out/report.gpkg", layer="buildings").set_index("id")
+    assert layer.status.to_dict() == {"a": "ok", "b": "not built"}
 
 
 def test_steep_shed_roof_on_a_small_building_is_replaced(area):
@@ -431,6 +434,38 @@ def test_interrupted_write_keeps_the_old_files(tmp_path, monkeypatch):
     assert [p.read_text() for p in old] == ["old", "old"]
 
 
+def test_roof_part_with_a_narrow_neck_becomes_two():
+    neck = Polygon([(0, 0), (6, 0), (6, 4.9998), (16, 4.9998), (16, 0), (22, 0), (22, 10), (16, 10), (16, 5), (6, 5), (6, 10), (0, 10)])
+    assert [round(p.area) for p in site.pieces(neck)] == [60, 60]
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    rules = json.loads((library.dir / "style_rules.json").read_text(encoding="utf-8"))["rules"]
+    fitted = dict(points=30, median_error=0.05, within_30cm=1.0)
+    cells = [roofs.Cell(neck, np.arange(30), roofs.Roof("flat", 6.0), 0.0, 6.0, fitted)]
+    _, facts = site.build(box(0, 0, 22, 10), cells, 0.0, 1.0, lambda x, y: 0.0, "42221", [], None, None,
+                          dict(id="a", style=None), library, rules)
+    assert len(facts["parts"]) == 2
+
+
+def test_narrow_wall_pieces_share_an_eave_or_get_no_overhang():
+    # an end wall 0.3 m thick runs 1.2 m past the front, in line with a bay 3 m away
+    bay = Polygon([(0, 0), (0.3, 0), (0.3, 1.2), (3.3, 1.2), (3.3, 0), (8, 0), (8, 1.2), (12, 1.2), (12, 10), (0, 10)])
+    roof = site.roof_outline(bay, 0.6)
+    assert roof.bounds == pytest.approx((-0.6, -0.6, 12.6, 10.6))
+    assert roof.contains(box(0, -0.5, 8.5, 5))              # straight from the wall to the bay
+    # the same wall with nothing in line with its end: only its own width is covered
+    alone = Polygon([(0, 0), (0.3, 0), (0.3, 1.2), (12, 1.2), (12, 10), (0, 10)])
+    roof = site.roof_outline(alone, 0.6)
+    assert roof.intersection(box(-1, -1, 13, 0.55)).area == pytest.approx(0.3 * 0.55, abs=0.01)
+    plain = box(0, 0, 12, 10)
+    assert site.roof_outline(plain, 0.6).equals(plain.buffer(0.6, join_style="mitre"))
+
+
+def test_needle_along_a_wall_is_left_out():
+    needle = Polygon([(0, 0), (6, 0), (6, 6), (0, 6), (0, 9), (-0.001, 9), (-0.001, 0)])
+    (part,) = site.pieces(needle)
+    assert part.bounds == pytest.approx((0, 0, 6, 6), abs=0.003)
+
+
 def scan(area, *corners, name="scan"):
     """A models.json with one scan that covers a rectangle in map coordinates."""
     x0, y0, x1, y1 = corners
@@ -478,3 +513,191 @@ def test_one_tile_keeps_the_others_in_the_manifest(area):
     assert manifest_of(area) == before
     run(area, "--map-origin", "0", "0", "--tilesize", "50", "--tile", "0_0")
     assert set(manifest_of(area)["tiles"]) == {"0_0"}       # another grid: nothing to keep
+
+
+KUISTI = box(11, 7.5, 15, 10)
+FRONT_HOUSE = Polygon([(5, 0), (15, 0), (15, 10), (11, 10), (11, 7.5), (5, 7.5)])      # 10 x 7.5 m and the porch
+
+
+def detached(ground=0.0, below=1.0, **extra):
+    """A small house with a closed porch, the points of its steep roof split into two heights."""
+    steep = math.tan(math.radians(48))
+    body = box(5, 0, 15, 7.5)
+    points = cloud(body, lambda x, y: 8.2 + 0.3 * (x > 10) - steep * abs(y - 3.75), density=1)
+    halves = [c for s in (box(5, 0, 10, 7.5), box(10, 0, 15, 7.5))
+              for c in roofs.fit(s, points[[s.contains(Point(p)) for p in points[:, :2]]])]
+    halves[1].polygon = halves[1].polygon.union(KUISTI)
+    halves[1].points[:, :2] += np.array((12.5, 3.75)) - halves[1].polygon.centroid.coords[0]
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    rules = json.loads((library.dir / "style_rules.json").read_text(encoding="utf-8"))["rules"]
+    _, facts = site.build(FRONT_HOUSE, halves, ground, below, lambda x, y: ground, "42211", [], LineString([(-40, -9), (60, -9)]),
+                          None, dict(id="a", style=None, **extra), library, rules)
+    return facts
+
+
+def test_detached_house_has_one_roof_and_its_door_in_the_porch():
+    facts = detached()
+    assert facts["style"] == "01_rintamamiestalo"
+    main, porch = facts["parts"]
+    assert main["roof"] == "gable" and 8.1 < main["top"] < 8.6 and main["area"] == pytest.approx(75, abs=0.5)
+    assert porch["porch"] and porch["top"] < main["top"] - 2 and porch["shape"].equals(KUISTI)
+    count = lambda part, kind: sum(f.get("count", 1) for f in part["features"] if f["kind"] == kind)
+    assert count(porch, "door") == 1 and count(main, "door") == 0
+
+
+def test_detached_house_has_one_storey_and_one_inside_the_roof():
+    for ground in (0.0, 1.5):                               # also when the ground was measured on the uphill side
+        main = detached(ground, 3.0)["parts"][0]
+        assert main["storeys"] == 1 and main["eave"] >= 3.35
+        levels = {round(f["z0"], 1) for f in main["features"] if f["kind"] == "window"}
+        assert levels == {1.5, 4.3}
+        assert sum(round(f["z0"], 1) == 4.3 for f in main["features"] if f["kind"] == "window") == 2     # one in each gable
+
+
+def test_basement_doors_have_no_steps_and_line_up_with_the_low_windows(area):
+    edit(area, "a", style="16_rivitalo_1950", overrides={
+        "site.entrance": None, "site.back_doors.bays": [0, 2], "site.back_doors.basement": True, "parts.0.plinth": 0.75})
+    slope(area, 1.5)
+    gpd.GeoDataFrame(dict(LUOKKA=[12131.0]), geometry=[LineString([(-60, 40), (90, 40)])], crs=3067).to_file(area / "roads.gpkg")
+    report = run(area, "--road-source", str(area / "roads.gpkg"))["a"]
+    doors, low = openings(report, "door"), openings(report, "basement_window")
+    assert len(doors) == 2 and len({d["side"] for d in doors}) == 1 and len({d["z0"] for d in doors}) == 1
+    for d in doors:
+        assert d["ground"] == d["z0"] and 8.5 <= report["ground"] + d["z0"] < 8.6
+        assert d["s1"] - d["s0"] == pytest.approx(1.0) and d["z1"] == pytest.approx(low[0]["z1"], abs=0.01)
+
+
+def garage(points, footprint=box(0, 0, 16, 6), ground=lambda x, y: 0.0):
+    """A row of garages with a road on its south side."""
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    rules = json.loads((library.dir / "style_rules.json").read_text(encoding="utf-8"))["rules"]
+    cells = roofs.fit(footprint, points)
+    _, facts = site.build(footprint, cells, 0.0, 3.0, ground, "42261", [], LineString([(-40, -9), (60, -9)]), None,
+                          dict(id="g", style="12_talousrakennus"), library, rules)
+    return facts
+
+
+def garage_doors(facts):
+    return [f for p in facts["parts"] for f in p["features"] if f["kind"] == "door"]
+
+
+def test_garage_doors_are_under_the_high_side_of_the_roof():
+    place = box(0, 0, 16, 6)
+    for slope, bearing in ((0.15, 0), (-0.15, 180)):        # the road is in the south both times
+        facts = garage(cloud(place, lambda x, y: 3.2 + slope * (y - 3), density=1))
+        assert facts["parts"][0]["roof"] == "shed" and facts["entrance"]["bearing"] == bearing
+        assert len(garage_doors(facts)) >= 5
+    few = garage(np.array([(x, y, 3.2 + 0.15 * (y - 3)) for x, y in ((1, 1), (4, 5), (7, 2), (9, 4), (12, 1), (15, 5), (6, 3))]))
+    assert few["entrance"]["bearing"] == 0                  # too few points for the shape, enough for the direction
+    assert garage(np.empty((0, 3)))["entrance"]["bearing"] == 180                                       # none: the road decides
+
+
+def test_garage_floor_is_level_with_the_yard():
+    facts = garage(cloud(box(0, 0, 16, 6), lambda x, y: 1.8 + 0.15 * (y - 3), density=1), ground=lambda x, y: -1.5 if y > 3 else 0.0)
+    assert facts["ground"] == -1.5
+    assert all(0 < d["z0"] < 0.1 and d["ground"] == 0 for d in garage_doors(facts))
+
+
+def test_large_building_gets_as_many_roof_parts_as_it_needs():
+    whole = box(0, 0, 130, 40)
+    high = lambda x: 5 + 2.5 * (np.floor(np.asarray(x) / 10) % 3)       # thirteen steps
+    cells = roofs.fit(whole, cloud(whole, lambda x, y: high(x), density=0.5))
+    assert 12 <= len(cells) <= 16
+    for x in range(5, 130, 10):
+        c = next(c for c in cells if c.polygon.contains(Point(x, 20.3)))
+        assert float(c.roof.z(x, 20.3)) == pytest.approx(float(high(x)), abs=0.15)
+
+
+def test_auditorium_takes_the_place_of_the_roof_there(area):
+    hall = dict(kind="auditorium", at=[15.0, -6.0], bottom=0, material="brick_red", trim="trim_dark", side_top=[[6, 5], [12, 13]],
+                profile=[[6, 3, "metal_green"], [6, 4, "felt_black"], [9, 4, "metal_green"], [12, 12, ""]], **{"from": 60, "to": 120})
+    before = run(area)["a"]["area"]
+    edit(area, "a", extras=[hall])
+    report = run(area)["a"]
+    taken = extras.instead_of([hall])
+    assert taken.area == pytest.approx(math.pi * 144 / 6, rel=0.01)
+    assert report["extras"] == ["auditorium"] and report["edited"]
+    assert before - report["area"] == pytest.approx(HOUSE.intersection(taken).area, abs=1.5)
+    edit(area, "a", extras=[dict(hall, material="nothing")])
+    assert "failed" in run(area)["a"]
+
+
+def test_tall_building_with_a_large_low_hall_is_not_a_shop():
+    whole = box(0, 0, 60, 30)
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    rules = json.loads((library.dir / "style_rules.json").read_text(encoding="utf-8"))["rules"]
+    for tall, style in ((14.0, "08_kampus"), (4.5, "10_kauppa")):
+        cells = roofs.fit(whole, cloud(whole, lambda x, y: np.where(np.asarray(x) < 35, 4.0, tall), density=0.5))
+        _, facts = site.build(whole, cells, 0.0, 1.0, lambda x, y: 0.0, "42222", [], None, None, dict(id="g", style=None), library, rules)
+        assert facts["style"] == style
+
+
+def test_roof_parts_end_at_the_walls():
+    whole = Polygon([(0, 0), (12, 0), (12, 14), (40, 14), (40, 18), (12, 18), (12, 32), (0, 32)])     # a corridor beside a hall
+    cells = roofs.fit(whole, cloud(whole, lambda x, y: np.where(x < 12, 9 + 0.2 * x, 5.0)))
+    corridor = box(12, 14, 40, 18)
+    low = [c for c in cells if c.polygon.representative_point().within(corridor)]
+    assert sum(c.polygon.intersection(corridor).area for c in low) == pytest.approx(corridor.area, abs=0.5)
+    assert all(c.roof.z(x, 16) == pytest.approx(5, abs=0.15) for c in low for x in (13, 38))
+    assert sum(c.polygon.area for c in cells) == pytest.approx(whole.area, abs=0.1)
+
+
+def test_roofs_and_passages_by_hand(area):
+    corners = lambda *b: [list(p) for p in box(*b).exterior.coords[:-1]]
+    before = run(area)["a"]
+    flat = [dict(outline=corners(0, 0, 6, 10), type="flat", height=7.5)]
+    report = edit(area, "a", roofs=flat)
+    assert report["edited"] and report["area"] == pytest.approx(before["area"], abs=0.1)
+    (part,) = [p for p in report["parts"] if p["roof"] == "flat"]
+    assert part["area"] == pytest.approx(60, abs=0.5) and part["eave"] == pytest.approx(7.5, abs=0.3)
+    report = edit(area, "a", roofs=[], passages=[dict(outline=corners(6, -1, 10, 11), height=3.0)])
+    assert "failed" not in report
+    inside = [f for kind in ("door", "window") for f in openings(report, kind) if f["z0"] < 2.9 and f["s0"] < 9.9 and f["s1"] > 6.1]
+    assert not [f for f in inside if f["side"] in ("front", "back")]
+
+
+def test_large_round_building_without_points_is_a_water_tower():
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    rules = json.loads((library.dir / "style_rules.json").read_text(encoding="utf-8"))["rules"]
+    ring = lambda r: Polygon([(r * math.cos(a), r * math.sin(a)) for a in np.arange(12) * math.pi / 6])
+    make = lambda shape, cells=(), **o: site.build(shape, list(cells), 5.0, 1.0, lambda x, y: 5.0, "", [], None, None,
+                                                   dict(id="w", style=None, overrides=o), library, rules)
+    mesh, facts = make(ring(18))
+    assert facts["style"] == "17_vesitorni" and facts["parts"][0]["eave"] == 42
+    assert len(openings(facts, "door")) == 1 and len({w["side"] for w in openings(facts, "window")}) == 12
+    heights = np.array(mesh.v)[:, 2]
+    assert heights.min() == pytest.approx(4) and heights.max() == pytest.approx(5 + 46)       # 1 m below the ground to the top
+    _, facts = make(ring(18), **{"parts.0.water_tower.tank_top": 38, "parts.0.water_tower.stairs": None})
+    assert facts["parts"][0]["eave"] == 38
+    assert make(ring(5))[1]["style"] != "17_vesitorni"                                   # a small tank
+    assert make(ring(18), roofs.fit(ring(18), cloud(ring(18), RIDGE["flat"])))[1]["style"] != "17_vesitorni"
+
+
+def test_two_halves_of_a_gable_meet_at_the_ridge():
+    whole = box(0, 0, 50, 14)
+    for other in (0.44, 0.3):                               # the same slope on both sides, or a gentler one behind the ridge
+        points = cloud(whole, lambda x, y: np.where(y < 7, 13 - 0.44 * (7 - y), 13 - other * (y - 7)), density=0.7)
+        xy, z = points[:, :2], points[:, 2]
+        halves = []
+        for shape in (box(0, 0, 50, 7.8), box(0, 7.8, 50, 14)):                          # cut a little past the ridge
+            index = np.flatnonzero(shapely.contains_xy(shape, *xy.T))
+            cost, roof = roofs.fit_one(xy[index], z[index], shape, 1.0, only="shed")
+            halves.append(roofs.Cell(shape, index, roof, cost))
+        gap = lambda cells: abs(np.diff([float(min(cells, key=lambda c: c.polygon.distance(Point(25, y))).roof.z(25, y))
+                                         for y in np.arange(5, 9, 0.02)])).max()
+        cells = roofs.join_ridges(halves, xy, z, 1.0)
+        assert gap(halves) > 0.3 and gap(cells) < 0.05
+        assert len(cells) == (1 if other == 0.44 else 2) and sum(c.polygon.area for c in cells) == pytest.approx(700, abs=0.1)
+        assert sorted(np.concatenate([c.index for c in cells])) == list(range(len(z)))
+
+
+def test_real_step_between_two_roofs_stays_and_a_low_one_is_sheet_metal():
+    whole = box(0, 0, 40, 14)
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    rules = json.loads((library.dir / "style_rules.json").read_text(encoding="utf-8"))["rules"]
+    for step, brick in ((0.85, False), (2.5, True)):
+        cells = roofs.fit(whole, cloud(whole, lambda x, y: np.where(y < 7, 10 + 0.3 * y, 12.1 - step - 0.3 * (y - 7)), density=1))
+        assert len(cells) == 2
+        mesh, _ = site.build(whole, cells, 0.0, 1.0, lambda x, y: 0.0, "42222", [], None, None, dict(id="g", style="08_kampus"), library, rules)
+        inside = {m for f, m in zip(mesh.f, mesh.m) if all(5 < mesh.v[k][1] < 9 for k in f)}
+        assert ("brick_red" in inside) == brick

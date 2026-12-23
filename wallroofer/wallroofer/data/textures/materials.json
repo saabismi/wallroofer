@@ -39,12 +39,22 @@
   "width_m": 3.0,
   "height_m": 3.0
  },
+ "render_light_brown": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 3.0
+ },
  "planks_horizontal_white": {
   "group": "wall",
   "width_m": 2.4,
   "height_m": 2.4
  },
  "planks_horizontal_yellow": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "planks_horizontal_light_yellow": {
   "group": "wall",
   "width_m": 2.4,
   "height_m": 2.4
@@ -83,6 +93,21 @@
   "group": "wall",
   "width_m": 2.0,
   "height_m": 2.0
+ },
+ "concrete_light": {
+  "group": "wall",
+  "width_m": 4.0,
+  "height_m": 4.0
+ },
+ "concrete_bare": {
+  "group": "wall",
+  "width_m": 4.0,
+  "height_m": 4.0
+ },
+ "concrete_boards": {
+  "group": "wall",
+  "width_m": 4.0,
+  "height_m": 4.0
  },
  "glass_grid": {
   "group": "wall",

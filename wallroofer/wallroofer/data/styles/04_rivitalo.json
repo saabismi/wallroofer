@@ -56,19 +56,19 @@
     "back": [
      [
       0,
-      "balcony"
+      "wood"
      ],
      [
       3,
-      "balcony"
+      "wood"
      ],
      [
       6,
-      "balcony"
+      "wood"
      ],
      [
       9,
-      "balcony"
+      "wood"
      ]
     ]
    }
@@ -81,7 +81,7 @@
    "first": 0
   },
   "back_doors": {
-   "type": "balcony",
+   "type": "wood",
    "every": 3,
    "first": 0
   }
