@@ -1,0 +1,414 @@
+"""Builds one tile: the ground with everything on it, and the bridges over it."""
+import numpy as np
+import shapely
+from scipy.spatial import cKDTree
+
+from . import heights, shapes
+from .mesh import Mesh, Surface
+
+TERRAIN = 1.5           # metres between terrain points
+UNDER = 0.35            # metres that ground stays below a bridge
+TAPER = 2.0             # metres over which ground beside a raised sidewalk comes down again
+
+
+class Plan:
+    """Areas of the whole region, one geometry per kind and surface. Made once, used by all tiles."""
+
+    def __init__(self, roads, lots):
+        self.roads = roads
+        union = lambda gs: shapes.polygons(shapely.union_all(gs)).simplify(0.05) if gs else shapely.Polygon()
+        parts, places, half = {}, [], {}
+        for c in roads.chains:
+            level = c.zone
+            car = c.kind == "car"
+            for i in np.unique(c.line[1:]):
+                for v in np.unique(level[1:][c.line[1:] == i]):
+                    on = (c.line[1:] == i) & (level[1:] == v)
+                    zone = {-1: "low", 0: "main", 1: "deck"}[int(v)]
+                    kind = "lane" if car else "foot"
+                    parts.setdefault((zone, kind, roads.surface[i][0]), []).append(roads.outline(c, on, "lane"))
+                    if car:
+                        s = roads.styles[i]
+                        w = roads.walks(c, on)
+                        if not w.is_empty:
+                            parts.setdefault((zone, "walk", s["sidewalk"]["surface"], s["kerb"]["surface"], s["kerb"]["width"]), []).append(w)
+            if car:
+                for k, n in c.knots:
+                    if level[k] == 0:
+                        half[n] = max(half.get(n, (0, None))[0], float(c.edges.outer[:, k].max())), c.xy[k]
+        self.parts = {k: union(v) for k, v in parts.items()}
+        for c in roads.chains:
+            if c.kind == "car":
+                for n in c.ends:
+                    if roads.ends[n] > 1 and n in half:
+                        places.append(shapely.Point(half[n][1]).buffer(half[n][0] + 7))
+        places = shapely.union_all(places) if places else shapely.Polygon()
+        # round the corners of junctions
+        lanes = shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[:2] == ("main", "lane")]))
+        walks = shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[:2] == ("main", "walk")]))
+        smooth = shapes.rounded(lanes, places)
+        outer = shapes.rounded(shapes.polygons(lanes.union(walks)), places).difference(smooth)
+        fill = {("main", "lane"): smooth.difference(lanes), ("main", "walk"): outer.difference(walks)}
+        for (zone, kind), g in fill.items():
+            for p in shapely.get_parts(shapes.polygons(g)):
+                ring = p.buffer(0.05)
+                near = [(q.intersection(ring).area, k) for k, q in self.parts.items() if k[:2] == (zone, kind) and q.intersects(ring)]
+                if near and p.area > 0.05:
+                    k = max(near, key=lambda t: t[0])[1]
+                    self.parts[k] = shapes.polygons(self.parts[k].union(p.buffer(0.001)))
+        self.lots = {}
+        for g, facts in lots:
+            self.lots.setdefault(facts["surface"][0], []).append(g)
+        self.lots = {k: union(v) for k, v in self.lots.items()}
+        self.zone = lambda z, *kinds: shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[0] == z and k[1] in kinds] + list(
+            self.lots.values() if "lot" in kinds else ())))
+        self.bridges = [self.bridge(b) for b in roads.bridges]
+        ground = self.zone("main", "lane", "walk")
+        for n, b in enumerate(self.bridges):                # two carriageways side by side become one bridge
+            others = [o["whole"] for m, o in enumerate(self.bridges) if m != n and o["whole"].dwithin(b["whole"], 1.5)]
+            b["beside"] = shapely.union_all([o.buffer(1.5) for o in others] + [ground.intersection(b["whole"].buffer(3))])
+            earlier = [o["whole"] for o in self.bridges[:n] if o["whole"].intersects(b["whole"])]
+            if earlier:
+                b["deck"] = shapes.polygons(b["whole"].difference(shapely.union_all(earlier)))
+        self.decks = shapely.union_all([b["deck"] for b in self.bridges]) if self.bridges else shapely.Polygon()
+        self.drops()
+
+    def bridge(self, b):
+        c = self.roads.chains[b["chain"]]
+        on = np.zeros(len(c) - 1, bool)
+        on[b["first"]:b["last"]] = True
+        style = self.roads.styles[c.line[b["last"]]]
+        deck = self.roads.outline(c, on)
+        e = c.edges
+        end = lambda k: shapely.linestrings([c.xy[k] + c.side[k] * (e.shift[k] + e.outer[0][k]), c.xy[k] + c.side[k] * (e.shift[k] - e.outer[1][k])])
+        length = float(np.hypot(*np.diff(c.xy[b["first"]:b["last"] + 1], axis=0).T).sum())
+        slopes = bool(b["under"]) and (c.kind == "car" or length < 20)
+        return dict(b, deck=deck, whole=deck, style=style, ends=[end(b["first"]), end(b["last"])], length=length, slopes=slopes)
+
+    def drops(self):
+        """Places where the kerb is lowered: where people cross, and where another road cuts the sidewalk."""
+        lanes, walks = self.zone("main", "lane"), self.zone("main", "walk")
+        spots = []
+        rim = lanes.boundary
+        for c in self.roads.chains:
+            e = c.edges
+            if c.kind == "foot":
+                spots.append(shapely.get_coordinates(shapely.linestrings(c.xy + c.side * e.shift[:, None]).intersection(rim)))
+                continue
+            for s, sign in ((0, 1), (1, -1)):
+                on = e.walk_source[s] != ""
+                middle = c.xy + c.side * (e.shift + sign * (e.lane[s] + e.outer[s]) / 2)[:, None]
+                free = on & ~shapely.contains_xy(lanes, *middle.T)
+                spots.append(middle[np.flatnonzero(np.diff(free.astype(int)) != 0)])
+        self.low_spots = cKDTree(np.vstack(spots)) if sum(map(len, spots)) else None
+        carriers = [c for c in self.roads.chains if c.kind == "car"]
+        self.kerb_tree = cKDTree(np.vstack([c.xy for c in carriers]))
+        style = lambda key: np.concatenate([np.array([self.roads.styles[i]["kerb"][key] for i in c.line]) for c in carriers])
+        self.kerb_height, self.kerb_low = style("height"), style("lowered")
+        shapely.prepare(walks)
+        self.walk_area = walks
+
+    def lift(self, at):
+        """Height of a sidewalk above the lane."""
+        i = self.kerb_tree.query(at)[1]
+        high, low = self.kerb_height[i], self.kerb_low[i]
+        if self.low_spots is None:
+            return high
+        d = self.low_spots.query(at)[0]
+        return low + (high - low) * np.clip((d - 1.5) / 1.2, 0, 1)
+
+
+def kerb_line(lanes, walk, width):
+    """The strip of a sidewalk that lies along the lanes."""
+    return shapes.polygons(lanes.buffer(width).intersection(walk)) if not walk.is_empty else walk
+
+
+def build(plan, ground, box):
+    """Meshes of one tile: {file: Mesh}, the terrain mesh, and the results of the checks."""
+    roads = plan.roads
+    wide = box.buffer(25, join_style="mitre")
+    near = {k: shapes.polygons(g.intersection(wide)) for k, g in plan.parts.items()}
+    near = {k: g for k, g in near.items() if not g.is_empty}
+    bridges = [b for b in plan.bridges if b["deck"].intersects(wide)]
+    decks = shapely.union_all([b["deck"] for b in bridges]) if bridges else shapely.Polygon()
+    pick = lambda zone, kind: [(k, g) for k, g in near.items() if k[:2] == (zone, kind)]
+
+    def layers(zone, cut):
+        out = []
+        lanes = shapes.polygons(shapely.union_all([g for _, g in pick(zone, "lane")]))
+        for k, g in sorted(pick(zone, "lane"), key=lambda t: t[0][2] != "asphalt"):
+            out.append(((zone, "lane", k[2]), g))
+        for k, g in pick(zone, "walk"):
+            free = shapes.opened(shapes.polygons(g.difference(lanes)))
+            out.append(((zone, "kerb", k[3]), kerb_line(lanes, free, k[4])))
+            out.append(((zone, "walk", k[2]), free))
+        for k, g in pick(zone, "foot"):
+            out.append(((zone, "foot", k[2]), shapes.opened(shapes.polygons(g.difference(shapely.union_all([a for _, a in out]) if out else shapely.Polygon())))))
+        return [(k, shapes.polygons(g.difference(cut)) if cut is not None else g) for k, g in out]
+
+    areas = layers("low", None)
+    lower = shapes.polygons(shapely.union_all([g for _, g in areas])) if areas else shapely.Polygon()
+    areas += layers("main", decks.buffer(-0.03))              # a little under the ends of the decks, so no slit shows
+    for n, b in enumerate(bridges):
+        if b["slopes"]:
+            areas.append((("slope", n, b["style"]["underpass"]["surface"]), shapes.opened(b["deck"].difference(lower), 0.1)))
+    for surface, g in plan.lots.items():
+        g = shapes.polygons(g.intersection(wide).difference(decks))
+        areas.append((("main", "lot", surface), shapes.opened(shapes.polygons(g.difference(shapely.union_all([a for _, a in areas]))), 0.8)))
+    s = Surface(areas, box, rest="terrain", step={"terrain": TERRAIN})
+
+    n = len(s.xy)
+    flat = lambda at: plan.lift(at) * np.clip(1 - heights.lines_distance(plan.walk_area, at) / TAPER, 0, 1) if not plan.walk_area.is_empty else np.zeros(len(at))
+
+    def height(name, at):
+        zone, kind = name[:2]
+        if zone == "slope":
+            return slope(bridges[kind], roads, lower, at)
+        h = (roads.low if zone == "low" else roads.main)(at)
+        if kind == "lot":
+            t = np.clip(1 - (roads.main.distance(at) - 4) / 8, 0, 1)
+            h = t * h + (1 - t) * ground.smooth(at)
+        if kind in ("walk", "kerb"):
+            h = h + plan.lift(at)
+        elif kind != "lane" and zone == "main":
+            h = h + flat(at)
+        return h
+
+    z = {}
+    for name in s.names:
+        if name != "terrain":
+            i = s.nodes_of(name)
+            z[name] = np.full(n, np.nan)
+            z[name][i] = height(name, s.xy[i])
+    if "terrain" in s.names:
+        z["terrain"] = terrain(s, z, ground, bridges, roads, *rim(areas, box, height))
+    files = {f: Mesh() for f in ("paved", "unpaved", "structures")}
+    land = Mesh()
+    material = lambda name: "ground" if name == "terrain" else name[2]
+    mesh = lambda name: land if name == "terrain" else files[roads.library.materials[name[2]]["file"]]
+    for k, name in enumerate(s.names):
+        tri = s.tri[s.owner == k]
+        if len(tri):
+            add_top(mesh(name), material(name), s, tri, z[name])
+    walls(s, z, mesh, material, files["structures"])
+    for b in bridges:
+        b["columns"] = []
+        if shapely.Point(b["deck"].centroid).within(box):
+            build_bridge(b, plan, near, files, s, z)
+    return files, land, check(s, z, bridges, roads)
+
+
+def slope(b, roads, lower, at):
+    """Under a bridge: from the edge of the lower road up to the ends of the deck."""
+    foot = roads.low(at)
+    top = roads.main(at) - b["style"]["bridge"]["slab"]
+    if b["style"]["underpass"]["shape"] == "rectangular":
+        return np.maximum(top, foot)
+    p = shapely.points(at)
+    a = shapely.distance(lower, p)
+    c = np.minimum(shapely.distance(b["ends"][0], p), shapely.distance(b["ends"][1], p))
+    return foot + (np.maximum(top, foot) - foot) * a / np.maximum(a + c, 1e-6)
+
+
+def rim(areas, box, height, reach=16):
+    """Points along the outer edges of the roads and their heights. Also from outside the tile, so that neighbours agree."""
+    near = box.buffer(reach, join_style="mitre")
+    x0, y0, x1, y1 = near.bounds
+    grid = shapely.multilinestrings([[(x, y0), (x, y1)] for x in np.arange(np.ceil(x0), x1)] + [[(x0, y), (x1, y)] for y in np.arange(np.ceil(y0), y1)])
+    whole = shapely.union_all([g for _, g in areas]) if areas else shapely.Polygon()
+    if whole.is_empty:
+        return np.empty((0, 2)), np.empty(0)
+    line = whole.boundary
+    at = np.vstack((shapely.get_coordinates(line), shapely.get_coordinates(line.intersection(grid))))
+    at = np.unique(at[shapely.intersects_xy(near, *at.T)].round(3), axis=0)
+    h, p = np.full(len(at), np.nan), shapely.points(at)
+    for name, g in areas:
+        shapely.prepare(g)
+        i = np.flatnonzero(shapely.dwithin(g, p, 0.01))
+        if len(i):
+            h[i] = np.fmax(h[i], height(name, at[i]))
+    ok = np.isfinite(h)
+    return at[ok], h[ok]
+
+
+def terrain(s, z, ground, bridges, roads, edge, edge_height):
+    i = s.nodes_of("terrain")
+    at, h = s.xy[i], ground(s.xy[i])
+    hard = np.full(len(s.xy), -np.inf)
+    for v in z.values():
+        hard = np.fmax(hard, v)
+    if len(edge):
+        h += heights.toward(at, edge, edge_height - ground(edge))
+    for b in bridges:
+        if not b["slopes"]:
+            under = shapely.contains_xy(b["deck"], *at.T)
+            if under.any():
+                h[under] = np.minimum(h[under], roads.main(at[under]) - b["style"]["bridge"]["slab"] - UNDER)
+    out = np.full(len(s.xy), np.nan)
+    out[i] = h
+    on = np.isfinite(hard) & np.isfinite(out)
+    out[on] = hard[on]                    # the same height as the road at every shared point
+    return out
+
+
+def add_top(mesh, material, s, tri, z):
+    p = np.dstack((s.xy[tri], z[tri]))
+    face = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    normal = np.zeros((len(s.xy), 3))
+    for k in range(3):
+        np.add.at(normal, tri[:, k], face)
+    normal /= np.maximum(np.linalg.norm(normal, axis=1, keepdims=True), 1e-12)
+    mesh.add(material, p, normal[tri], s.xy[tri])
+
+
+def walls(s, z, mesh, material, structures):
+    """Upright faces where two neighbours have different heights: kerbs, and walls at underpasses."""
+    e = s.shared()
+    for l, r in np.unique(e[:, 2:], axis=0):
+        a, b = e[(e[:, 2] == l) & (e[:, 3] == r)][:, :2].T
+        left, right = s.names[l], s.names[r]
+        for up, down, p, q in ((left, right, a, b), (right, left, b, a)):
+            rise = np.fmax(z[up][p] - z[down][p], 0), np.fmax(z[up][q] - z[down][q], 0)
+            on = np.maximum(*rise) > 0.004
+            if not on.any():
+                continue
+            kinds = [n for n in (left, right) if n != "terrain"]
+            special = next((n for n in kinds if n[1] == "kerb"), None) or next((n for n in kinds if n[0] == "slope"), None)
+            name = special or up
+            low = [np.column_stack((s.xy[v[on]], z[down][v[on]])) for v in (p, q)]
+            high = [np.column_stack((s.xy[v[on]], z[down][v[on]] + d[on])) for v, d in zip((p, q), rise)]
+            (structures if special else mesh(name)).quad(material(name), low[0], low[1], high[1], high[0])
+
+
+def build_bridge(b, plan, near, files, ground, z):
+    """Deck, side walls, railings and columns."""
+    roads, look = plan.roads, b["style"]["bridge"]
+    c, e = roads.chains[b["chain"]], roads.chains[b["chain"]].edges
+    concrete, stone = files["structures"], look["surface"]
+    deck, areas = b["deck"], []
+    lanes = shapes.polygons(shapely.union_all([g for k, g in plan.parts.items() if k[:2] == ("deck", "lane")]).intersection(deck))
+    for k, g in plan.parts.items():
+        if k[0] != "deck" or not g.intersects(deck):
+            continue
+        g = shapes.polygons(g.intersection(deck))
+        if k[1] == "walk":
+            free = shapes.polygons(g.difference(lanes))
+            areas += [(("deck", "kerb", k[3]), kerb_line(lanes, free, k[4])), (("deck", "walk", k[2]), free)]
+        else:
+            areas.insert(0, (("deck", k[1], k[2]), g))
+    s = Surface(areas, shapely.box(*deck.bounds))
+    h = {}
+    for name in s.names:
+        h[name] = np.full(len(s.xy), np.nan)
+        i = s.nodes_of(name)
+        h[name][i] = roads.main(s.xy[i]) + (plan.lift(s.xy[i]) if name[1] in ("walk", "kerb") else 0)
+        tri = s.tri[s.owner == s.names.index(name)]
+        add_top(files[roads.library.materials[name[2]]["file"]], name[2], s, tri, h[name])
+    walls(s, h, lambda name: files[roads.library.materials[name[2]]["file"]], lambda name: name[2], concrete)
+    bottom = np.dstack((s.xy[s.tri], (roads.main(s.xy) - look["slab"])[s.tri]))[:, ::-1]
+    concrete.add(stone, bottom, np.tile((0.0, 0.0, -1.0), (len(bottom), 3, 1)), bottom[..., :2])
+
+    k = np.arange(b["first"], b["last"] + 1)
+    sides = []
+    for q, sign in ((0, 1), (1, -1)):
+        xy = c.xy[k] + c.side[k] * (e.shift[k] + sign * e.outer[q][k])[:, None]
+        base = roads.main(xy)
+        top = base + np.where(e.walk_source[q][k] != "", plan.lift(xy), 0)
+        lo, hi = np.column_stack((xy, base - look["slab"])), np.column_stack((xy, top))
+        open_side = ~shapely.contains_xy(b["beside"], *(xy + sign * c.side[k] * 0.1).T)
+        run = open_side[:-1] | open_side[1:]
+        pair = (lo[:-1], lo[1:], hi[1:], hi[:-1]) if sign < 0 else (lo[1:], lo[:-1], hi[:-1], hi[1:])
+        inside = xy - sign * c.side[k] * look["parapet_width"] / 2
+        line = np.column_stack((inside, top))
+        if run.any():
+            concrete.quad(stone, *(p[run] for p in pair))
+            concrete.box(stone, line[:-1][run], line[1:][run], look["parapet_width"], -0.02, look["parapet_height"])
+            rail, tall = look["railing"], look["railing_height"]
+            for up in (tall - 0.05, (tall + look["parapet_height"]) / 2):
+                concrete.box(rail, line[:-1][run], line[1:][run], 0.05, up, up + 0.05)
+            for p in line[::2][open_side[::2]]:
+                concrete.cylinder(rail, (*p[:2], p[2] + look["parapet_height"] - 0.02), p[2] + tall, 0.03, 6)
+        sides.append(lo)
+    for q in (0, -1):                                     # the ends of the slab
+        a, d = sides[0][q], sides[1][q]
+        up = np.array((0, 0, look["slab"] - 0.2))      # below the lowest point of the road surface
+        concrete.quad(stone, *((d, a, a + up, d + up) if q == 0 else (a, d, d + up, a + up)))
+    for xy in columns(b, roads, plan):
+        foot = float(ground_height(ground, z, xy))
+        if np.isfinite(foot):
+            concrete.cylinder(stone, (*xy, foot - 0.3), float(roads.main(np.array([xy]))[0]) - look["slab"] + 0.02, look["column"] / 2)
+            b["columns"].append(xy)
+
+
+def columns(b, roads, plan):
+    """Where the columns stand: along both edges of the lower road, or in the open ground under a long bridge."""
+    look, lower = b["style"]["bridge"], plan.zone("low", "lane", "walk", "foot").intersection(b["deck"].buffer(3))
+    inner = b["deck"].buffer(-0.5, join_style="mitre")
+    radius = look["column"] / 2
+    out = []
+    if not lower.is_empty:
+        rim = lower.buffer(radius + 0.05, join_style="mitre").boundary.intersection(inner)
+        for line in shapely.get_parts(shapely.line_merge(rim) if rim.geom_type == "MultiLineString" else rim):
+            if line.geom_type != "LineString" or line.length < 0.8:
+                continue
+            n = max(2, int(np.ceil(line.length / look["column_spacing"])) + 1)
+            if line.length < 2.5:
+                n = 1
+            out += [tuple(line.interpolate(t, normalized=True).coords[0]) for t in (np.linspace(0.02, 0.98, n) if n > 1 else (0.5,))]
+    elif b["length"] > 15:
+        c = roads.chains[b["chain"]]
+        n = int(b["length"] // 15)
+        for t in np.linspace(b["first"], b["last"], n + 2)[1:-1]:
+            k = int(round(t))
+            for f in (-0.6, 0.6):
+                out.append(tuple(c.xy[k] + c.side[k] * (c.edges.shift[k] + f * c.edges.outer[:, k].min())))
+    return out
+
+
+def ground_height(s, z, xy):
+    """Height of the lowest surface of the tile at a point."""
+    d = np.hypot(*(s.xy - xy).T)
+    i = np.argsort(d)[:3]
+    values = np.array([[v[k] for v in z.values()] for k in i])
+    with np.errstate(all="ignore"):
+        return np.nanmin(values) if np.isfinite(values).any() else np.nan
+
+
+def check(s, z, bridges, roads):
+    """Does ground stand above a road anywhere, and is there room under the bridges?"""
+    if "terrain" not in s.names:
+        return dict(points=0, above=0, worst=0.0, clearance=[])
+    t = s.names.index("terrain")
+    p = s.xy[s.tri]
+    hard = np.flatnonzero(s.owner != t)
+    land = np.flatnonzero(s.owner == t)
+    weights = np.array(((1, 1, 1), (4, 1, 1), (1, 4, 1), (1, 1, 4)), float)
+    weights /= weights.sum(1, keepdims=True)
+    above, worst, places = 0, 0.0, []
+    # any terrain triangle that covers a point of a road
+    at = np.einsum("wk,nkd->wnd", weights, p[hard]).reshape(-1, 2)
+    tree = shapely.STRtree(shapely.polygons(p[land])) if len(land) else None
+    if tree is not None and len(at):
+        q, k = tree.query(shapely.points(at), predicate="within")
+        for a, b in zip(q, k):
+            tri = land[b]
+            road = hard[a % len(hard)]
+            m = np.linalg.solve(np.vstack((p[tri].T, np.ones(3))), np.r_[at[a], 1])
+            g = m @ z["terrain"][s.tri[tri]]
+            r = weights[a // len(hard)] @ z[s.names[s.owner[road]]][s.tri[road]]
+            if g > r + 0.001:
+                above, worst = above + 1, max(worst, float(g - r))
+                places.append([round(float(v), 1) for v in at[a]])
+    # the common edge: ground may only be higher beside a raised sidewalk
+    for a, b, l, r in s.shared():
+        if t in (l, r):
+            o = s.names[r if l == t else l]
+            d = np.array([z["terrain"][v] - z[o][v] for v in (a, b)])
+            if d.max() > 0.005 and d.min() > 0.005:
+                above, worst = above + 1, max(worst, float(d.max()))
+                places.append([round(float(v), 1) for v in s.xy[a]])
+    room = []
+    for b in bridges:
+        for m, at_, top in b["under"]:
+            room.append(round(float(roads.chains[b["chain"]].z[top] - b["style"]["bridge"]["slab"] - roads.chains[m].z[at_]), 2))
+    return dict(points=len(at), above=above, worst=round(worst, 3), places=places[:20], clearance=room)

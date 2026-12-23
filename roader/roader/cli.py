@@ -1,0 +1,275 @@
+"""The roader command: road lines, orthophoto and point cloud in, road and terrain tiles out."""
+import argparse
+import json
+import logging
+import sys
+import time
+import tomllib
+from pathlib import Path
+
+import geopandas as gpd
+import laspy
+import numpy as np
+import pandas as pd
+import shapely
+
+from . import __version__, gltf, heights, qgis, roads, shapes, tiles
+from .library import Library
+from .photo import Photo
+
+log = logging.getLogger("roader")
+NO_GROUND = 4.0         # metres without any ground point: a roof or a bridge, not a road on the ground
+USAGE = "roader [options] -c <config-file> <output-directory>\n       roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>"
+
+
+def parser():
+    p = argparse.ArgumentParser("roader", usage=USAGE, description="Roads and terrain from road lines, an orthophoto and airborne lidar.")
+    p.add_argument("paths", nargs="*", metavar="path", help="point cloud, orthophoto, road lines, output directory")
+    p.add_argument("-v", "--version", action="version", version=f"roader {__version__}")
+    p.add_argument("-c", "--config", type=Path, help="TOML file; options on the command line win over it")
+    g = p.add_argument_group("input")
+    g.add_argument("--road-class", help="road class attribute; default LUOKKA")
+    g.add_argument("--level", help="attribute for the level at crossings: -1 below, 0 ground, 1 above; default VERSUH")
+    g.add_argument("--parking-source", help="map areas for parking; they say where to look, the photo gives the shape")
+    g.add_argument("--polygon-source", help="building footprints, so that roofs are not taken for paved yards")
+    g.add_argument("--grnd-class", type=int, help="LAS class of ground points; default 2")
+    g.add_argument("--bld-class", type=int, help="LAS class of building points; default 6")
+    g = p.add_argument_group("output")
+    g.add_argument("--tile", action="append", metavar="I_J", help="build only this tile, for example 4_5; can be repeated")
+    g.add_argument("--tilesize", type=float, help="tile size in metres; default 150, or the manifest's")
+    g.add_argument("--manifest", help="manifest.json of the viewer's tiles; the grid is read from it, the file is not changed")
+    g.add_argument("--map-origin", nargs=2, type=float, metavar=("E", "N"), help="map coordinates of the scene origin")
+    g.add_argument("--library", help="folder with styles and textures; default: the ones in roader")
+    return p
+
+
+def settings(argv):
+    """Command line on top of the config file on top of the defaults."""
+    p = parser()
+    a = vars(p.parse_args(argv))
+    paths = a.pop("paths")
+    s = dict(road_class="LUOKKA", level="VERSUH", grnd_class=2, bld_class=6)
+    inputs = ("pointcloud", "orthophoto", "road_source")
+    if a["config"]:
+        try:
+            conf = tomllib.loads(a["config"].read_text(encoding="utf-8"))
+        except (OSError, tomllib.TOMLDecodeError) as e:
+            p.error(f"cannot read {a['config']}: {e}")
+        for section, table in conf.items():
+            if section not in ("input", "output"):
+                p.error(f"{a['config']}: unknown section [{section}]; use [input] and [output]")
+            for key, value in table.items():
+                if key.replace("-", "_") not in {*a, *inputs, "output_directory"}:
+                    p.error(f"{a['config']}: unknown key {key} in [{section}]")
+                s[key.replace("-", "_")] = value
+    s.update({k: v for k, v in a.items() if v is not None})
+    if len(paths) == 4:
+        s.update(zip((*inputs, "output_directory"), paths))
+    elif len(paths) == 1:
+        s["output_directory"] = paths[0]
+    elif paths:
+        p.error("give the point cloud, the orthophoto, the road lines and the output directory")
+    for key in (*inputs, "output_directory"):
+        if not s.get(key):
+            p.error(f"no {key.replace('_', ' ')} given")
+    for key in (*inputs, "parking_source", "polygon_source", "manifest", "library"):
+        if s.get(key) and not Path(s[key]).exists():
+            p.error(f"{key.replace('_', '-')}: {s[key]} does not exist")
+    if s.get("manifest") and not s.get("map_origin"):
+        p.error("--manifest also needs --map-origin: the scene's crs x and crs y in Blender")
+    return s
+
+
+class Grid:
+    """The viewer's tile grid in map coordinates."""
+
+    def __init__(self, s, bounds):
+        self.grid, self.centre = np.zeros(2), np.zeros(2)
+        if s.get("manifest"):
+            m = json.loads(Path(s["manifest"]).read_text(encoding="utf-8"))
+            self.size, self.origin = float(m["tile_size"]), np.array(s["map_origin"], float)
+            self.grid, self.centre = np.array(m["grid_origin"], float), np.array(m["world_origin"], float)
+        else:
+            self.size = float(s.get("tilesize") or 150)
+            self.origin = np.array(s.get("map_origin") or np.floor(np.array(bounds[:2]) / self.size) * self.size, float)
+
+    def middle(self, key):
+        return self.origin + self.grid + (np.array(key) + 0.5) * self.size
+
+    def box(self, key):
+        x, y = self.middle(key)
+        h = self.size / 2
+        return shapely.box(x - h, y - h, x + h, y + h)
+
+    def keys(self, bounds):
+        lo, hi = (np.floor((np.array(b) - self.origin - self.grid) / self.size).astype(int) for b in (bounds[:2], bounds[2:]))
+        return [(int(i), int(j)) for i in range(lo[0], hi[0] + 1) for j in range(lo[1], hi[1] + 1)]
+
+    def position(self, key):
+        x, y = self.middle(key) - self.origin - self.centre
+        return [float(x), 0.0, -float(y)]
+
+
+def read_points(path, classes):
+    kept = {c: [] for c in classes}
+    files = sorted(f for f in Path(path).rglob("*") if f.suffix.lower() in (".las", ".laz")) if Path(path).is_dir() else [Path(path)]
+    for f in files:
+        with laspy.open(f) as las:
+            for chunk in las.chunk_iterator(2_000_000):
+                kind = np.asarray(chunk.classification)
+                for c in classes:
+                    m = kind == c
+                    kept[c].append(np.column_stack([np.asarray(v)[m] for v in (chunk.x, chunk.y, chunk.z)]))
+    return {c: np.vstack(v) if v else np.empty((0, 3)) for c, v in kept.items()}
+
+
+def read_lines(s, crs):
+    """Road lines as single parts: geometry, class, level and a name that comes from the location."""
+    g = gpd.read_file(s["road_source"])
+    for key in ("road_class", "level"):
+        if s[key] not in g:
+            sys.exit(f"roader: the road lines have no attribute {s[key]}; they have {', '.join(g.columns[:-1])}")
+    if g.crs is not None and crs is not None and g.crs.to_epsg() != crs.to_epsg():
+        g = g.to_crs(crs)
+    g = g[g.geometry.notna()].explode(index_parts=False)
+    g = g[(g.geometry.geom_type == "LineString") & (g.length > 0.2)].reset_index(drop=True)
+    level = np.clip(pd.to_numeric(g[s["level"]], errors="coerce").fillna(0).astype(int).values, -1, 1)
+    names, seen = [], {}
+    for line in g.geometry:
+        n = "E{:.0f}_N{:.0f}".format(*np.floor(line.interpolate(0.5, normalized=True).coords[0]))
+        seen[n] = seen.get(n, 0) + 1
+        names.append(n if seen[n] == 1 else f"{n}_{seen[n]}")
+    return shapely.force_2d(g.geometry.values), pd.to_numeric(g[s["road_class"]]).astype(int).values, level, names, g.crs
+
+
+def find_lots(s, photo, network, library, built, specs, crs):
+    """Parking areas with their surface, after the changes made by hand."""
+    known = shapely.Polygon()
+    if s.get("parking_source"):
+        known = shapes.polygons(shapely.union_all(gpd.read_file(s["parking_source"]).to_crs(crs).geometry.values))
+    everything = [network.pieces(c) for c in network.chains]
+    paved = shapes.polygons(shapely.union_all([network.outline(c, m) for c, m in zip(network.chains, everything)]))
+    lanes = shapes.polygons(shapely.union_all([network.outline(c, m) for c, m in zip(network.chains, everything) if c.kind == "car"]))
+    rng, out = np.random.default_rng(0), []
+    kind = next(k for k, v in library.styles.items() if v["kind"] == "lot")
+    for g, facts in shapes.parking(photo, paved, lanes, built, known):
+        name = "P{:.0f}_N{:.0f}".format(*np.floor(g.centroid.coords[0]))
+        spec = specs.setdefault(name, dict(id=name, style=kind, overrides={}))
+        hand = spec.get("overrides", {})
+        if hand.get("skip"):
+            continue
+        if hand.get("outline"):
+            g = shapes.polygons(shapely.Polygon(hand["outline"]))
+        style = dict(library.style(spec.get("style") or kind, {k: v for k, v in hand.items() if k == "surface"}), changed=set(hand))
+        at = rng.uniform(g.bounds[:2], g.bounds[2:], (4000, 2))
+        facts.update(id=name, surface=roads.surface_of(photo, at[shapely.contains_xy(g, *at.T)], style), edited=bool(hand))
+        out.append((g, facts))
+    return out
+
+
+def run(s):
+    started = time.time()
+    out = Path(s["output_directory"])
+    library = Library(s.get("library") or Path(__file__).parent / "data")
+    photo = Photo(s["orthophoto"])
+    lines, classes, levels, names, crs = read_lines(s, photo.crs)
+    unknown = sorted(set(map(str, classes)) - set(library.by_class))
+    if unknown:
+        log.warning("no style lists road class %s; these roads are left out", ", ".join(unknown))
+        keep = np.array([str(c) in library.by_class for c in classes])
+        lines, classes, levels, names = lines[keep], classes[keep], levels[keep], [n for n, k in zip(names, keep) if k]
+    cloud = read_points(s["pointcloud"], {s["grnd_class"], s["bld_class"]})
+    points = cloud[s["grnd_class"]]
+    if not len(points):
+        sys.exit("roader: the point cloud has no ground points; check --grnd-class")
+    area = shapely.box(*photo.bounds).intersection(shapely.box(*points[:, :2].min(0), *points[:, :2].max(0)))
+    log.info("%d road lines, %d ground points", len(lines), len(points))
+
+    built = []
+    if s.get("polygon_source"):
+        prints = gpd.read_file(s["polygon_source"]).to_crs(crs).geometry.values
+        built.append(shapely.union_all(shapely.buffer(shapely.make_valid(prints), 0.7, join_style="mitre")))
+    buildings = shapes.polygons(shapely.union_all(built)) if built else shapely.Polygon()
+
+    specs = roads.read_specs(out / "roads")
+    network = roads.Roads(lines, classes, levels, names, library, photo, points, specs)
+    known = [gpd.read_file(s["parking_source"]).to_crs(crs).union_all()] if s.get("parking_source") else []
+    built = photo.paint(buildings)
+    r, c = (np.round(v).astype(int) for v in photo.pixels(cloud[s["bld_class"]][:, :2]))
+    ok = (r >= 0) & (r < built.shape[0]) & (c >= 0) & (c < built.shape[1])
+    hit = np.zeros_like(built)
+    hit[r[ok], c[ok]] = True
+    built |= shapes.grown(hit, 1.0)
+    network.learn(built, photo.paint(shapely.union_all(known)) if known else np.zeros_like(built))
+    r, c = (np.round(v).astype(int) for v in photo.pixels(points[:, :2]))
+    ok = (r >= 0) & (r < built.shape[0]) & (c >= 0) & (c < built.shape[1])
+    hit = np.zeros_like(built)
+    hit[r[ok], c[ok]] = True
+    photo.rule_out(built, ~shapes.grown(hit, NO_GROUND))
+    network.measure()
+    network.surfaces()
+    log.info("road edges measured (%.0f s)", time.time() - started)
+    network.crossings()
+    network.rise(points)
+    network.fields()
+    lots = find_lots(s, photo, network, library, built, specs, crs)
+    log.info("%d parking areas and yards, %d bridges (%.0f s)", len(lots), len(network.bridges), time.time() - started)
+    plan = tiles.Plan(network, lots)
+
+    grid = Grid(s, photo.bounds)
+    try:
+        keys = [tuple(int(v) for v in t.split("_")) for t in s.get("tile") or ()] or grid.keys(area.bounds)
+    except ValueError:
+        sys.exit("roader: write a tile as column_row, for example --tile 4_5")
+    keys = [k for k in keys if grid.box(k).intersection(area).area > 1]
+    if not keys:
+        sys.exit("roader: no data in the selected area")
+    x0, y0, x1, y1 = photo.bounds
+    over = lambda at: np.column_stack(((at[:, 0] - x0) / (x1 - x0), (y1 - at[:, 1]) / (y1 - y0)))
+    folder = out / "tiles"
+    folder.mkdir(parents=True, exist_ok=True)
+    empty = dict(tile_size=grid.size, world_origin=grid.centre.tolist(), grid_origin=grid.grid.tolist(), map_origin=grid.origin.tolist(), tiles={})
+    manifest = empty
+    if (folder / "manifest.json").exists():                       # keep the tiles of earlier runs on the same grid
+        old = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        manifest = old if all(np.allclose(old.get(k, np.nan), empty[k]) for k in empty if k != "tiles") else empty
+    checks = {}
+    for key in keys:
+        box = grid.box(key).intersection(area)
+        ground = heights.Ground(points, box.bounds)
+        files, land, result = tiles.build(plan, ground, box)
+        checks["{}_{}".format(*key)] = result
+        name, middle = "t{:02d}_{:02d}".format(*key), grid.middle(key)
+        entry = dict(pos=grid.position(key), files={}, bounds={})
+        for kind, mesh in {**files, "terrain": land}.items():
+            path = folder / f"{name}_{kind}.gltf"
+            if not mesh.parts:
+                for p in (path, path.with_suffix(".bin")):
+                    p.unlink(missing_ok=True)
+                continue
+            if kind == "terrain":
+                library.materials.setdefault("ground", dict(width_m=1, height_m=1))
+            entry["bounds"][kind] = gltf.write(path, f"{name}_{kind}-col", mesh, library, middle, over if kind == "terrain" else None)
+            entry["files"][kind] = path.name
+        manifest["tiles"]["{}_{}".format(*key)] = entry
+        if result["above"]:
+            log.warning("tile %s_%s: terrain is above the road at %d of %d places, at most %.2f m", *key, result["above"], result["points"], result["worst"])
+        log.info("tile %s_%s: %s (%.0f s)", *key, ", ".join(f"{k} {m.triangles()}" for k, m in {**files, "terrain": land}.items()), time.time() - started)
+    where = shapely.union_all([grid.box(k) for k in keys])
+    (out / "roads").mkdir(exist_ok=True)
+    chosen = {names[i] for i in np.flatnonzero(shapely.intersects(lines, where))} | {f["id"] for g, f in lots if g.intersects(where)}
+    gltf.save({folder / "manifest.json": json.dumps(manifest, indent=1), out / "checks.json": json.dumps(checks, indent=1),
+               **{out / "roads" / f"{i}.json": json.dumps(specs[i], indent=1, ensure_ascii=False) for i in sorted(chosen)}})
+    qgis.write(out / "roads_report.gpkg", network, lots, plan, chosen, where, crs)
+    worst = sum(c["above"] for c in checks.values())
+    log.info("check: terrain stands above a road at %d of %d places", worst, sum(c["points"] for c in checks.values()))
+    log.info("done in %.0f s: %s", time.time() - started, folder)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="[%(asctime)s] %(levelname)-7s %(message)s", stream=sys.stderr)
+    run(settings(sys.argv[1:]))
+
+
+if __name__ == "__main__":
+    main()

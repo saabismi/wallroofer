@@ -1,0 +1,138 @@
+"""Small made-up landscape: a street over a path, a side street and a paved yard."""
+import json
+
+import geopandas as gpd
+import laspy
+import numpy as np
+import pytest
+import rasterio
+import shapely
+
+from roader import cli, gltf, shapes
+
+SIZE, X0, Y0 = 300, 1000.0, 2000.0
+
+
+def vertices(folder, name):
+    """Corner points of all triangles of a tile, in map coordinates."""
+    g = json.loads((folder / f"{name}.gltf").read_text(encoding="utf-8"))
+    raw = (folder / g["buffers"][0]["uri"]).read_bytes()
+    i, j = (int(v) for v in name[1:].split("_")[:2])
+    middle = np.array((X0 + (i + 0.5) * 150, Y0 + (j + 0.5) * 150))
+    out = []
+    for p in g["meshes"][0]["primitives"]:
+        a = g["accessors"][p["attributes"]["POSITION"]]
+        v = g["bufferViews"][a["bufferView"]]
+        at = v.get("byteOffset", 0) + a.get("byteOffset", 0)
+        q = np.frombuffer(raw, "<f4", a["count"] * 3, at).reshape(-1, 3)
+        out.append(np.column_stack((q[:, 0] + middle[0], middle[1] - q[:, 2], q[:, 1])))
+    return np.vstack(out)
+
+
+@pytest.fixture(scope="module")
+def place(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("place")
+    rng = np.random.default_rng(1)
+    n = SIZE * 5
+    x = X0 + (np.arange(n) + 0.5) / 5
+    y = Y0 + SIZE - (np.arange(n) + 0.5) / 5
+    gx, gy = np.meshgrid(x, y)
+    photo = np.stack([np.full_like(gx, v) for v in (70, 100, 60)])
+    street, path = np.abs(gy - 2075) < 4, np.abs(gx - 1075) < 1.6
+    side, yard = (np.abs(gx - 1200) < 3) & (gy > 2075), (np.abs(gx - 1225) < 22) & (np.abs(gy - 2180) < 15)
+    for where in (path, side, yard, street):
+        photo[:, where] = np.array((118, 120, 122))[:, None]
+    photo = np.clip(photo + rng.normal(0, 4, photo.shape), 0, 255).astype("uint8")
+    with rasterio.open(folder / "photo.tif", "w", driver="GTiff", width=n, height=n, count=3, dtype="uint8", crs="EPSG:3067",
+                       transform=rasterio.transform.from_origin(X0, Y0 + SIZE, 0.2, 0.2)) as f:
+        f.write(photo)
+    line = shapely.LineString
+    lines = [line([(1000, 2075), (1062, 2075)]), line([(1062, 2075), (1088, 2075)]), line([(1088, 2075), (1200, 2075)]), line([(1200, 2075), (1300, 2075)]), line([(1200, 2075), (1200, 2300)]), line([(1075, 2000), (1075, 2300)])]
+    gpd.GeoDataFrame(dict(LUOKKA=[12131, 12131, 12131, 12131, 12141, 12314], VERSUH=[0, 1, 0, 0, 0, -1]), geometry=lines, crs="EPSG:3067").to_file(folder / "roads.gpkg")
+    p = rng.uniform((X0, Y0), (X0 + SIZE, Y0 + SIZE), (40000, 2))
+    z = 10 + 0.02 * (p[:, 0] - X0) + 0.8 * np.sin(p[:, 1] / 15) + rng.normal(0, 0.05, len(p))
+    las = laspy.create(point_format=3, file_version="1.2")
+    las.header.scales, las.header.offsets = (0.01,) * 3, (X0, Y0, 0)
+    las.x, las.y, las.z = *p.T, z
+    las.classification = np.full(len(p), 2, "u1")
+    las.write(folder / "cloud.las")
+    return folder
+
+
+def go(place, out, *options):
+    cli.run(cli.settings(["--map-origin", str(X0), str(Y0), *options, *(str(place / f) for f in ("cloud.las", "photo.tif", "roads.gpkg")), str(out)]))
+    return json.loads((out / "checks.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture(scope="module")
+def result(place):
+    return place / "out", go(place, place / "out")
+
+
+def layer(out, name):
+    return gpd.read_file(out / "roads_report.gpkg", layer=name)
+
+
+def test_terrain_stays_below_the_roads(result):
+    checks = result[1]
+    assert set(checks) == {"0_0", "0_1", "1_0", "1_1"}
+    assert all(c["points"] > 100 and c["above"] == 0 for c in checks.values())
+
+
+def test_neighbouring_tiles_meet(result):
+    folder = result[0] / "tiles"
+    a, b = (np.vstack([vertices(folder, f"{t}_{k}") for k in ("paved", "terrain")]) for t in ("t00_00", "t01_00"))
+    a, b = (np.unique(v[np.abs(v[:, 0] - 1150) < 0.001][:, 1:].round(2), axis=0) for v in (a, b))
+    assert len(a) > 20
+    for one, other in ((a, b), (b, a)):
+        assert np.hypot(*(one[:, None] - other[None]).transpose(2, 0, 1)).min(1).max() < 0.03
+
+
+def test_edges_follow_the_photo(result):
+    g = layer(result[0], "surfaces")
+    g = g[g.kind == "lanes"].union_all()
+    width = g.intersection(shapely.LineString([(1130, 2050), (1130, 2100)])).length
+    assert abs(width - 8) < 0.9
+
+
+def test_path_goes_under_the_street(result):
+    assert min(result[1]["0_0"]["clearance"]) > 2.2
+    assert len(layer(result[0], "bridges")) == 1
+
+
+def test_yard_is_found(result):
+    lots = layer(result[0], "parking")
+    assert lots.intersects(shapely.Point(1225, 2180)).any()
+
+
+def test_changes_made_by_hand(place, result, tmp_path):
+    out = tmp_path / "out"
+    (out / "roads").mkdir(parents=True)
+    lots = layer(result[0], "parking")
+    yard = lots[lots.intersects(shapely.Point(1225, 2180))].id.iloc[0]
+    changes = {"E1144_N2075": {"width": 5.0}, "E1075_N2075": {"underpass.shape": "rectangular"}, yard: {"skip": True}}
+    for name, change in changes.items():
+        spec = json.loads((result[0] / "roads" / f"{name}.json").read_text(encoding="utf-8"))
+        spec["overrides"] = change
+        (out / "roads" / f"{name}.json").write_text(json.dumps(spec), encoding="utf-8")
+    checks = go(place, out)
+    assert all(c["above"] == 0 for c in checks.values())
+    g = layer(out, "surfaces")
+    lanes = g[g.kind == "lanes"].union_all()
+    assert abs(lanes.intersection(shapely.LineString([(1130, 2050), (1130, 2100)])).length - 5) < 0.3
+    assert "parking" not in set(gpd.list_layers(out / "roads_report.gpkg").name)      # it was the only one
+    old, new = (vertices(o / "tiles", "t00_00_structures") for o in (result[0], out))
+    assert new[:, 2].min() == pytest.approx(old[:, 2].min(), abs=0.5) and len(old) != len(new)
+    assert json.loads((out / "roads" / "E1144_N2075.json").read_text(encoding="utf-8"))["overrides"]["width"] == 5.0
+
+
+def test_wrong_settings_are_explained(place, capsys):
+    for bad in (["-c", str(place / "none.toml"), "out"], ["only", "two"]):
+        with pytest.raises(SystemExit):
+            cli.settings(bad)
+    assert "error" in capsys.readouterr().err
+
+
+def test_a_parked_car_does_not_dent_a_lot():
+    lot = shapely.box(0, 0, 40, 20).difference(shapely.box(10, 18.5, 12, 20))
+    assert abs(shapes.squared(lot).area - 800) < 25

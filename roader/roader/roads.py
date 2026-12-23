@@ -1,0 +1,250 @@
+"""Everything about the roads of the whole area: widths, surfaces, sidewalks, heights and crossings."""
+import json
+import logging
+
+import numpy as np
+import shapely
+from scipy.spatial import cKDTree
+
+from . import edges, heights, network, shapes
+
+log = logging.getLogger("roader")
+GRAVEL = 0.060          # warmth of the photo's colour from which a surface is gravel; asphalt here is 0.02 to 0.058
+DOUBT = 0.008           # closer to the limit than this is a weak guess
+CLEARANCE = 3.6         # metres between two roads where the height of the lower one can't be measured
+SHORT = 20              # metres; shorter lines get their surface from the road they join
+INSIDE = 0.3            # share of a sidewalk that may lie inside other roads
+APPROACH = 25           # metres; how far beyond an underpass the lower road is kept apart from the road above it
+
+
+def surface_of(photo, points, style):
+    """Surface, confidence and source, from the colour of the visible points."""
+    if style.get("surface", "from photo") != "from photo":
+        return style["surface"], 0.95 if "surface" not in style.get("changed", ()) else 1.0, "road class" if "surface" not in style.get("changed", ()) else "set by hand", None
+    lit = (photo.sample(photo.light, points) > 100) & (photo.sample(photo.green, points) < 0.12)
+    if lit.sum() < 25:
+        return style.get("if_unclear", "asphalt"), 0.3, "assumed from the class", None
+    warm = float(np.median(photo.sample(photo.warm, points)[lit]))
+    sure = min(1.0, abs(warm - GRAVEL) / DOUBT)
+    return "gravel" if warm > GRAVEL else "asphalt", round(0.45 + 0.4 * sure, 2), "photo colour", round(warm, 4)
+
+
+class Roads:
+    def __init__(self, lines, classes, levels, ids, library, photo, points, specs):
+        self.lines, self.classes, self.levels, self.ids, self.photo = lines, classes, levels, ids, photo
+        self.library, self.specs = library, specs
+        self.styles = []
+        for i, c in zip(ids, classes):
+            spec = specs.setdefault(i, dict(id=i, style=None, overrides={}))
+            suggested = library.by_class.get(str(c))
+            style = library.style(spec.get("style") or suggested, spec.get("overrides", {}))
+            style["changed"] = set(spec.get("overrides", {}))
+            style["name"] = spec.get("style") or suggested
+            spec["suggested_style"] = suggested
+            self.styles.append(style)
+        get = lambda key: np.array([s[key] for s in self.styles])
+        self.width, self.widest = get("width").astype(float), get("widest").astype(float)
+        self.chains, self.ends = network.chains(lines, [s["kind"] for s in self.styles], classes)
+        self.level = [levels[c.line] for c in self.chains]
+
+    def learn(self, *avoid):
+        """Teach the photo what a road looks like here. `avoid`: masks of the photo with other hard surfaces, such as roofs."""
+        rng = np.random.default_rng(0)
+        x0, y0, x1, y1 = self.photo.bounds
+        other = rng.uniform((x0, y0), (x1, y1), (60000, 2))
+        r, c = (np.clip(np.round(v).astype(int), 0, n - 1) for v, n in zip(self.photo.pixels(other), self.photo.light.shape))
+        ok = cKDTree(np.vstack([c.xy for c in self.chains])).query(other, distance_upper_bound=25)[0] > 25
+        for mask in avoid:
+            ok &= ~mask[r, c]
+        self.photo.learn(np.vstack([c.xy for c in self.chains if c.kind == "car"]), other[ok])
+
+    def measure(self):
+        """Edges of all roads, then their sidewalks."""
+        for c, level in zip(self.chains, self.level):
+            c.edges = edges.measure(c, self.photo, self.width[c.line] / 2, self.widest[c.line] / 2, level < 0)
+        foot = [c for c in self.chains if c.kind == "foot"]
+        near, tree = None, None
+        if foot:
+            near = dict(xy=np.vstack([c.xy + c.side * c.edges.shift[:, None] for c in foot]), side=np.vstack([c.side for c in foot]),
+                        half=np.concatenate([c.edges.outer.mean(0) for c in foot]))
+            tree = cKDTree(near["xy"])
+        allowed = np.array([s.get("sidewalk", {}).get("from_photo", False) for s in self.styles])
+        for c in self.chains:
+            if c.kind == "car":
+                edges.sidewalks(c, c.edges, self.photo, tree, near, allowed[c.line])
+            for s in (0, 1):
+                if not len(c.edges.walk_source[s]):
+                    c.edges.walk_source[s] = np.full(len(c), "", "U12")
+        self.false_sidewalks()
+        for c in self.chains:
+            self.by_hand(c)
+
+    def false_sidewalks(self):
+        """A pale strip that runs for long inside another road is part of a junction, not a sidewalk."""
+        cars = [c for c in self.chains if c.kind == "car"]
+        lanes = [self.outline(c, self.pieces(c), "lane") for c in cars]
+        tree = shapely.STRtree(lanes)
+        for n, c in enumerate(cars):
+            e = c.edges
+            for s, sign in ((0, 1), (1, -1)):
+                middle = c.xy + c.side * (e.shift + sign * (e.lane[s] + e.outer[s]) / 2)[:, None]
+                i, other = tree.query(shapely.points(middle), predicate="within")
+                covered = np.zeros(len(c), bool)
+                covered[i[other != n]] = True
+                for a, b in edges.runs(e.walk_source[s] != ""):
+                    if covered[a:b].mean() > INSIDE and not (e.walk_source[s][a:b] == "map line").any():
+                        e.lane[s][a:b] = e.outer[s][a:b]
+                        e.walk_source[s][a:b] = ""
+
+    def by_hand(self, c):
+        """Widths that were set in the file of a road."""
+        ahead = np.column_stack((c.side[:, 1], -c.side[:, 0]))
+        for i in np.unique(c.line):
+            hand = self.styles[i]["changed"] & {"width", "sidewalk_left", "sidewalk_right"}
+            if not hand:
+                continue
+            on, e, style = c.line == i, c.edges, self.styles[i]
+            p = shapely.get_coordinates(self.lines[i])
+            turned = np.dot(ahead[on].sum(0), p[-1] - p[0]) < 0
+            walk = e.outer - e.lane
+            if "width" in hand:
+                e.lane[:, on] = style["width"] / 2
+            for s, key in enumerate(("sidewalk_left", "sidewalk_right")):
+                k = 1 - s if turned else s
+                if key in hand:
+                    walk[k, on] = style[key]
+                    e.walk_source[k] = np.where(on, "set by hand" if style[key] else "", e.walk_source[k])
+            e.outer[:, on] = (e.lane + walk)[:, on]
+
+    def pieces(self, c, i=None, level=None):
+        """Mask of the stretches between stations that belong to line i or to a level."""
+        on = np.ones(len(c) - 1, bool)
+        if i is not None:
+            on &= c.line[1:] == i
+        if level is not None:
+            on &= c.zone[1:] == level
+        return on
+
+    def outline(self, c, mask, part="outer"):
+        e = c.edges
+        g = shapes.ribbon(c, e.shift - getattr(e, part)[1], e.shift + getattr(e, part)[0], mask)
+        return g.union(shapes.corners(c, getattr(e, part).min(0), mask)) if not g.is_empty else g
+
+    def walks(self, c, mask):
+        """Sidewalks on both sides."""
+        e, out = c.edges, []
+        for s, sign in ((0, 1), (1, -1)):
+            on = (e.walk_source[s] != "")
+            out.append(shapes.ribbon(c, e.shift + sign * e.lane[s], e.shift + sign * e.outer[s], mask & on[1:] & on[:-1]))
+        return shapes.polygons(shapely.union_all(out))
+
+    def surfaces(self):
+        """Surface of every line, from the photo or its class."""
+        self.surface = []
+        spots = [[] for _ in self.lines]
+        for c in self.chains:
+            for k in (-0.5, 0, 0.5):
+                xy = c.xy + c.side * (c.edges.shift + k * c.edges.lane.min(0))[:, None]
+                for i in np.unique(c.line):
+                    spots[i].append(xy[c.line == i])
+        for i, s in enumerate(self.styles):
+            self.surface.append(surface_of(self.photo, np.vstack(spots[i]) if spots[i] else np.empty((0, 2)), s))
+        # a short piece at a junction says little about itself: it gets the surface of the longest road it touches
+        size, tree = shapely.length(self.lines), shapely.STRtree(self.lines)
+        found = list(self.surface)
+        for i in np.flatnonzero(size < SHORT):
+            near = [j for j in tree.query(self.lines[i], predicate="intersects") if size[j] >= SHORT and self.styles[j]["kind"] == "car"]
+            if near and self.styles[i]["kind"] == "car" and found[i][2] in ("photo colour", "assumed from the class"):
+                j = max(near, key=lambda j: size[j])
+                self.surface[i] = (found[j][0], round(0.9 * found[j][1], 2), "the road it joins", None)
+
+    def crossings(self):
+        """Bridges: every stretch of a chain that runs above another road (level 1), and what it crosses."""
+        self.bridges, lowered, over = [], [set() for _ in self.chains], [set() for _ in self.chains]
+        centre = [shapely.linestrings(c.xy) for c in self.chains]
+        tree = shapely.STRtree(centre)
+        for n, c in enumerate(self.chains):
+            for lo, hi in edges.runs(self.level[n][1:] == 1):
+                stretch = np.arange(lo, hi + 1)
+                line, under = shapely.linestrings(c.xy[stretch]), []
+                for m in tree.query(line, predicate="intersects"):
+                    if m == n:
+                        continue
+                    hits = [p for p in shapely.get_parts(line.intersection(centre[m])) if p.geom_type == "Point"]
+                    for p in hits:
+                        at = int(np.argmin(np.hypot(*(self.chains[m].xy - (p.x, p.y)).T)))
+                        joined = {node for _, node in c.knots} & {node for k, node in self.chains[m].knots if abs(k - at) < 4}
+                        if self.level[m][at] < 1 and not joined:            # they meet here, one doesn't pass over the other
+                            under.append((int(m), at, int(stretch[np.argmin(np.hypot(*(c.xy[stretch] - (p.x, p.y)).T))])))
+                            lowered[m].add(int(self.chains[m].line[at]))
+                            over[m].add(id(c))
+                self.bridges.append(dict(chain=n, first=lo, last=hi, under=under))
+
+        self.zones(lowered, over)
+
+    def zones(self, lowered, over):
+        """Zone of each station: -1 lower road of a crossing and its approaches, 0 the rest of the ground, 1 bridge."""
+        cars = [(c, level) for c, level in zip(self.chains, self.level) if c.kind == "car"]
+        tree = cKDTree(np.vstack([c.xy for c, _ in cars]))
+        owner = np.concatenate([np.full(len(c), id(c)) for c, _ in cars])
+        half, high = np.concatenate([c.edges.outer.max(0) for c, _ in cars]), np.concatenate([v for _, v in cars])
+        for n, c in enumerate(self.chains):
+            c.zone = self.level[n].copy()
+            if lowered[n]:
+                c.zone[np.isin(c.line, list(lowered[n])) & (c.zone == 0)] = -1
+            under = edges.runs(c.zone == -1)
+            if not under:
+                continue
+            d, i = tree.query(c.xy, k=min(30, len(half)))
+            in_road = ((d < half[i] + c.edges.outer.max(0)[:, None]) & ~np.isin(owner[i], [id(c), *over[n]]) & (high[i] == 0)).any(1)
+            for a, b in under:
+                for k, step in ((a - 1, -1), (b, 1)):
+                    for _ in range(APPROACH):
+                        if not 0 <= k < len(c) or c.zone[k] != 0 or in_road[k]:
+                            break
+                        c.zone[k] = -1
+                        k += step
+
+    def rise(self, points):
+        """Heights of all stations. A lower road without points of its own gets the usual clearance."""
+        half = [c.edges.outer.max(0) for c in self.chains]
+        z, used = heights.solve(self.chains, half, self.level, points)
+        fixed = []
+        for b in self.bridges:
+            for m, at, top in b["under"]:
+                near = slice(max(0, at - 12), at + 13)
+                gap = z[b["chain"]][top] - z[m][at]
+                b.setdefault("gaps", []).append(round(float(gap), 2))
+                if gap < 2.4 or (used[m][near] > 0).sum() < 3 and gap < 3:
+                    fixed.append((m, at, z[b["chain"]][top] - CLEARANCE))
+                    b["assumed"] = True
+        if fixed:
+            z, used = heights.solve(self.chains, half, self.level, points, fixed)
+        for c, h, n in zip(self.chains, z, used):
+            c.z, c.used = h, n
+            c.grade = np.gradient(h) if len(h) > 1 else np.zeros(1)
+        self.points = points
+
+    def fields(self):
+        """Road heights for the lower roads of crossings, and for everything else."""
+        low, main = [], []
+        for n, c in enumerate(self.chains):
+            under = c.zone == -1
+            near = np.zeros(len(c), bool)
+            for a, b in edges.runs(under):
+                near[max(0, a - APPROACH):b + APPROACH] = True
+            low.append(near & (self.level[n] < 1))
+            main.append(~under)
+        def field(masks):
+            pick = lambda f: np.concatenate([f(c)[m] for c, m in zip(self.chains, masks)])
+            ahead = lambda c: np.column_stack((c.side[:, 1], -c.side[:, 0]))
+            return heights.Field(pick(lambda c: c.xy + c.side * c.edges.shift[:, None]), pick(ahead), pick(lambda c: c.z), pick(lambda c: c.grade))
+        self.low, self.main = field(low), field(main)
+
+
+def read_specs(folder):
+    out = {}
+    for p in sorted(folder.glob("*.json")) if folder.exists() else ():
+        s = json.loads(p.read_text(encoding="utf-8"))
+        out[s["id"]] = s
+    return out

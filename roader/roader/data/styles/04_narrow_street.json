@@ -1,0 +1,35 @@
+{
+ "title": "Narrow street, 3 to 4 m",
+ "kind": "car",
+ "classes": [
+  12132
+ ],
+ "width": 3.5,
+ "widest": 10,
+ "surface": "from photo",
+ "if_unclear": "asphalt",
+ "sidewalk": {
+  "from_photo": false,
+  "surface": "asphalt"
+ },
+ "kerb": {
+  "surface": "granite_red",
+  "height": 0.12,
+  "width": 0.15,
+  "lowered": 0.03
+ },
+ "bridge": {
+  "slab": 0.6,
+  "surface": "concrete",
+  "parapet_height": 0.35,
+  "parapet_width": 0.25,
+  "railing": "railing_steel",
+  "railing_height": 1.1,
+  "column": 0.4,
+  "column_spacing": 4.0
+ },
+ "underpass": {
+  "shape": "U",
+  "surface": "concrete"
+ }
+}

@@ -1,0 +1,8 @@
+{
+ "asphalt": {"file": "paved", "width_m": 4.0, "height_m": 4.0},
+ "gravel": {"file": "unpaved", "width_m": 4.0, "height_m": 4.0},
+ "granite_red": {"file": "structures", "width_m": 2.0, "height_m": 2.0},
+ "granite_grey": {"file": "structures", "width_m": 2.0, "height_m": 2.0},
+ "concrete": {"file": "structures", "width_m": 3.0, "height_m": 3.0},
+ "railing_steel": {"file": "structures", "width_m": 1.0, "height_m": 1.0, "roughness": 0.6}
+}

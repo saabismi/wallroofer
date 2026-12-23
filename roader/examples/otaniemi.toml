@@ -1,0 +1,13 @@
+# Run from the repository root:  roader -c roader/examples/otaniemi.toml --tile 4_5 roader_output
+# Paths are relative to the folder you run the command in.
+
+[input]
+pointcloud = "testdata/tapio-ota_2008_mml.laz"
+orthophoto = "testdata/tapio-ota-orto-2005_pieni.tif"
+road-source = "testdata/roads/tapio-ota_mtk_2009_tie_unedited.gpkg"
+parking-source = "testdata/roads/tapio-ota_mtk_2009_autoliikennealue.gpkg"   # where parking areas are; the photo gives their shape
+polygon-source = "testdata/tapio-ota_rakennukset_kantakartalta.gpkg"         # so that roofs are not taken for paved yards
+
+[output]
+manifest = "../Godot_projects/tapio-ota-viewer/tiles/manifest.json"   # the tile grid; not changed
+map-origin = [379373, 6673956]          # crs x and crs y of the Blender scene
