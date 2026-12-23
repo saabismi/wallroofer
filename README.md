@@ -6,7 +6,7 @@ Roofer only works with quite dense point cloud data, but wallroofer accepts much
 
 This project is related to my other project: [historical_city_model](https://github.com/saabismi/historical_city_model)
 
-![Buildings generated from a 0.5 points/m² point cloud](wallroofer/docs/img/preview_tile.png)
+![Buildings generated from a 0.5 points/m² point cloud](https://github.com/saabismi/wallroofer/blob/main/docs/_static/img/preview_tile.png?raw=true))
 
 Use it with the same command that you would use roofer (this is to be changed later for clarity reasons):
 ```shell
