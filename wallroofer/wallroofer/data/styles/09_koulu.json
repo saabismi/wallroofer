@@ -1,0 +1,80 @@
+{
+ "id": "09_koulu",
+ "title": "School",
+ "years": "1955-1985",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 40,
+   "d": 11,
+   "wall": "render_white",
+   "roof": {
+    "type": "gable",
+    "material": "metal_green",
+    "pitch": 15,
+    "overhang": 0.5,
+    "thickness": 0.2,
+    "trim": "trim_white"
+   },
+   "storeys": 2,
+   "storey_h": 3.4,
+   "plinth": 0.5,
+   "windows": {
+    "pattern": [
+     "school"
+    ],
+    "bay": 2.75
+   },
+   "ends": 0,
+   "doors": {
+    "front": [
+     [
+      4,
+      "glass"
+     ]
+    ]
+   },
+   "canopy": 4,
+   "blocked": {
+    "right": 99
+   }
+  },
+  {
+   "x": 40,
+   "y": -5,
+   "w": 14,
+   "d": 22,
+   "wall": "brick_yellow",
+   "roof": {
+    "type": "flat",
+    "material": "felt_grey",
+    "pitch": 0,
+    "overhang": 0.5,
+    "thickness": 0.2,
+    "trim": "trim_white"
+   },
+   "storeys": 1,
+   "storey_h": 8.6,
+   "plinth": 0.5,
+   "ridge": "y",
+   "windows": {
+    "pattern": [
+     "strip"
+    ],
+    "bay": 3.4,
+    "sill": 6.2
+   },
+   "ends": 0,
+   "blocked": {
+    "back": 99
+   },
+   "doors": {}
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "glass"
+  }
+ }
+}

@@ -1,0 +1,89 @@
+{
+ "id": "04_rivitalo",
+ "title": "Row house",
+ "years": "1965-1989",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 38.4,
+   "d": 9.5,
+   "wall": "brick_yellow",
+   "roof": {
+    "type": "gable",
+    "material": "felt_grey",
+    "pitch": 12,
+    "overhang": 0.6,
+    "thickness": 0.2,
+    "trim": "trim_brown"
+   },
+   "storeys": 1,
+   "storey_h": 2.8,
+   "plinth": 0.3,
+   "band": {
+    "material": "planks_vertical_brown",
+    "low": 0.7,
+    "high": 2.3
+   },
+   "windows": {
+    "pattern": [
+     "vent_brown",
+     "vent_brown",
+     "wide_brown"
+    ],
+    "bay": 3.2
+   },
+   "ends": 1,
+   "doors": {
+    "front": [
+     [
+      0,
+      "wood"
+     ],
+     [
+      3,
+      "wood"
+     ],
+     [
+      6,
+      "wood"
+     ],
+     [
+      9,
+      "wood"
+     ]
+    ],
+    "back": [
+     [
+      0,
+      "balcony"
+     ],
+     [
+      3,
+      "balcony"
+     ],
+     [
+      6,
+      "balcony"
+     ],
+     [
+      9,
+      "balcony"
+     ]
+    ]
+   }
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "wood",
+   "every": 3,
+   "first": 0
+  },
+  "back_doors": {
+   "type": "balcony",
+   "every": 3,
+   "first": 0
+  }
+ }
+}

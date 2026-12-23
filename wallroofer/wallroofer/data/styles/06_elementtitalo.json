@@ -1,0 +1,79 @@
+{
+ "id": "06_elementtitalo",
+ "title": "Concrete-panel block of flats",
+ "years": "1965-1985",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 45,
+   "d": 12,
+   "wall": "panel_white",
+   "roof": {
+    "type": "flat",
+    "material": "felt_grey",
+    "pitch": 0,
+    "overhang": 0.5,
+    "thickness": 0.2,
+    "trim": "trim_white"
+   },
+   "storeys": 5,
+   "storey_h": 2.8,
+   "plinth": 0.5,
+   "windows": {
+    "pattern": [
+     "vent_wide",
+     "vent",
+     "vent"
+    ],
+    "bay": 3.0
+   },
+   "ends": 1,
+   "doors": {
+    "back": [
+     [
+      2,
+      "glass"
+     ],
+     [
+      7,
+      "glass"
+     ],
+     [
+      12,
+      "glass"
+     ]
+    ]
+   },
+   "balconies": {
+    "side": "front",
+    "bays": [
+     1,
+     4,
+     7,
+     10,
+     13
+    ]
+   },
+   "lift_rooms": {
+    "side": "back",
+    "w": 3.6,
+    "d": 5.0,
+    "h": 2.6,
+    "setback": 0.8
+   },
+   "under_window": "panel_infill_ochre"
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "glass",
+   "every": 5,
+   "first": 2
+  },
+  "balconies": {
+   "every": 3,
+   "first": 1
+  }
+ }
+}

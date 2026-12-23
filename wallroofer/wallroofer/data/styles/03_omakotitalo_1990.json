@@ -1,0 +1,96 @@
+{
+ "id": "03_omakotitalo_1990",
+ "title": "Brick detached house",
+ "years": "1980-1999",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 12,
+   "d": 8.4,
+   "wall": "brick_red",
+   "roof": {
+    "type": "gable",
+    "material": "tile_dark",
+    "pitch": 32,
+    "overhang": 0.6,
+    "thickness": 0.2,
+    "trim": "trim_white"
+   },
+   "storeys": 1,
+   "storey_h": 2.8,
+   "plinth": 0.3,
+   "knee": 0.5,
+   "gable_wall": "planks_horizontal_white",
+   "windows": {
+    "pattern": [
+     "vent",
+     "vent_wide"
+    ],
+    "bay": 2.7
+   },
+   "ends": 2,
+   "attic": "vent",
+   "blocked": {
+    "right": 3.0
+   },
+   "doors": {
+    "front": [
+     [
+      1,
+      "wood"
+     ]
+    ]
+   },
+   "chimney": {
+    "at": [
+     0.6,
+     0.55
+    ],
+    "material": "brick_red"
+   },
+   "porch": true
+  },
+  {
+   "x": 12,
+   "y": 1.6,
+   "w": 4.4,
+   "d": 6.2,
+   "wall": "brick_red",
+   "roof": {
+    "type": "gable",
+    "material": "tile_dark",
+    "pitch": 20,
+    "overhang": 0.4,
+    "thickness": 0.2,
+    "trim": "trim_white"
+   },
+   "storeys": 1,
+   "storey_h": 2.5,
+   "plinth": 0.1,
+   "gable_wall": "planks_horizontal_white",
+   "windows": {
+    "pattern": [
+     "vent"
+    ],
+    "bay": 2.7,
+    "sides": []
+   },
+   "ends": 0,
+   "doors": {
+    "front": [
+     [
+      0,
+      "garage"
+     ]
+    ]
+   },
+   "pipes": false
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "wood"
+  }
+ }
+}

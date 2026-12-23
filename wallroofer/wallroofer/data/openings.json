@@ -1,0 +1,133 @@
+{
+ "windows": {
+  "vent": {
+   "texture": "window_vent_white",
+   "width": 1.4,
+   "height": 1.3,
+   "sill": 0.9,
+   "low": "window_low_white"
+  },
+  "vent_wide": {
+   "texture": "window_vent_white",
+   "width": 2.1,
+   "height": 1.4,
+   "sill": 0.85,
+   "low": "window_low_white"
+  },
+  "vent_brown": {
+   "texture": "window_vent_brown",
+   "width": 1.5,
+   "height": 1.2,
+   "sill": 0.9,
+   "low": "window_low_brown"
+  },
+  "wide_brown": {
+   "texture": "window_vent_brown",
+   "width": 2.4,
+   "height": 1.5,
+   "sill": 0.7,
+   "low": "window_low_brown"
+  },
+  "small": {
+   "texture": "window_single_white",
+   "width": 0.6,
+   "height": 0.6,
+   "sill": 1.6
+  },
+  "cross": {
+   "texture": "window_cross_white",
+   "width": 1.2,
+   "height": 1.3,
+   "sill": 0.85,
+   "low": "window_low_white"
+  },
+  "cross_small": {
+   "texture": "window_cross_white",
+   "width": 0.8,
+   "height": 0.9,
+   "sill": 1.1,
+   "low": "window_low_white"
+  },
+  "ribbon": {
+   "texture": "window_ribbon_dark",
+   "width": 2.9,
+   "height": 1.5,
+   "sill": 0.95,
+   "low": "window_low_dark"
+  },
+  "display": {
+   "texture": "window_display_dark",
+   "width": 3.0,
+   "height": 2.3,
+   "sill": 0.15,
+   "low": "window_low_dark"
+  },
+  "strip": {
+   "texture": "window_ribbon_dark",
+   "width": 3.0,
+   "height": 0.8,
+   "sill": 3.4
+  },
+  "school": {
+   "texture": "window_vent_white",
+   "width": 2.2,
+   "height": 1.8,
+   "sill": 0.9,
+   "low": "window_low_white"
+  }
+ },
+ "doors": {
+  "wood": {
+   "texture": "door_wood_brown",
+   "width": 1.0,
+   "height": 2.1
+  },
+  "glass": {
+   "texture": "door_glass_dark",
+   "width": 1.8,
+   "height": 2.3
+  },
+  "steel": {
+   "texture": "door_steel_grey",
+   "width": 1.0,
+   "height": 2.1
+  },
+  "garage": {
+   "texture": "door_garage_white",
+   "width": 2.5,
+   "height": 2.1
+  },
+  "dock": {
+   "texture": "door_garage_white",
+   "width": 3.6,
+   "height": 3.8
+  },
+  "balcony": {
+   "texture": "door_glass_dark",
+   "width": 1.5,
+   "height": 2.2
+  }
+ },
+ "textures_by_wall": {
+  "planks_vertical_red": {
+   "window_vent_brown": "window_vent_white",
+   "window_low_brown": "window_low_white",
+   "window_low_dark": "window_low_white",
+   "window_ribbon_dark": "window_vent_white",
+   "window_display_dark": "window_vent_white",
+   "door_wood_brown": "door_wood_white",
+   "door_steel_grey": "door_wood_white",
+   "door_glass_dark": "door_glass_white"
+  },
+  "planks_horizontal_red": {
+   "window_vent_brown": "window_vent_white",
+   "window_low_brown": "window_low_white",
+   "window_low_dark": "window_low_white",
+   "window_ribbon_dark": "window_vent_white",
+   "window_display_dark": "window_vent_white",
+   "door_wood_brown": "door_wood_white",
+   "door_steel_grey": "door_wood_white",
+   "door_glass_dark": "door_glass_white"
+  }
+ }
+}

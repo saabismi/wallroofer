@@ -1,0 +1,53 @@
+{
+ "id": "12_talousrakennus",
+ "title": "Garage building",
+ "years": "any",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 9.6,
+   "d": 6,
+   "wall": "panel_white",
+   "roof": {
+    "type": "shed",
+    "material": "metal_dark_grey",
+    "pitch": 9,
+    "overhang": 0.4,
+    "thickness": 0.2,
+    "trim": "trim_white",
+    "high_side": "front"
+   },
+   "storeys": 1,
+   "storey_h": 2.4,
+   "plinth": 0.15,
+   "windows": {
+    "pattern": [
+     "small"
+    ],
+    "bay": 2.7,
+    "sides": [
+     "front"
+    ]
+   },
+   "ends": 0,
+   "doors": {
+    "front": {
+     "fill": "garage",
+     "last": "steel",
+     "last_if_shorter_than": 12
+    }
+   }
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "garage",
+   "every": 1,
+   "first": 0,
+   "small": "steel",
+   "last": "steel",
+   "last_if_shorter_than": 12
+  }
+ }
+}

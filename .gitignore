@@ -40,3 +40,12 @@ build-deps-balazs.sh
 *.DS_Store
 
 testdata/*
+
+# wallroofer results, previews and Python leftovers
+/output*/
+/preview*/
+*.blend
+*.blend1
+__pycache__/
+*.egg-info/
+.pytest_cache/

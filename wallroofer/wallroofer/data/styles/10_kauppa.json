@@ -1,0 +1,62 @@
+{
+ "id": "10_kauppa",
+ "title": "Shop",
+ "years": "1970-1995",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 28,
+   "d": 18,
+   "wall": "brick_white",
+   "roof": {
+    "type": "flat",
+    "material": "felt_black",
+    "pitch": 0,
+    "overhang": 0,
+    "thickness": 0.2,
+    "trim": "metal_red"
+   },
+   "storeys": 1,
+   "storey_h": 4.4,
+   "plinth": 0.15,
+   "windows": {
+    "pattern": [
+     "display"
+    ],
+    "bay": 3.2,
+    "sides": [
+     "front"
+    ]
+   },
+   "ends": 0,
+   "doors": {
+    "front": [
+     [
+      3,
+      "glass"
+     ]
+    ],
+    "back": [
+     [
+      1,
+      "steel"
+     ]
+    ]
+   },
+   "fascia": [
+    "metal_red",
+    0.9
+   ],
+   "awning": 1.8
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "glass"
+  },
+  "back_doors": {
+   "type": "steel"
+  }
+ }
+}

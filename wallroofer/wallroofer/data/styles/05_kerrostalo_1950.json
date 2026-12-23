@@ -1,0 +1,73 @@
+{
+ "id": "05_kerrostalo_1950",
+ "title": "Rendered block of flats",
+ "years": "1945-1960",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 32,
+   "d": 11,
+   "wall": "render_yellow",
+   "roof": {
+    "type": "gable",
+    "material": "tile_red",
+    "pitch": 27,
+    "overhang": 0.45,
+    "thickness": 0.2,
+    "trim": "trim_white"
+   },
+   "storeys": 3,
+   "storey_h": 2.8,
+   "plinth": 0.8,
+   "windows": {
+    "pattern": [
+     "vent",
+     "vent",
+     "cross_small"
+    ],
+    "bay": 2.6
+   },
+   "ends": 1,
+   "doors": {
+    "front": [
+     [
+      2,
+      "wood"
+     ],
+     [
+      8,
+      "wood"
+     ]
+    ]
+   },
+   "balconies": {
+    "side": "back",
+    "bays": [
+     1,
+     4,
+     7,
+     10
+    ]
+   },
+   "chimney": {
+    "at": [
+     0.3,
+     0.5
+    ],
+    "material": "render_yellow"
+   }
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "wood",
+   "every": 6,
+   "first": 2
+  },
+  "balconies": {
+   "every": 3,
+   "first": 1
+  }
+ }
+}

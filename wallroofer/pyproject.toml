@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wallroofer"
+version = "0.1.0"
+description = "Textured buildings from footprints and sparse lidar"
+license = "GPL-3.0-only"
+requires-python = ">=3.11"
+dependencies = ["geopandas>=1.0", "laspy[lazrs]>=2.5", "numpy>=1.26", "scipy>=1.11", "shapely>=2.1"]
+
+[project.scripts]
+roofer = "wallroofer.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["wallroofer*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json", "*.png", "*.md"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

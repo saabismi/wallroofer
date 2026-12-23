@@ -1,0 +1,252 @@
+{
+ "brick_red": {
+  "group": "wall",
+  "width_m": 2.28,
+  "height_m": 2.8
+ },
+ "brick_yellow": {
+  "group": "wall",
+  "width_m": 2.28,
+  "height_m": 2.8
+ },
+ "brick_white": {
+  "group": "wall",
+  "width_m": 2.28,
+  "height_m": 2.8
+ },
+ "panel_white": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 2.8
+ },
+ "panel_aggregate": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 2.8
+ },
+ "panel_infill_ochre": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 3.0
+ },
+ "render_white": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 3.0
+ },
+ "render_yellow": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 3.0
+ },
+ "planks_horizontal_white": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "planks_horizontal_yellow": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "planks_horizontal_red": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "planks_vertical_red": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "planks_vertical_brown": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "planks_vertical_white": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "metal_sheet_grey": {
+  "group": "wall",
+  "width_m": 3.2,
+  "height_m": 3.2
+ },
+ "metal_sheet_blue": {
+  "group": "wall",
+  "width_m": 3.2,
+  "height_m": 3.2
+ },
+ "plinth_concrete": {
+  "group": "wall",
+  "width_m": 2.0,
+  "height_m": 2.0
+ },
+ "glass_grid": {
+  "group": "wall",
+  "width_m": 5.2,
+  "height_m": 4.0
+ },
+ "copper_dark": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 3.0
+ },
+ "copper_brown": {
+  "group": "wall",
+  "width_m": 2.0,
+  "height_m": 2.0
+ },
+ "steel_blue_grey": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 3.0
+ },
+ "felt_black": {
+  "group": "roof",
+  "width_m": 2.0,
+  "height_m": 2.0
+ },
+ "felt_grey": {
+  "group": "roof",
+  "width_m": 2.0,
+  "height_m": 2.0
+ },
+ "metal_green": {
+  "group": "roof",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "metal_light_blue": {
+  "group": "roof",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "metal_white": {
+  "group": "roof",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "metal_red": {
+  "group": "roof",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "metal_dark_grey": {
+  "group": "roof",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "tile_red": {
+  "group": "roof",
+  "width_m": 2.4,
+  "height_m": 2.8
+ },
+ "tile_dark": {
+  "group": "roof",
+  "width_m": 2.4,
+  "height_m": 2.8
+ },
+ "gravel_grey": {
+  "group": "roof",
+  "width_m": 2.5,
+  "height_m": 2.5
+ },
+ "trim_white": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_brown": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_dark": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "drainpipe_metal": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "window_vent_white": {
+  "group": "opening",
+  "width_m": 1.4,
+  "height_m": 1.4
+ },
+ "window_vent_brown": {
+  "group": "opening",
+  "width_m": 1.4,
+  "height_m": 1.4
+ },
+ "window_single_white": {
+  "group": "opening",
+  "width_m": 0.6,
+  "height_m": 1.2
+ },
+ "window_cross_white": {
+  "group": "opening",
+  "width_m": 1.2,
+  "height_m": 1.3
+ },
+ "window_ribbon_dark": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 1.5
+ },
+ "window_display_dark": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 2.4
+ },
+ "window_low_white": {
+  "group": "opening",
+  "width_m": 1.9,
+  "height_m": 0.6
+ },
+ "window_low_brown": {
+  "group": "opening",
+  "width_m": 1.9,
+  "height_m": 0.6
+ },
+ "window_low_dark": {
+  "group": "opening",
+  "width_m": 1.9,
+  "height_m": 0.6
+ },
+ "door_wood_white": {
+  "group": "opening",
+  "width_m": 1.0,
+  "height_m": 2.1
+ },
+ "door_glass_white": {
+  "group": "opening",
+  "width_m": 1.8,
+  "height_m": 2.3
+ },
+ "door_wood_brown": {
+  "group": "opening",
+  "width_m": 1.0,
+  "height_m": 2.1
+ },
+ "door_glass_dark": {
+  "group": "opening",
+  "width_m": 1.8,
+  "height_m": 2.3
+ },
+ "door_steel_grey": {
+  "group": "opening",
+  "width_m": 1.0,
+  "height_m": 2.1
+ },
+ "door_garage_white": {
+  "group": "opening",
+  "width_m": 2.5,
+  "height_m": 2.1
+ }
+}

@@ -1,0 +1,195 @@
+{
+ "_help": "The first rule whose conditions all hold picks the style. class_starts: MTK LUOKKA; length and height in metres; area in square metres; pitch in degrees; storeys as estimated from the wall height.",
+ "rules": [
+  {
+   "when": {
+    "class_starts": [
+     "42211"
+    ],
+    "min_length": 24
+   },
+   "style": "04_rivitalo",
+   "why": "low residential building, 24 m or longer",
+   "confidence": 0.6
+  },
+  {
+   "when": {
+    "class_starts": [
+     "42211"
+    ],
+    "min_pitch": 33
+   },
+   "style": "01_rintamamiestalo",
+   "why": "low residential building with a steep roof",
+   "confidence": 0.6
+  },
+  {
+   "when": {
+    "class_starts": [
+     "42211"
+    ],
+    "min_pitch": 22
+   },
+   "style": "03_omakotitalo_1990",
+   "why": "low residential building with a medium roof slope",
+   "confidence": 0.4
+  },
+  {
+   "when": {
+    "class_starts": [
+     "42211",
+     "42210"
+    ]
+   },
+   "style": "02_omakotitalo_1970",
+   "why": "low residential building with a gentle or flat roof",
+   "confidence": 0.5
+  },
+  {
+   "when": {
+    "class_starts": [
+     "42212"
+    ],
+    "min_pitch": 22
+   },
+   "style": "05_kerrostalo_1950",
+   "why": "block of flats with a clearly sloping roof",
+   "confidence": 0.5
+  },
+  {
+   "when": {
+    "class_starts": [
+     "42212"
+    ],
+    "min_pitch": 5
+   },
+   "style": "07_kerrostalo_1990",
+   "why": "block of flats with a gently sloping roof",
+   "confidence": 0.4
+  },
+  {
+   "when": {
+    "class_starts": [
+     "42212"
+    ]
+   },
+   "style": "06_elementtitalo",
+   "why": "block of flats with a flat roof",
+   "confidence": 0.4
+  },
+  {
+   "when": {
+    "class_starts": [
+     "4224"
+    ]
+   },
+   "style": "11_teollisuushalli",
+   "why": "industrial building",
+   "confidence": 0.6
+  },
+  {
+   "when": {
+    "class_starts": [
+     "4222",
+     "4225",
+     "42270"
+    ],
+    "min_pitch": 8
+   },
+   "style": "09_koulu",
+   "why": "public building with a sloping roof",
+   "confidence": 0.3
+  },
+  {
+   "when": {
+    "class_starts": [
+     "4222",
+     "4225",
+     "42270"
+    ],
+    "min_storeys": 2
+   },
+   "style": "08_kampus",
+   "why": "public building with two or more storeys",
+   "confidence": 0.4
+  },
+  {
+   "when": {
+    "class_starts": [
+     "4222"
+    ]
+   },
+   "style": "10_kauppa",
+   "why": "one-storey commercial or public building with a flat roof",
+   "confidence": 0.3
+  },
+  {
+   "when": {
+    "class_starts": [
+     "4225",
+     "42270"
+    ]
+   },
+   "style": "08_kampus",
+   "why": "church-related building",
+   "confidence": 0.2
+  },
+  {
+   "when": {
+    "class_starts": [
+     "4223"
+    ]
+   },
+   "style": "03_omakotitalo_1990",
+   "why": "holiday home",
+   "confidence": 0.3
+  },
+  {
+   "when": {
+    "class_starts": [
+     "4226"
+    ],
+    "min_area": 250,
+    "min_pitch": 20
+   },
+   "style": "09_koulu",
+   "why": "large building of the class \"other\" with a steep roof",
+   "confidence": 0.2
+  },
+  {
+   "when": {
+    "class_starts": [
+     "4226"
+    ],
+    "min_area": 250
+   },
+   "style": "11_teollisuushalli",
+   "why": "large building of the class \"other\"",
+   "confidence": 0.3
+  },
+  {
+   "when": {
+    "class_starts": [
+     "4226"
+    ]
+   },
+   "style": "12_talousrakennus",
+   "why": "small building of the class \"other\"",
+   "confidence": 0.6
+  },
+  {
+   "when": {
+    "max_area": 80
+   },
+   "style": "12_talousrakennus",
+   "why": "small building with no use class",
+   "confidence": 0.4
+  },
+  {
+   "when": {},
+   "style": "08_kampus",
+   "why": "no use class",
+   "confidence": 0.1
+  }
+ ]
+}

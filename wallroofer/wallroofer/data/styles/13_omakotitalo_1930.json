@@ -1,0 +1,55 @@
+{
+ "id": "13_omakotitalo_1930",
+ "title": "Detached house",
+ "years": "1930-1939",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 9,
+   "d": 7.6,
+   "wall": "planks_horizontal_yellow",
+   "roof": {
+    "type": "gable",
+    "material": "tile_red",
+    "pitch": 45,
+    "overhang": 0.45,
+    "thickness": 0.2,
+    "trim": "trim_white"
+   },
+   "storeys": 1,
+   "storey_h": 2.8,
+   "plinth": 0.6,
+   "knee": 0.7,
+   "windows": {
+    "pattern": [
+     "cross"
+    ],
+    "bay": 2.6
+   },
+   "ends": 2,
+   "attic": "cross",
+   "doors": {
+    "front": [
+     [
+      1,
+      "wood"
+     ]
+    ]
+   },
+   "chimney": {
+    "at": [
+     0.5,
+     0.5
+    ],
+    "material": "brick_red"
+   },
+   "porch": true
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "wood"
+  }
+ }
+}

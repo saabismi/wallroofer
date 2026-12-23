@@ -1,0 +1,61 @@
+{
+ "id": "07_kerrostalo_1990",
+ "title": "Brick block of flats",
+ "years": "1985-2000",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 27,
+   "d": 13,
+   "wall": "brick_red",
+   "roof": {
+    "type": "gable",
+    "material": "metal_light_blue",
+    "pitch": 20,
+    "overhang": 0.6,
+    "thickness": 0.2,
+    "trim": "trim_white"
+   },
+   "storeys": 4,
+   "storey_h": 2.8,
+   "plinth": 0.4,
+   "windows": {
+    "pattern": [
+     "vent_wide",
+     "vent"
+    ],
+    "bay": 3.1
+   },
+   "ends": 2,
+   "doors": {
+    "back": [
+     [
+      4,
+      "glass"
+     ]
+    ]
+   },
+   "balconies": {
+    "side": "front",
+    "bays": [
+     1,
+     3,
+     6
+    ],
+    "recessed": true
+   }
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "glass",
+   "every": 7,
+   "first": 3
+  },
+  "balconies": {
+   "every": 3,
+   "first": 1
+  }
+ }
+}

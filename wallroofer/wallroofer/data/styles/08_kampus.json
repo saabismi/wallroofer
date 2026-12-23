@@ -1,0 +1,85 @@
+{
+ "id": "08_kampus",
+ "title": "Red-brick campus building",
+ "years": "1960-1979",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "d": 14,
+   "wall": "brick_red",
+   "roof": {
+    "type": "flat",
+    "material": "felt_black",
+    "pitch": 0,
+    "overhang": 0.5,
+    "thickness": 0.2,
+    "trim": "trim_dark"
+   },
+   "storeys": 3,
+   "storey_h": 3.6,
+   "plinth": 0.3,
+   "windows": {
+    "pattern": [
+     "ribbon"
+    ],
+    "bay": 3.05
+   },
+   "ends": 0,
+   "doors": {
+    "front": [
+     [
+      6,
+      "glass"
+     ]
+    ]
+   },
+   "canopy": 6,
+   "blocked": {
+    "right": 4.6
+   },
+   "penthouse": [
+    12,
+    5,
+    10,
+    5,
+    2.6
+   ]
+  },
+  {
+   "x": 42,
+   "y": 3,
+   "w": 16,
+   "d": 20,
+   "wall": "brick_red",
+   "roof": {
+    "type": "flat",
+    "material": "gravel_grey",
+    "pitch": 0,
+    "overhang": 0.5,
+    "thickness": 0.2,
+    "trim": "trim_dark"
+   },
+   "storeys": 1,
+   "storey_h": 4.0,
+   "plinth": 0.3,
+   "ridge": "y",
+   "windows": {
+    "pattern": [
+     "ribbon"
+    ],
+    "bay": 3.05
+   },
+   "ends": 0,
+   "blocked": {
+    "back": 99
+   }
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "glass"
+  }
+ }
+}

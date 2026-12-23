@@ -1,0 +1,334 @@
+"""Run with: python -m pytest wallroofer/tests"""
+import json
+import math
+from pathlib import Path
+
+import geopandas as gpd
+import laspy
+import numpy as np
+import pytest
+from shapely import affinity
+from shapely.geometry import LineString, Point, Polygon, box
+
+from wallroofer import cli, geometry, roofs, site
+
+SLOPE = math.tan(math.radians(20))
+
+
+def cloud(shape, height, density=0.6, noise=0.05, seed=1):
+    rng = np.random.default_rng(seed)
+    x0, y0, x1, y1 = shape.bounds
+    xy = rng.uniform((x0, y0), (x1, y1), (int((x1 - x0) * (y1 - y0) * density), 2))
+    xy = xy[[shape.contains(Point(p)) for p in xy]]
+    return np.column_stack((xy, height(*xy.T) + rng.normal(0, noise, len(xy))))
+
+
+HOUSE = box(0, 0, 16, 10)
+RIDGE = {
+    "flat": lambda x, y: 6 + 0 * x,
+    "shed": lambda x, y: 5 + SLOPE * y,
+    "gable": lambda x, y: 8 - SLOPE * abs(y - 5),
+    "hip": lambda x, y: 8 - SLOPE * np.maximum(abs(y - 5), abs(x - 8) - 3),
+}
+
+
+@pytest.mark.parametrize("kind", RIDGE)
+def test_simple_roof_from_sparse_points(kind):
+    cells = roofs.fit(HOUSE, cloud(HOUSE, RIDGE[kind]))
+    assert [c.roof.kind for c in cells] == [kind]
+    x, y = np.array([2.0, 8, 14]), np.array([2.0, 5, 8])
+    assert np.allclose(cells[0].roof.z(x, y), RIDGE[kind](x, y), atol=0.15)
+
+
+def test_tree_points_do_not_change_the_roof():
+    points = cloud(HOUSE, RIDGE["gable"])
+    points[:12, 2] += np.linspace(1, 6, 12)
+    cells = roofs.fit(HOUSE, points)
+    assert [c.roof.kind for c in cells] == ["gable"]
+    assert cells[0].roof.a == pytest.approx(8, abs=0.15)
+
+
+def test_two_heights_give_two_parts():
+    shape = Polygon([(0, 0), (30, 0), (30, 12), (15, 12), (15, 20), (0, 20)])
+    cells = roofs.fit(shape, cloud(shape, lambda x, y: np.where(x < 15, 9.0, 5.0)))
+    assert sorted(round(c.roof.a) for c in cells) == [5, 9]
+    assert sum(c.polygon.area for c in cells) == pytest.approx(shape.area)
+
+
+def test_too_few_points():
+    assert roofs.fit(HOUSE, np.zeros((3, 3))) == []
+
+
+@pytest.fixture
+def area(tmp_path):
+    """Two houses, one of them without points, on ground at 10 m."""
+    shapes = [HOUSE, box(40, 0, 46, 6)]
+    building = cloud(HOUSE, lambda x, y: 10 + RIDGE["gable"](x, y))
+    ground = cloud(box(-20, -20, 70, 40), lambda x, y: 10 + 0 * x, noise=0)
+    las = laspy.create(point_format=1, file_version="1.2")
+    las.header.scales = [0.01] * 3
+    las.x, las.y, las.z = np.vstack((building, ground)).T
+    las.classification = np.r_[np.full(len(building), 6), np.full(len(ground), 2)].astype(np.uint8)
+    las.write(tmp_path / "points.las")
+    gpd.GeoDataFrame(dict(name=["a", "b"], LUOKKA=[42211.0, 42261.0]), geometry=shapes, crs=3067).to_file(tmp_path / "plan.gpkg")
+    return tmp_path
+
+
+def run(area, *extra):
+    cli.run(cli.settings([str(area / "points.las"), str(area / "plan.gpkg"), str(area / "out"), "-j", "1",
+                          "--id-attribute", "name", "--use-source", str(area / "plan.gpkg"), *extra]))
+    return {b["id"]: b for b in json.loads((area / "out/report.json").read_text(encoding="utf-8"))}
+
+
+def test_command_writes_a_tile(area):
+    report = run(area)
+    assert report["a"]["roof_source"] == "point cloud"
+    assert report["b"]["roof_source"] == "assumed from the style"
+    manifest = json.loads((area / "out/tiles/manifest.json").read_text(encoding="utf-8"))
+    (tile,) = manifest["tiles"].values()
+    doc = json.loads((area / "out/tiles" / tile["files"]["buildings"]).read_text(encoding="utf-8"))
+    assert doc["nodes"][0]["name"].endswith("-col")
+    assert all((area / "out/tiles" / i["uri"]).exists() for i in doc["images"])
+    top = max(a["max"][1] for a in doc["accessors"] if "max" in a)
+    assert 17.8 < top < 20                                  # ridge at 18 m, plus a chimney
+
+
+def test_door_on_the_low_side_of_a_slope_is_at_the_ground(area):
+    las = laspy.read(area / "points.las")
+    x, y, z = (np.array(a) for a in (las.x, las.y, las.z))
+    low = (np.asarray(las.classification) == 2) & (y < 3)
+    las.z = np.where(low, 7.0, z)                           # 3 m lower in front of the house
+    las.write(area / "points.las")
+    assert entrance(area, (-15, 12131))["bearing"] == 180
+    report = {b["id"]: b for b in json.loads((area / "out/report.json").read_text(encoding="utf-8"))}["a"]
+    (door,) = [f for p in report["parts"] for f in p["features"] if f["kind"] == "door"]
+    assert 7.0 < report["ground"] + door["z0"] < 7.6
+
+
+def test_hand_edits_survive_a_new_run(area):
+    run(area)
+    file = area / "out/buildings/a.json"
+    spec = json.loads(file.read_text(encoding="utf-8"))
+    spec.update(style="13_omakotitalo_1930", overrides={"parts.0.wall": "brick_red"})
+    file.write_text(json.dumps(spec), encoding="utf-8")
+    assert run(area)["a"]["style"] == "13_omakotitalo_1930"
+    assert json.loads(file.read_text(encoding="utf-8"))["overrides"] == {"parts.0.wall": "brick_red"}
+
+
+def test_own_model_replaces_a_building(area):
+    gpd.GeoDataFrame(dict(file=[None, "missing.glb"]), geometry=[Point(43, 3), Point(8, 5)], crs=3067).to_file(area / "own.gpkg")
+    report = run(area, "--own-models", str(area / "own.gpkg"))
+    assert "own_model" in report["b"]
+    assert report["a"]["style"]                             # its model file is missing, so it is generated
+
+
+def entrance(area, *roads):
+    lines = [LineString([(-60, y), (90, y)]) for y, _ in roads]
+    gpd.GeoDataFrame(dict(LUOKKA=[float(c) for _, c in roads]), geometry=lines, crs=3067).to_file(area / "roads.gpkg")
+    return run(area, "--road-source", str(area / "roads.gpkg"))["a"]["entrance"]
+
+
+def test_entrance_faces_the_nearest_road_but_not_a_highway(area):
+    assert entrance(area, (-15, 12131), (50, 12131))["bearing"] == 180
+    assert entrance(area, (-15, 12112), (50, 12131))["bearing"] == 0
+    assert entrance(area, (-15, 12112))["bearing"] == 0
+
+
+def test_small_road_before_a_highway_gets_the_entrance(area):
+    found = entrance(area, (-30, 12112), (-15, 12131), (60, 12131))
+    assert found["bearing"] == 180 and not found["faces_highway"]
+
+
+def test_short_wall_gets_the_entrance_between_two_highways(area):
+    found = entrance(area, (-15, 12112), (24, 12112))
+    assert found["bearing"] in (90, 270) and not found["faces_highway"]
+
+
+def with_wing(length, at, wide=6, deep=4):
+    return Polygon([(0, 0), (length, 0), (length, 11), (at + wide, 11), (at + wide, 11 + deep), (at, 11 + deep), (at, 11), (0, 11)])
+
+
+@pytest.mark.parametrize("shape, wing", [
+    (with_wing(36, 14), True),
+    (with_wing(16, 5), False),                              # not a long building
+    (with_wing(29, 12).union(box(8, -12, 25, 0)), False),   # long only along one edge
+    (with_wing(36, 30), False),                             # an L shape, not a wing on the side
+    (with_wing(36, 14, deep=1), False),                     # hardly stands out
+    (with_wing(36, 8, wide=20), False),                     # too wide for an entrance wing
+])
+def test_long_building_has_its_entrance_in_the_wing(shape, wing):
+    road = LineString([(-50, -10), (90, -10)])              # on the other side
+    turned = lambda g: affinity.rotate(g, 33, origin=(0, 0))
+    front = site.front_wall(turned(shape), [], turned(road))
+    assert front["wing"] == wing
+    assert wing == (front["L"] == pytest.approx(6))
+
+
+def test_wing_beside_a_highway_is_not_used():
+    front = site.front_wall(with_wing(36, 14), [], None, LineString([(-50, 30), (90, 30)]))
+    assert site.outward(front) == pytest.approx([0, -1])
+
+
+def test_wing_has_only_a_door_in_the_middle(area):
+    gpd.GeoDataFrame(dict(name=["a"], LUOKKA=[42261.0]), geometry=[with_wing(36, 14, wide=9)], crs=3067).to_file(area / "plan.gpkg")
+    report = run(area)["a"]
+    assert report["entrance"]["in_wing"]
+    found = [f for p in report["parts"] for f in p["features"] if "z0" in f]
+    (door,) = [f for f in found if f["kind"] == "door"]
+    assert (door["s0"] + door["s1"]) / 2 == pytest.approx(4.5, abs=0.02)
+    beside = [f for f in found if f["side"] == door["side"] and f is not door and f["z0"] < door["z1"]]
+    assert not beside
+
+
+def slope(area, drop):
+    """Rewrite the test area with ground that lies lower by drop south of the houses."""
+    las = laspy.read(area / "points.las")
+    y, z = np.array(las.y), np.array(las.z)
+    las.z = np.where((np.asarray(las.classification) == 2) & (y < 5), 10.0 - drop, z)
+    las.write(area / "points.las")
+
+
+def openings(report, kind):
+    return [f for p in report["parts"] for f in p["features"] if f["kind"] == kind]
+
+
+def test_tall_plinth_becomes_a_storey_with_windows(area):
+    before = openings(run(area)["a"], "window")
+    slope(area, 4)
+    after = run(area)["a"]
+    extra = [f for f in openings(after, "window") if f["z0"] < 0]
+    assert not [f for f in before if f["z0"] < 0] and extra
+    assert all(f["z0"] > -4 for f in extra)                 # above the ground
+
+
+def test_medium_plinth_gets_basement_windows(area):
+    slope(area, 2)
+    low = openings(run(area)["a"], "basement_window")
+    assert low and all(-2 < f["z0"] < f["z1"] < 0.6 for f in low)
+
+
+def test_red_planks_have_white_frames(area):
+    def textures(wall, **extra):
+        run(area)
+        file = area / "out/buildings/a.json"
+        spec = json.loads(file.read_text(encoding="utf-8"))
+        spec.update(style="02_omakotitalo_1970", overrides={"parts.0.wall": wall, **extra})
+        file.write_text(json.dumps(spec), encoding="utf-8")
+        run(area)
+        (doc,) = (area / "out/tiles").glob("*_buildings.gltf")
+        return {m["name"] for m in json.loads(doc.read_text(encoding="utf-8"))["materials"]}
+    white, brown = {"window_vent_white", "door_wood_white"}, {"window_vent_brown", "door_wood_brown"}
+    assert white <= textures("planks_vertical_red") and not brown & textures("planks_vertical_red")
+    assert brown <= textures("planks_vertical_red", **{"parts.0.frames_by_wall": False})
+    assert brown <= textures("brick_white")
+
+
+def edit(area, building, **changes):
+    run(area)
+    file = area / f"out/buildings/{building}.json"
+    spec = json.loads(file.read_text(encoding="utf-8"))
+    spec.update(changes)
+    file.write_text(json.dumps(spec), encoding="utf-8")
+    return run(area)[building]
+
+
+def test_hip_roof_by_hand_is_a_pyramid_at_the_measured_height(area):
+    hip = {"parts.0.roof.type": "hip", "parts.0.roof.pitch": 20}
+    (small,) = edit(area, "b", overrides=hip)["parts"]      # 6 x 6 m, no points
+    assert small["roof"] == "hip" and small["pitch"] == 20
+    x, y, half = 43, 3, 3
+    roof = site.default_roof(box(40, 0, 46, 6), dict(roof=dict(type="hip", pitch=20, thickness=0.2), plinth=0, storeys=1,
+                                                     storey_h=3), (0, 1))
+    assert roof.half == pytest.approx(0) and roof.z(x, y) == pytest.approx(roof.a)
+    assert roof.z(x + half, y) == pytest.approx(3.2) == roof.z(x, y - half)
+    (house,) = edit(area, "a", overrides=hip)["parts"]
+    assert house["roof"] == "hip" and 6 < house["top"] < 9  # the measured ridge is at 8 m
+
+
+def test_no_window_close_above_a_door(area):
+    las = laspy.read(area / "points.las")
+    x, y, z = (np.array(a) for a in (las.x, las.y, las.z))
+    las.z = np.where((np.asarray(las.classification) == 2) & (y < 3), 8.5, z)
+    las.write(area / "points.las")
+    entrance(area, (-15, 12131))
+    house = edit(area, "a", style="06_elementtitalo")
+    spots = openings(house, "door"), openings(house, "window")
+    assert spots[0]
+    for d in spots[0]:
+        for w in spots[1]:
+            over = w["side"] == d["side"] and w["s0"] < d["s1"] and w["s1"] > d["s0"] and w["z0"] > d["z0"]
+            assert not over or w["z0"] - d["z1"] >= 0.25
+
+
+@pytest.mark.parametrize("room", [5.0, 7.7, 8.4, 9.2, 10.3, 13.0, 20.9])
+def test_no_bare_strip_above_the_top_storey(room):
+    n, each = site.storeys(dict(plinth=0.4, storey_h=2.8), 0.4 + room, None)
+    assert n * each == pytest.approx(room) and 2.35 < each < 3.8
+
+
+def test_outline_and_extras_by_hand(area):
+    things = [dict(kind="chimney", at=[60, 5], rings=[[0, 1, "brick_red"], [30, 1, "brick_red"]]),
+              dict(kind="block", corners=[[0, -4], [4, -4], [4, -2], [0, -2]], bottom=0, top=[1, 1, 3, 3], material="copper_dark"),
+              {"kind": "pipe", "from": [0, 9, 3], "to": [9, 9, 3], "radius": 0.5, "material": "steel_blue_grey"},
+              {"kind": "panel", "panes": [1.3, 1.0], "from": [1, 0], "to": [5, 0], "bottom": 1, "top": 2, "material": "glass_grid"}]
+    b = edit(area, "b", outline=[[40, 0], [48, 0], [48, 6], [40, 6]], extras=things)
+    assert b["area"] == 48 and b["extras"] == ["chimney", "block", "pipe", "panel"]
+    (doc,) = (area / "out/tiles").glob("*_buildings.gltf")
+    top = max(a["max"][1] for a in json.loads(doc.read_text(encoding="utf-8"))["accessors"] if "max" in a)
+    assert top == pytest.approx(40, abs=0.2)                # 30 m above ground at 10 m
+    with pytest.raises(RuntimeError, match="no texture called"):
+        edit(area, "b", extras=[dict(things[1], material="gold")])
+
+
+def test_steep_shed_roof_on_a_small_building_is_replaced(area):
+    las = laspy.read(area / "points.las")
+    shed = cloud(box(40, 0, 46, 6), lambda x, y: 11 + 0.8 * y)
+    new = laspy.create(point_format=1, file_version="1.2")
+    new.header.scales = [0.01] * 3
+    new.x, new.y, new.z = (np.r_[np.array(getattr(las, a)), shed[:, i]] for i, a in enumerate("xyz"))
+    new.classification = np.r_[np.array(las.classification), np.full(len(shed), 6)].astype(np.uint8)
+    new.write(area / "points.las")
+    (part,) = run(area)["b"]["parts"]
+    assert part["roof"] == "shed" and part["pitch"] < 10 and 2 < part["eave"] < 3.4
+
+
+def test_other_windows_on_the_other_sides(area):
+    house = edit(area, "a", style="14_paivakoti", overrides={"parts.0.roof.type": "flat"})
+    names = {f["side"]: set() for f in openings(house, "window")}
+    for f in openings(house, "window"):
+        names[f["side"]].add(round(f["s1"] - f["s0"], 1))
+    assert {3.0} in names.values() and any(v <= {1.4, 2.1} for v in names.values())
+
+
+def test_report_layers_for_qgis(area):
+    edit(area, "a", overrides={"parts.0.wall": "brick_red"})
+    path = area / "out/report.gpkg"
+    layer = gpd.read_file(path, layer="buildings").set_index("id")
+    assert layer.status.to_dict() == {"a": "ok", "b": "roof assumed"} and layer.crs.to_epsg() == 3067
+    assert layer.edited.to_dict() == {"a": "yes", "b": ""}
+    assert layer.geometry["a"].equals(HOUSE) and "roof shape" in layer.assumed["b"]
+    parts = gpd.read_file(path, layer="roof_parts")
+    assert parts[parts.building == "a"].union_all().symmetric_difference(HOUSE).area < 0.1
+    looks = gpd.read_file(path, layer="layer_styles")
+    assert set(looks.f_table_name) == {"buildings", "roof_parts"} and looks.useAsDefault.all()
+
+
+def test_terrain_preview_is_not_in_the_manifest(area):
+    run(area, "--terrain")
+    (file,) = (area / "out/tiles").glob("*_terrain_preview.gltf")
+    doc = json.loads(file.read_text(encoding="utf-8"))
+    heights = [a for a in doc["accessors"] if "max" in a][0]
+    assert heights["min"][1] == pytest.approx(10, abs=0.01)
+    assert "terrain" not in (area / "out/tiles/manifest.json").read_text(encoding="utf-8")
+
+
+def test_parapet_stands_out_beside_a_touching_building():
+    """Flush with its own wall, it would flicker in the viewer where the neighbour is lower."""
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    rules = json.loads((library.dir / "style_rules.json").read_text(encoding="utf-8"))["rules"]
+    spec = dict(id="a", style="08_kampus")
+    mesh, _ = site.build(HOUSE, roofs.fit(HOUSE, cloud(HOUSE, RIDGE["flat"])), 0.0, 1.0, lambda x, y: 0.0, "42221",
+                         [box(16, -1, 30, 11)], None, None, spec, library, rules)
+    points = np.array(mesh.v)
+    rim = points[points[:, 2] > points[:, 2].max() - 0.01]
+    assert rim[:, 0].max() == pytest.approx(16.04, abs=0.005)

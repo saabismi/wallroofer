@@ -1,0 +1,54 @@
+{
+ "id": "02_omakotitalo_1970",
+ "title": "Low detached house",
+ "years": "1960-1979",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 15,
+   "d": 9,
+   "wall": "brick_white",
+   "roof": {
+    "type": "gable",
+    "material": "felt_black",
+    "pitch": 14,
+    "overhang": 0.7,
+    "thickness": 0.2,
+    "trim": "trim_brown"
+   },
+   "storeys": 1,
+   "storey_h": 2.8,
+   "plinth": 0.3,
+   "gable_wall": "planks_vertical_brown",
+   "windows": {
+    "pattern": [
+     "wide_brown",
+     "vent_brown"
+    ],
+    "bay": 2.9
+   },
+   "ends": 1,
+   "doors": {
+    "front": [
+     [
+      2,
+      "wood"
+     ]
+    ]
+   },
+   "chimney": {
+    "at": [
+     0.4,
+     0.55
+    ],
+    "material": "brick_white"
+   }
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "wood"
+  }
+ }
+}

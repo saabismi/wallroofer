@@ -1,0 +1,165 @@
+# Using wallroofer
+
+## Install
+
+You need Python 3.11 or newer. Run one of these in the repository's root folder:
+
+```shell
+uv tool install --editable ./wallroofer
+```
+
+```shell
+pip install --editable ./wallroofer
+```
+
+Both give you the `roofer` command. With `--editable`, changes you make to the styles and textures in the repository apply on the next run.
+
+> If the original roofer is also installed, both use the command name `roofer`. Check which one you get with `roofer --version`; this one answers `wallroofer`.
+
+## Run
+
+The arguments are in the same order as in roofer:
+
+```shell
+roofer [options] <pointcloud-path>... <polygon-source> <output-directory>
+roofer [options] -c <config-file> <output-directory>
+```
+
+For the Otaniemi test data:
+
+```shell
+roofer -c wallroofer/examples/otaniemi.toml --tile 4_5 output     # one 150 m tile
+roofer -c wallroofer/examples/otaniemi.toml output                # everything
+```
+
+### What it needs
+
+| Input | Needed? | What it is used for |
+|---|---|---|
+| Point cloud (.las, .laz or a folder) | yes | Building points (class 6) for roofs, ground points (class 2) for the ground height |
+| Footprints (.gpkg or similar) | yes | The outline of each building |
+| `--use-source` | recommended | Building use class. Use the building polygons of the Finnish Topographic Database (MTK), attribute `LUOKKA` |
+| `--road-source` | optional | Entrances face a nearby road. Highways are ignored |
+| `--manifest` and `--map-origin` | for tapio-ota-viewer | The viewer's tile grid. The map origin is `crs x` and `crs y` of the Blender scene |
+| `--own-models` | optional | Your own models that replace buildings, see below |
+
+All layers are converted to the coordinate system of the footprints. The point cloud must already be in it.
+
+### Useful options
+
+| Option | Meaning |
+|---|---|
+| `--tile 4_5` | Build only this tile. Can be repeated |
+| `--box XMIN YMIN XMAX YMAX` | Build every tile that this area touches |
+| `--tilesize 150` | Tile size in metres, when there is no manifest |
+| `--filter "..."` | Select footprints with a WHERE clause. A tile then contains only the selected buildings |
+| `--id-attribute NAME` | Use this footprint attribute as the building id. By default the id is made from the location |
+| `--bld-class`, `--grnd-class` | Point classes, if yours are not 6 and 2 |
+| `--highway-class 12112` | Road classes that count as highways. Can be repeated. Default: MTK `LUOKKA` 12111 and 12112. Use `--road-attribute` if the class is in another attribute |
+| `--terrain` | Also write a simple ground surface next to each tile, for previews. Roads are coloured. It is not added to the manifest |
+| `--library FOLDER` | Another folder of styles, rules and textures |
+| `-j 4` | Number of worker processes |
+
+`roofer --help` lists them all. In the config file they have the same names without the dashes in front; see [otaniemi.toml](../examples/otaniemi.toml). The command line wins over the config file.
+
+Roofer's own reconstruction options, such as `--lod22` or `--complexity-factor`, do not exist here.
+
+## The result
+
+| In the output folder | Contents |
+|---|---|
+| `tiles/t04_05_buildings.gltf` and `.bin` | One tile of buildings |
+| `tiles/t04_05_terrain_preview.gltf` and `.bin` | Only with `--terrain`: the ground of that tile. Open it together with the buildings; both have the same origin |
+| `tiles/wallroofer_textures/` | Textures shared by all tiles |
+| `tiles/manifest.json` | A copy of your manifest with the building entries updated |
+| `buildings/*.json` | One small specification per building, which you can edit |
+| `report.gpkg` | The same report as map layers for QGIS, see below |
+| `report.json` | What was measured and what was assumed for each building, and which way the entrance faces |
+
+To see the tile in tapio-ota-viewer, copy the contents of `tiles` into the viewer's `tiles` folder. This replaces the viewer's existing building tile of the same number and its `manifest.json`, so keep a copy of the old ones.
+
+### The report in QGIS
+
+Drag `report.gpkg` into QGIS. It has two layers, already coloured:
+
+- `buildings`: one footprint per building, coloured by `status`. Red means "check first", and `why` gives the reason: the roof fits the points badly, a roof was measured too close to the ground, the style is a weak guess, or the entrance faces a highway. Orange means that the roof is partly or fully assumed because there were few points or none. Green means that the roof fits the points. `assumed` lists what was not measured, `edited` marks buildings you have changed, and `file` is the file to edit.
+- `roof_parts`: every roof part with its shape, pitch, heights and fit.
+
+Green says nothing about windows, doors and colours. They are always assumed unless you set them. Each run replaces the report, and it covers only the tiles of that run. Close the layers in QGIS before running again.
+
+## Changing the result
+
+### One building
+
+Open its file in `buildings`. The id in `report.json` contains the building's coordinates, which helps you find it on a map.
+
+```json
+{
+ "id": "E379017_N6673790",
+ "style": "03_omakotitalo_1990",
+ "overrides": {"parts.0.wall": "brick_yellow", "parts.0.roof.material": "metal_red"},
+ "suggested_style": "02_omakotitalo_1970"
+}
+```
+
+`style` is the name of a file in the styles folder. `overrides` changes single values of that style. Run the command again with the same output folder and your changes are kept. Delete the file to go back to the automatic choice.
+
+Red plank walls get white windows and doors. To keep the style's own colours in one building, add `"parts.0.frames_by_wall": false` to its `overrides`.
+
+The roof shape normally comes from the point cloud. To choose it yourself, set `"parts.0.roof.type"` to `flat`, `shed`, `gable` or `hip`, and `"parts.0.roof.pitch"` in degrees. The whole building then gets one roof of that shape at the measured height. A `hip` roof on a square building is a pyramid.
+
+Two more entries in the same file are for buildings that need to look like one particular building. All plan coordinates are map coordinates, and heights are metres above `ground` in `report.json`.
+
+`outline` is a list of corners that replaces the footprint, for example `[[379549.1, 6674330.2], ...]`.
+
+`extras` is a list of things to add. Chimneys are never made from the point cloud, so add them here:
+
+| `kind` | What it is | Values |
+|---|---|---|
+| `chimney` | A round chimney, also beside the building | `at`; `rings`: height, radius and texture, from the bottom up; optional `strakes`, the spiral fins |
+| `pipe` | A round pipe or duct | `from` and `to`, each with x, y and height; `radius`, `material` |
+| `block` | A solid with vertical sides | `corners`, `bottom`, `top` (one height, or one for each corner), `material`, optional `roof` |
+| `panel` | Glazing, a door or a window on a wall | `from` (left end seen from outside), `to`, `bottom`, `top`, `material`, optional `each` (width of one copy) or `panes` (width and height of a pane, so that only whole panes show) |
+
+```json
+"extras": [
+ {"kind": "chimney", "at": [379565.5, 6674342.7], "rings": [[16, 1.0, "copper_dark"], [34, 1.4, "copper_dark"]]}
+]
+```
+
+To make a building without automatic windows and doors, set `"parts.0.windows"`, `"site.entrance"` and `"site.back_doors"` to `null` in `overrides`.
+
+### A style, or a new one
+
+Everything is in [wallroofer/data](../wallroofer/data):
+
+| File | Contents |
+|---|---|
+| `styles/*.json` | One file per style. Copy one to start a new style |
+| `openings.json` | Window and door types with their sizes, and which walls change the colour of the frames |
+| `style_rules.json` | Which buildings get which style. The first rule that fits is used, so order matters |
+| `textures/human/` | Your textures. A PNG with the same name as one in `textures/generated/` replaces it |
+| `textures/materials.json` | The real size of each texture in metres. A new texture needs a line here |
+
+Sizes and positions under `parts` describe the example building. On real buildings the footprint and the point cloud decide the shape, and `site` says where doors and balconies go. Only the first part of a style is used for real buildings.
+
+`windows` normally belongs to every side of a building. With `sides` it covers only those sides (`front`, `back`, `side`), and `others` inside it describes the windows of the rest; see `14_paivakoti.json`.
+
+To preview styles without running a whole tile:
+
+```shell
+python wallroofer/tools/make_examples.py preview 03 07
+```
+
+### Your own model instead of a generated building
+
+Make a layer in QGIS with one point or polygon per model, in any coordinate system, and give it with `--own-models`. A building is replaced when the point is inside its footprint, or when the polygon covers more than a tenth of it.
+
+| Attribute | Meaning |
+|---|---|
+| `file` (text, required) | Path of a .glb or .gltf file, relative to the layer's folder. Leave it empty to skip the building without adding a model |
+| `rotation` (number) | Degrees clockwise |
+| `scale` (number) | Default 1 |
+| `height` (number) | Height of the model's origin. Default: the ground height |
+
+The model's origin is placed on the point, or in the middle of the polygon. If a file is missing, you get a warning and the building is generated as usual. Export models without Draco or meshopt compression, and without animations.
