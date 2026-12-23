@@ -19,7 +19,7 @@ from scipy.interpolate import LinearNDInterpolator
 from scipy.spatial import QhullError, cKDTree
 from shapely.geometry import box
 
-from . import __version__, extras, qgis, roofs, site
+from . import __version__, extras, qgis, roofs, scans, site
 from .geometry import Library
 from .gltf import Gltf, save
 
@@ -50,6 +50,7 @@ def parser():
     g.add_argument("--highway-class", type=int, action="append",
                    help="road class that is ignored when entrances are placed; default 12111 and 12112 (MTK); can be repeated")
     g.add_argument("--own-models", help="layer of points or polygons where your own model replaces a building")
+    g.add_argument("--scans", help="models.json of the viewer; buildings inside a scan go into a file that the viewer hides while the scan shows")
     g = p.add_argument_group("output")
     g.add_argument("--tile", action="append", metavar="I_J", help="build only this tile, for example 4_5; can be repeated")
     g.add_argument("--tilesize", type=float, help="tile size in metres; default 150, or the manifest's")
@@ -93,7 +94,7 @@ def settings(argv):
     for key, what in (("clouds", "point cloud"), ("polygon_source", "footprints"), ("output_directory", "output directory")):
         if not s.get(key):
             p.error(f"no {what} given")
-    for key in ("polygon_source", "use_source", "road_source", "own_models", "manifest", "library"):
+    for key in ("polygon_source", "use_source", "road_source", "own_models", "scans", "manifest", "library"):
         if s.get(key) and not Path(s[key]).exists():
             p.error(f"{key.replace('_', '-')}: {s[key]} does not exist")
     if s.get("manifest") and not s.get("map_origin"):
@@ -146,9 +147,8 @@ class Grid:
     """The viewer's tile grid in map coordinates."""
 
     def __init__(self, s, bounds):
-        self.manifest = json.loads(Path(s["manifest"]).read_text(encoding="utf-8")) if s.get("manifest") else None
-        if self.manifest:
-            m = self.manifest
+        if s.get("manifest"):
+            m = json.loads(Path(s["manifest"]).read_text(encoding="utf-8"))
             self.size = float(m["tile_size"])
             if s.get("tilesize") and s["tilesize"] != self.size:
                 sys.exit(f"wallroofer: the manifest's tile size is {self.size:g} m, not {s['tilesize']:g} m")
@@ -158,8 +158,29 @@ class Grid:
             self.size = float(s.get("tilesize") or 150)
             self.origin = np.array(s.get("map_origin") or np.floor(np.array(bounds[:2]) / self.size) * self.size, float)
             self.grid, self.centre = np.zeros(2), np.zeros(2)
-            self.manifest = dict(tile_size=self.size, world_origin=[0, 0], grid_origin=[0, 0],
-                                 map_origin=self.origin.tolist(), species={}, tiles={})
+
+    def empty_manifest(self):
+        return dict(tile_size=self.size, world_origin=self.centre.tolist(), grid_origin=self.grid.tolist(),
+                    map_origin=self.origin.tolist(), tiles={}, swaps={})
+
+    def earlier_manifest(self, folder):
+        """What is left of an earlier run in the same folder, if it has the same grid."""
+        new = self.empty_manifest()
+        try:
+            old = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return new
+        same = all(np.allclose(old.get(k, np.nan), new[k]) for k in ("tile_size", "world_origin", "grid_origin"))
+        if not same or old.get("map_origin", new["map_origin"]) != new["map_origin"]:
+            return new
+        there = lambda name: bool(name) and (folder / name).exists()
+        for key, tile in old.get("tiles", {}).items():
+            if there(tile["files"].get("buildings")):
+                new["tiles"][key] = {k: {"buildings": v["buildings"]} if k in ("files", "bounds") else v for k, v in tile.items()}
+        for name, swap in old.get("swaps", {}).items():
+            if there(swap.get("buildings", {}).get("file")):
+                new["swaps"][name] = dict(buildings=swap["buildings"])
+        return new
 
     def key(self, geometry):
         x0, y0, x1, y1 = geometry.bounds
@@ -176,7 +197,11 @@ class Grid:
         return {(int(i), int(j)) for i in range(lo[0], hi[0] + 1) for j in range(lo[1], hi[1] + 1)}
 
     def position(self, key):
-        x, y = self.middle(key) - self.origin - self.centre
+        return self.viewer(self.middle(key))
+
+    def viewer(self, point):
+        """Position of a map point in the viewer."""
+        x, y = np.array(point) - self.origin - self.centre
         return [float(x), 0.0, -float(y)]
 
 
@@ -317,11 +342,15 @@ def run(s):
     chosen = [i for i, k in enumerate(keys) if k in wanted]
     if not chosen:
         sys.exit("wallroofer: no buildings in the selected area")
-    shapes = [source.geometry[i] for i in chosen]
     if s.get("id_attribute"):
-        ids = [str(source[s["id_attribute"]][i]) for i in chosen]
+        names = [str(v) for v in source[s["id_attribute"]]]
     else:
-        ids = ["E{:.0f}_N{:.0f}".format(*np.floor(g.representative_point().coords[0])) for g in shapes]
+        names = ["E{:.0f}_N{:.0f}".format(*np.floor(g.representative_point().coords[0])) for g in source.geometry]
+    models = scans.read(s["scans"], grid.origin) if s.get("scans") else {}
+    hidden = scans.covered(source.geometry.values, names, models)
+    # the buildings of a scan share one file, so all of them are built, also those of other tiles
+    chosen = sorted(set(chosen) | {i for i, m in hidden.items() if m in {hidden.get(k) for k in chosen}})
+    shapes, ids = [source.geometry[i] for i in chosen], [names[i] for i in chosen]
     if len(set(ids)) < len(ids):
         sys.exit("wallroofer: building ids are not unique; choose another --id-attribute")
     specs = []
@@ -349,8 +378,8 @@ def run(s):
         log.warning("no --use-source: styles are chosen from size and roof shape only")
     roads, highways = read_roads(s, source.crs) if s.get("road_source") else ([], [])
     road_tree, highway_tree = shapely.STRtree(roads), shapely.STRtree(highways)
-    models = own_models(s["own_models"], source.crs, shapes, ids) if s.get("own_models") else []
-    replaced = {i for m in models for i in m["replaces"]}
+    own = own_models(s["own_models"], source.crs, shapes, ids) if s.get("own_models") else []
+    replaced = {i for m in own for i in m["replaces"]}
 
     todo = [n for n, i in enumerate(ids) if i not in replaced]
     jobs = [(shapes[n], building[building_tree.query(shapes[n], predicate="contains")]) for n in todo]
@@ -362,11 +391,12 @@ def run(s):
     log.info("roofs fitted")
 
     footprint_tree = shapely.STRtree(source.geometry.values)
-    tiles, report, pieces = {}, [], []
+    tiles, covered, report, pieces = {}, {}, [], []
     (out / "buildings").mkdir(parents=True, exist_ok=True)
     for n, (_, points), cells in zip(todo, jobs, fitted):
         key, shape = keys[chosen[n]], shapes[n]
-        middle = grid.middle(key)
+        scan = models.get(hidden.get(chosen[n]))
+        middle = scan.middle if scan else grid.middle(key)
         local = lambda g: shapely.transform(g, lambda c: c - middle)
         for c in cells:
             c.polygon = local(c.polygon)
@@ -391,21 +421,27 @@ def run(s):
         for k, p in enumerate(facts["parts"]):
             pieces.append((ids[n], k, shapely.transform(p.pop("shape"), lambda c: c + middle)))
         facts["edited"] = bool(spec.get("overrides") or spec.get("outline") or spec.get("extras") or spec["style"] != spec["suggested_style"])
+        if scan:
+            facts["scan"] = scan.name
         report.append(dict(facts, points=len(points), tile="{}_{}".format(*key)))
-        total = tiles.setdefault(key, (site.Mesh(), []))[0]
+        total = covered.setdefault(scan.name, site.Mesh()) if scan else tiles.setdefault(key, (site.Mesh(), []))[0]
         start = len(total.v)
         total.v += mesh.v
         total.f += [tuple(i + start for i in f) for f in mesh.f]
         total.uv += mesh.uv
         total.m += mesh.m
-    for m in models:
+    for m in own:
         key = keys[chosen[ids.index(m["replaces"][0])]] if m["replaces"] else grid.key(m["at"])
         if m["file"] and key in wanted:
             level = m["height"] if m["height"] is not None else ground_level(m["at"].buffer(3), ground, ground_tree)[0]
             tiles.setdefault(key, (site.Mesh(), []))[1].append((m, level))
         report += [dict(id=i, style=None, own_model=str(m["file"] or ""), tile="{}_{}".format(*key)) for i in m["replaces"]]
 
-    manifest = grid.manifest
+    manifest = grid.earlier_manifest(out / "tiles")
+    for key in wanted:
+        manifest["tiles"].pop("{}_{}".format(*key), None)
+    for name in set(manifest["swaps"]) - set(hidden.values()):
+        del manifest["swaps"][name]
     for key, (mesh, placed) in sorted(tiles.items()):
         name = f"t{key[0]:02d}_{key[1]:02d}_buildings"
         doc = Gltf(library)
@@ -417,9 +453,16 @@ def run(s):
         doc.write(out / "tiles" / f"{name}.gltf")
         if s.get("terrain"):
             write_terrain(out / "tiles" / f"{name.replace('buildings', 'terrain_preview')}.gltf", grid, key, ground, roads, highways)
-        tile = manifest["tiles"].setdefault("{}_{}".format(*key), dict(pos=grid.position(key), files={}))
-        tile["files"]["buildings"] = f"{name}.gltf"
+        manifest["tiles"]["{}_{}".format(*key)] = dict(
+            pos=grid.position(key), files=dict(buildings=f"{name}.gltf"), bounds=dict(buildings=doc.bounds()))
         log.info("%s.gltf: %d triangles", name, sum(len(f) - 2 for f in mesh.f))
+    for name, mesh in covered.items():
+        scan, doc = models[name], Gltf(library)
+        doc.add_mesh(f"{scan.file}-col", mesh)
+        doc.write(out / "tiles" / f"{scan.file}.gltf")
+        reach = float(np.hypot(*np.array(mesh.v, float)[:, :2].T).max())
+        manifest["swaps"][name] = dict(buildings=dict(file=f"{scan.file}.gltf", pos=grid.viewer(scan.middle), radius=round(reach + 10, 1)))
+        log.info("%s.gltf: %d buildings that the viewer hides while %s shows", scan.file, sum(b.get("scan") == name for b in report), name)
     save({out / "tiles" / "manifest.json": json.dumps(manifest, indent=1),
           out / "report.json": json.dumps(report, indent=1, ensure_ascii=False)})
     qgis.write(out / "report.gpkg", report, dict(zip(ids, shapes)), pieces,

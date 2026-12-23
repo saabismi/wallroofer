@@ -1,5 +1,6 @@
 """Write glTF tiles that share one texture folder, and place ready-made models in them."""
 import base64
+import itertools
 import json
 import math
 import os
@@ -165,6 +166,24 @@ class Gltf:
                                rotation=[0, math.sin(half), 0, math.cos(half)], scale=[scale] * 3))
         d["scenes"][0]["nodes"].append(len(d["nodes"]) - 1)
 
+    def bounds(self):
+        """Lowest and highest x, y and z of everything in the file, in glTF axes."""
+        def world(i, above):
+            n = self.doc["nodes"][i]
+            t = above @ local_matrix(n)
+            if "mesh" in n:
+                for p in self.doc["meshes"][n["mesh"]]["primitives"]:
+                    a = self.doc["accessors"][p["attributes"]["POSITION"]]
+                    x = np.array(list(itertools.product(*zip(a["min"], a["max"]))))
+                    corners.append(x @ t[:3, :3].T + t[:3, 3])
+            for c in n.get("children", []):
+                world(c, t)
+        corners = []
+        for i in self.doc["scenes"][0]["nodes"]:
+            world(i, np.eye(4))
+        x = np.vstack(corners)
+        return [round(float(v), 2) for v in (*x.min(0), *x.max(0))]
+
     def write(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
         textures = path.parent / TEXTURES
@@ -176,6 +195,19 @@ class Gltf:
         doc = {k: v for k, v in self.doc.items() if v != []}
         doc["buffers"] = [dict(byteLength=len(self.bin), uri=path.with_suffix(".bin").name)]
         save({path.with_suffix(".bin"): bytes(self.bin), path: json.dumps(doc, separators=(",", ":"))})
+
+
+def local_matrix(node):
+    """The 4 x 4 transform of a glTF node."""
+    if "matrix" in node:
+        return np.array(node["matrix"], float).reshape(4, 4).T
+    x, y, z, w = node.get("rotation", (0, 0, 0, 1))
+    m = np.eye(4)
+    m[:3, :3] = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                          [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                          [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]) * node.get("scale", (1, 1, 1))
+    m[:3, 3] = node.get("translation", (0, 0, 0))
+    return m
 
 
 def shift(item, offsets):

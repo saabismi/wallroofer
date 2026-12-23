@@ -348,3 +348,52 @@ def test_interrupted_write_keeps_the_old_files(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         gltf.save({p: "newer" for p in old})
     assert [p.read_text() for p in old] == ["old", "old"]
+
+
+def scan(area, *corners, name="scan"):
+    """A models.json with one scan that covers a rectangle in map coordinates."""
+    x0, y0, x1, y1 = corners
+    rows = [[j, [[0, int(2 * (x1 - x0))]]] for j in range(int(2 * (y1 - y0)))]
+    entry = dict(file="scan.glb", footprint=dict(cell=0.5, origin_e=x0, origin_n=y0, rows=rows))
+    data = dict(version=1, crs=dict(epsg=3067, origin_e=0.0, origin_n=0.0), models={name: entry})
+    (area / "models.json").write_text(json.dumps(data), encoding="utf-8")
+    return "--scans", str(area / "models.json"), "--map-origin", "0", "0", "--tilesize", "30"
+
+
+def manifest_of(area):
+    return json.loads((area / "out/tiles/manifest.json").read_text(encoding="utf-8"))
+
+
+def test_building_under_a_scan_goes_to_its_own_file(area):
+    report = run(area, *scan(area, 30, -10, 60, 20))        # over building b only
+    assert report["b"]["scan"] == "scan" and "scan" not in report["a"]
+    manifest = manifest_of(area)
+    assert set(manifest["tiles"]) == {"0_0"}
+    swap = manifest["swaps"]["scan"]["buildings"]
+    assert swap["pos"] == [45, 0, -5]
+    doc = json.loads((area / "out/tiles" / swap["file"]).read_text(encoding="utf-8"))
+    x = [v for a in doc["accessors"] if "max" in a for v in (a["min"][0], a["max"][0])]
+    assert -6 < min(x) < -4.9 and 0.9 < max(x) < 2          # 40 to 46 m east, with overhangs
+    assert doc["nodes"][0]["name"] == "swap_scan_buildings-col"
+    report = run(area, *scan(area, 30, -10, 42, 20))        # a third of the building: it stays
+    assert "scan" not in report["b"] and set(manifest_of(area)["tiles"]) == {"0_0", "1_0"} and not manifest_of(area)["swaps"]
+
+
+def test_scans_need_the_same_origin(area):
+    options = list(scan(area, 30, -10, 60, 20))
+    options[3] = "100"
+    with pytest.raises(SystemExit, match="map origin"):
+        run(area, *options)
+
+
+def test_one_tile_keeps_the_others_in_the_manifest(area):
+    grid = "--map-origin", "0", "0", "--tilesize", "30"
+    run(area, *grid)
+    before = manifest_of(area)
+    assert set(before["tiles"]) == {"0_0", "1_0"}
+    low, high = np.split(np.array(before["tiles"]["0_0"]["bounds"]["buildings"]), 2)
+    assert low[0] == pytest.approx(-15, abs=1) and high[0] == pytest.approx(1, abs=1) and 17.8 < high[1] < 20
+    run(area, *grid, "--tile", "1_0")
+    assert manifest_of(area) == before
+    run(area, "--map-origin", "0", "0", "--tilesize", "50", "--tile", "0_0")
+    assert set(manifest_of(area)["tiles"]) == {"0_0"}       # another grid: nothing to keep

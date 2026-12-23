@@ -55,6 +55,7 @@ Your edits to single buildings are in `buildings` inside the output folder. To u
 | `--use-source` | recommended | Building use class. Use the building polygons of the Finnish Topographic Database (MTK), attribute `LUOKKA` |
 | `--road-source` | optional | Entrances face a nearby road. Highways are ignored |
 | `--manifest` and `--map-origin` | for tapio-ota-viewer | The viewer's tile grid. The map origin is `crs x` and `crs y` of the Blender scene |
+| `--scans` | optional | The viewer's `tiles/models.json`. Buildings that are at least half inside a scan go into a file of their own, `swap_<scan>_buildings.gltf`, which the viewer hides while the scan shows |
 | `--own-models` | optional | Your own models that replace buildings, see below |
 
 All layers are converted to the coordinate system of the footprints. The point cloud must already be in it.
@@ -85,12 +86,17 @@ Roofer's own reconstruction options, such as `--lod22` or `--complexity-factor`,
 | `tiles/t04_05_buildings.gltf` and `.bin` | One tile of buildings |
 | `tiles/t04_05_terrain_preview.gltf` and `.bin` | Only with `--terrain`: the ground of that tile. Open it together with the buildings; both have the same origin |
 | `tiles/wallroofer_textures/` | Textures shared by all tiles |
-| `tiles/manifest.json` | A copy of your manifest with the building entries updated |
+| `tiles/swap_<scan>_buildings.gltf` and `.bin` | Only with `--scans`: the buildings inside a scan |
+| `tiles/manifest.json` | The list of the building tiles, with their positions and sizes. With `--tile`, tiles from earlier runs in the same folder stay in it |
 | `buildings/*.json` | One small specification per building, which you can edit |
 | `report.gpkg` | The same report as map layers for QGIS, see below |
 | `report.json` | What was measured and what was assumed for each building, and which way the entrance faces |
 
-To see the tile in tapio-ota-viewer, copy the contents of `tiles` into the viewer's `tiles` folder. This replaces the viewer's existing building tile of the same number and its `manifest.json`, so keep a copy of the old ones.
+To see the buildings in tapio-ota-viewer, copy the contents of `tiles` into the viewer's `tiles_wallroofer` folder. Do not copy them into the viewer's `tiles` folder: `manifest.json` there lists the terrain, trees and scans too, and this one has only buildings. In PowerShell, from the repository's root folder:
+
+```shell
+robocopy output\tiles ..\Godot_projects\tapio-ota-viewer\tiles_wallroofer /E
+```
 
 ### The report in QGIS
 
