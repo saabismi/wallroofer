@@ -2,7 +2,7 @@
 import base64
 import json
 import math
-import shutil
+import os
 import struct
 from pathlib import Path
 
@@ -10,6 +10,17 @@ import numpy as np
 
 
 TEXTURES = "wallroofer_textures"      # a name of its own, so it never overwrites textures of the viewer
+
+
+def save(files):
+    """Write {path: bytes or text}. An interrupted run leaves the old file or the new one, never half of one."""
+    ready = []
+    for path, data in files.items():
+        new = path.with_name(f"{path.name}.new")
+        new.write_bytes(data.encode("utf-8") if isinstance(data, str) else data)
+        ready.append((new, path))
+    for new, path in ready:
+        os.replace(new, path)
 
 
 def y_up(v):
@@ -159,13 +170,12 @@ class Gltf:
         textures = path.parent / TEXTURES
         textures.mkdir(exist_ok=True)
         for name in self.textures:
-            shutil.copyfile(self.lib.texture(name), textures / f"{name}.png")
+            save({textures / f"{name}.png": self.lib.texture(name).read_bytes()})
         for source, name in self.models:
-            shutil.copyfile(source, textures / name)
+            save({textures / name: Path(source).read_bytes()})
         doc = {k: v for k, v in self.doc.items() if v != []}
         doc["buffers"] = [dict(byteLength=len(self.bin), uri=path.with_suffix(".bin").name)]
-        path.with_suffix(".bin").write_bytes(bytes(self.bin))
-        path.write_text(json.dumps(doc, separators=(",", ":")), encoding="utf-8")
+        save({path.with_suffix(".bin"): bytes(self.bin), path: json.dumps(doc, separators=(",", ":"))})
 
 
 def shift(item, offsets):

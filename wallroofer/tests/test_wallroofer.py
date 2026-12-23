@@ -10,7 +10,7 @@ import pytest
 from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon, box
 
-from wallroofer import cli, geometry, roofs, site
+from wallroofer import cli, geometry, gltf, roofs, site
 
 SLOPE = math.tan(math.radians(20))
 
@@ -332,3 +332,19 @@ def test_parapet_stands_out_beside_a_touching_building():
     points = np.array(mesh.v)
     rim = points[points[:, 2] > points[:, 2].max() - 0.01]
     assert rim[:, 0].max() == pytest.approx(16.04, abs=0.005)
+
+
+def test_interrupted_write_keeps_the_old_files(tmp_path, monkeypatch):
+    old = {tmp_path / "tile.bin": b"old", tmp_path / "tile.gltf": "old"}
+    gltf.save(old)
+    write = Path.write_bytes
+
+    def stop(path, data):
+        write(path, data[:1])
+        if path.name.startswith("tile.gltf"):
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(Path, "write_bytes", stop)
+    with pytest.raises(KeyboardInterrupt):
+        gltf.save({p: "newer" for p in old})
+    assert [p.read_text() for p in old] == ["old", "old"]

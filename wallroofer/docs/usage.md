@@ -42,6 +42,8 @@ wallroofer -c wallroofer/examples/otaniemi.toml --tile 4_5 output     # one 150 
 wallroofer -c wallroofer/examples/otaniemi.toml output                # everything
 ```
 
+If a run stops midway, start it again with the same command. It builds everything again from the start, so no tile is left from the interrupted run. Your edits in `buildings` are kept.
+
 Your edits to single buildings are in `buildings` inside the output folder. To use them in a new output folder, copy `buildings` there first.
 
 ### What it needs

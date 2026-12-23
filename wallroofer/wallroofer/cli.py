@@ -21,7 +21,7 @@ from shapely.geometry import box
 
 from . import __version__, extras, qgis, roofs, site
 from .geometry import Library
-from .gltf import Gltf
+from .gltf import Gltf, save
 
 log = logging.getLogger("roofer")
 TERRAIN_EDGE, TERRAIN_STEP = 25, 1.25     # metres
@@ -387,7 +387,7 @@ def run(s):
                 facts["extras"] = [e["kind"] for e in spec["extras"]]
         except Exception as e:
             raise RuntimeError(f"building {ids[n]} ({file}): {e}") from e
-        file.write_text(json.dumps(spec, indent=1, ensure_ascii=False), encoding="utf-8")
+        save({file: json.dumps(spec, indent=1, ensure_ascii=False)})
         for k, p in enumerate(facts["parts"]):
             pieces.append((ids[n], k, shapely.transform(p.pop("shape"), lambda c: c + middle)))
         facts["edited"] = bool(spec.get("overrides") or spec.get("outline") or spec.get("extras") or spec["style"] != spec["suggested_style"])
@@ -420,8 +420,8 @@ def run(s):
         tile = manifest["tiles"].setdefault("{}_{}".format(*key), dict(pos=grid.position(key), files={}))
         tile["files"]["buildings"] = f"{name}.gltf"
         log.info("%s.gltf: %d triangles", name, sum(len(f) - 2 for f in mesh.f))
-    (out / "tiles" / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
-    (out / "report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False), encoding="utf-8")
+    save({out / "tiles" / "manifest.json": json.dumps(manifest, indent=1),
+          out / "report.json": json.dumps(report, indent=1, ensure_ascii=False)})
     qgis.write(out / "report.gpkg", report, dict(zip(ids, shapes)), pieces,
                {k: v["title"] for k, v in library.styles.items()}, source.crs)
     log.info("done in %.0f s: %s", time.time() - started, out / "tiles")
