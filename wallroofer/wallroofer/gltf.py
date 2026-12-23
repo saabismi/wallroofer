@@ -1,11 +1,8 @@
-"""Write glTF tiles that share one texture folder, and place ready-made models in them."""
+"""Write glTF tiles that share one texture folder, and read models."""
 import base64
-import itertools
 import json
-import math
 import os
 import struct
-from pathlib import Path
 
 import numpy as np
 
@@ -32,7 +29,6 @@ def y_up(v):
 class Gltf:
     def __init__(self, library):
         self.lib, self.bin, self.textures = library, bytearray(), set()
-        self.models = []            # (path, index of its first image)
         self.doc = dict(asset=dict(version="2.0", generator="wallroofer"), scene=0, scenes=[dict(nodes=[])], nodes=[],
                         meshes=[], accessors=[], bufferViews=[], materials=[], textures=[], images=[],
                         samplers=[dict(magFilter=9729, minFilter=9987, wrapS=10497, wrapT=10497)])
@@ -52,7 +48,7 @@ class Gltf:
     def material(self, name):
         d = self.doc
         for i, m in enumerate(d["materials"]):
-            if m["name"] == name and "extras" not in m:
+            if m["name"] == name:
                 return i
         self.textures.add(name)
         d["images"].append(dict(uri=f"{TEXTURES}/{name}.png", name=name))
@@ -114,75 +110,11 @@ class Gltf:
         self.doc["nodes"].append(dict(name=name, mesh=len(self.doc["meshes"]) - 1))
         self.doc["scenes"][0]["nodes"].append(len(self.doc["nodes"]) - 1)
 
-    def add_model(self, path, name, position, rotation=0.0, scale=1.0):
-        """Copy a .glb or .gltf model into this tile under one placed node.
-
-        position is (east, north, up) from the tile centre; rotation is degrees clockwise from north.
-        """
-        src, blobs = load(path)
-        d, base = self.doc, {}
-        for key in ("nodes", "meshes", "accessors", "bufferViews", "materials", "textures", "images", "samplers"):
-            base[key] = len(d[key])
-        starts = []
-        for blob in blobs:
-            self.bin += bytes(-len(self.bin) % 4)
-            starts.append(len(self.bin))
-            self.bin += blob
-        for v in src.get("bufferViews", []):
-            d["bufferViews"].append(dict(v, buffer=0, byteOffset=starts[v["buffer"]] + v.get("byteOffset", 0)))
-        for a in src.get("accessors", []):
-            d["accessors"].append(shift(a, dict(bufferView=base["bufferViews"])))
-        for i, image in enumerate(src.get("images", [])):
-            image = shift(image, dict(bufferView=base["bufferViews"]))
-            if "uri" in image and not image["uri"].startswith("data:"):
-                self.models.append((path.parent / image["uri"], f"{path.stem}_{Path(image['uri']).name}"))
-                image["uri"] = f"{TEXTURES}/{self.models[-1][1]}"
-            d["images"].append(image)
-        d["samplers"] += src.get("samplers", [])
-        for t in src.get("textures", []):
-            d["textures"].append(shift(t, dict(source=base["images"], sampler=base["samplers"])))
-        for m in src.get("materials", []):
-            m = shift_textures(m, base["textures"])
-            d["materials"].append(dict(m, name=m.get("name", "material"), extras=dict(model=path.name)))
-        for m in src.get("meshes", []):
-            prims = [dict(shift(p, dict(indices=base["accessors"], material=base["materials"])),
-                          attributes={k: v + base["accessors"] for k, v in p["attributes"].items()})
-                     for p in m["primitives"]]
-            d["meshes"].append(dict(m, primitives=prims))
-        for n in src.get("nodes", []):
-            n = shift({k: v for k, v in n.items() if k not in ("skin", "camera")}, dict(mesh=base["meshes"]))
-            if "children" in n:
-                n["children"] = [c + base["nodes"] for c in n["children"]]
-            if "mesh" in n and not n.get("name", "").endswith("-col"):
-                n["name"] = n.get("name", "model") + "-col"
-            d["nodes"].append(n)
-        for key in ("extensionsUsed", "extensionsRequired"):
-            if src.get(key):
-                d[key] = sorted(set(d.get(key, [])) | set(src[key]))
-        half = -math.radians(rotation) / 2
-        roots = src["scenes"][src.get("scene", 0)]["nodes"]
-        d["nodes"].append(dict(name=name, children=[r + base["nodes"] for r in roots],
-                               translation=[position[0], position[2], -position[1]],
-                               rotation=[0, math.sin(half), 0, math.cos(half)], scale=[scale] * 3))
-        d["scenes"][0]["nodes"].append(len(d["nodes"]) - 1)
-
     def bounds(self):
         """Lowest and highest x, y and z of everything in the file, in glTF axes."""
-        def world(i, above):
-            n = self.doc["nodes"][i]
-            t = above @ local_matrix(n)
-            if "mesh" in n:
-                for p in self.doc["meshes"][n["mesh"]]["primitives"]:
-                    a = self.doc["accessors"][p["attributes"]["POSITION"]]
-                    x = np.array(list(itertools.product(*zip(a["min"], a["max"]))))
-                    corners.append(x @ t[:3, :3].T + t[:3, 3])
-            for c in n.get("children", []):
-                world(c, t)
-        corners = []
-        for i in self.doc["scenes"][0]["nodes"]:
-            world(i, np.eye(4))
-        x = np.vstack(corners)
-        return [round(float(v), 2) for v in (*x.min(0), *x.max(0))]
+        found = [self.doc["accessors"][p["attributes"]["POSITION"]] for m in self.doc["meshes"] for p in m["primitives"]]
+        low, high = np.min([a["min"] for a in found], axis=0), np.max([a["max"] for a in found], axis=0)
+        return [round(float(v), 2) for v in (*low, *high)]
 
     def write(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -190,8 +122,6 @@ class Gltf:
         textures.mkdir(exist_ok=True)
         for name in self.textures:
             save({textures / f"{name}.png": self.lib.texture(name).read_bytes()})
-        for source, name in self.models:
-            save({textures / name: Path(source).read_bytes()})
         doc = {k: v for k, v in self.doc.items() if v != []}
         doc["buffers"] = [dict(byteLength=len(self.bin), uri=path.with_suffix(".bin").name)]
         save({path.with_suffix(".bin"): bytes(self.bin), path: json.dumps(doc, separators=(",", ":"))})
@@ -208,18 +138,6 @@ def local_matrix(node):
                           [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]]) * node.get("scale", (1, 1, 1))
     m[:3, 3] = node.get("translation", (0, 0, 0))
     return m
-
-
-def shift(item, offsets):
-    return {k: v + offsets[k] if k in offsets else v for k, v in item.items()}
-
-
-def shift_textures(node, offset):
-    """Renumber every texture reference inside a material, extensions included."""
-    if isinstance(node, dict):
-        return {k: dict(v, index=v["index"] + offset) if k.endswith("Texture") and isinstance(v, dict) and "index" in v
-                else shift_textures(v, offset) for k, v in node.items()}
-    return [shift_textures(v, offset) for v in node] if isinstance(node, list) else node
 
 
 def load(path):

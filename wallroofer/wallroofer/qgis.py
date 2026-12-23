@@ -14,14 +14,12 @@ COLOURS = {                         # value of `status`: fill colour and legend 
     CHECK: ("#d7301f", "Check first"),
     "roof assumed": ("#fdae61", "Roof partly or fully assumed"),
     "ok": ("#74c476", "Roof fits the points"),
-    "own model": ("#6baed6", "Replaced by your own model"),
+    "own model": ("#6baed6", "Hidden while your own model or scan shows"),
 }
 
 
 def row(b, titles):
     """One building of report.json as a flat row."""
-    if "parts" not in b:
-        return dict(id=b["id"], tile=b["tile"], status="own model", why="", own_model=b.get("own_model", ""))
     parts = [p for p in b["parts"] if p.get("points")]
     n = sum(p["points"] for p in parts)
     fit = sum(p["points"] * p["within_30cm"] for p in parts) / n if n else None
@@ -48,7 +46,7 @@ def row(b, titles):
                        "roof shape" if "hand" not in b["roof_source"] else "")
     main = max(b["parts"], key=lambda p: p["area"])
     return dict(
-        id=b["id"], tile=b["tile"], status=CHECK if why else "ok" if shaped or "hand" in b["roof_source"] else "roof assumed",
+        id=b["id"], tile=b["tile"], status=CHECK if why else "own model" if b.get("scan") else "ok" if shaped or "hand" in b["roof_source"] else "roof assumed",
         why="; ".join(why), assumed=", ".join(a for a in assumed if a),
         edited="yes" if b["edited"] else "",
         style=b["style"], style_name=titles.get(b["style"], ""), style_reason=b["style_reason"],
@@ -58,7 +56,7 @@ def row(b, titles):
         median_error=round(sum(p["points"] * p["median_error"] for p in parts) / n, 3) if n else None,
         ground=b["ground"], eave=main["eave"], top=max(p["top"] for p in b["parts"]), storeys=main["storeys"],
         area=b["area"], windows=count("window", "basement_window"), doors=count("door"),
-        extras=", ".join(b.get("extras", [])), own_model="", file=f"buildings/{b['id']}.json")
+        extras=", ".join(b.get("extras", [])), own_model=b.get("scan", ""), file=f"buildings/{b['id']}.json")
 
 
 def symbol(name, colour, alpha):

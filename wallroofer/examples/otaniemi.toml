@@ -6,11 +6,15 @@ polygon-source = "testdata/tapio-ota_rakennukset_kantakartalta.gpkg"
 use-source = "testdata/tapio-ota_mtk_rakennukset_2009.gpkg"   # building use class, LUOKKA
 road-source = "testdata/tiet_otaniemi.gpkg"                   # entrances face a nearby road; highways are ignored
 scans = "../Godot_projects/tapio-ota-viewer/tiles/models.json" # buildings inside these scans go into files the viewer can hide
-# own-models = "testdata/own_models.gpkg"                     # your models that replace buildings
 
 [[input.pointclouds]]
 source = ["testdata/tapio-ota_2008_mml.laz"]
 
+# Your own models and scans, placed with control points; see "Your own model" in docs/usage.md
+# [[input.own-model]]
+# file = "testdata/own_models/town_hall.glb"
+# points = "testdata/own_models/town_hall_gcp.csv"
+
 [output]
-manifest = "testdata/manifest.json"     # only the tile grid is read from it
+manifest = "../Godot_projects/tapio-ota-viewer/tiles/manifest.json"   # the tile grid, and the terrain that own models are fitted to; not changed
 map-origin = [379373, 6673956]          # crs x and crs y of the Blender scene

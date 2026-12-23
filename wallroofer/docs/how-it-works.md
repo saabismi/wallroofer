@@ -76,7 +76,9 @@ wallroofer is a separate Python program in the [wallroofer](..) folder. It does 
 | `roofs.py` | Roof fitting |
 | `site.py` | Style choice, front, walls and roof of a real building |
 | `geometry.py` | Geometry of windows, balconies and other details |
-| `gltf.py` | glTF tiles and your own models |
+| `georef.py` | Placing your own models with control points, and fitting them to the terrain |
+| `scans.py` | Which buildings are under a scan or an own model |
+| `gltf.py` | glTF tiles, and reading models |
 | `data/` | Styles, rules and textures |
 
 To run the tests: `python -m pytest wallroofer/tests`

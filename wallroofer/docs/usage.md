@@ -54,9 +54,9 @@ Your edits to single buildings are in `buildings` inside the output folder. To u
 | Footprints (.gpkg or similar) | yes | The outline of each building |
 | `--use-source` | recommended | Building use class. Use the building polygons of the Finnish Topographic Database (MTK), attribute `LUOKKA` |
 | `--road-source` | optional | Entrances face a nearby road. Highways are ignored |
-| `--manifest` and `--map-origin` | for tapio-ota-viewer | The viewer's tile grid. The map origin is `crs x` and `crs y` of the Blender scene |
+| `--manifest` and `--map-origin` | for tapio-ota-viewer | The viewer's tile grid and terrain. The map origin is `crs x` and `crs y` of the Blender scene |
 | `--scans` | optional | The viewer's `tiles/models.json`. Buildings that are at least half inside a scan go into a file of their own, `swap_<scan>_buildings.gltf`, which the viewer hides while the scan shows |
-| `--own-models` | optional | Your own models that replace buildings, see below |
+| `--own-model` | optional | Your own model or scan and its control points, see [below](#your-own-model-instead-of-a-generated-building) |
 
 All layers are converted to the coordinate system of the footprints. The point cloud must already be in it.
 
@@ -86,7 +86,8 @@ Roofer's own reconstruction options, such as `--lod22` or `--complexity-factor`,
 | `tiles/t04_05_buildings.gltf` and `.bin` | One tile of buildings |
 | `tiles/t04_05_terrain_preview.gltf` and `.bin` | Only with `--terrain`: the ground of that tile. Open it together with the buildings; both have the same origin |
 | `tiles/wallroofer_textures/` | Textures shared by all tiles |
-| `tiles/swap_<scan>_buildings.gltf` and `.bin` | Only with `--scans`: the buildings inside a scan |
+| `tiles/swap_<scan>_buildings.gltf` and `.bin` | With `--scans` or own models: the buildings under a scan or model |
+| `tiles/models.json` and `tiles/models/` | Only with own models: where they are, and the models |
 | `tiles/manifest.json` | The list of the building tiles, with their positions and sizes. With `--tile`, tiles from earlier runs in the same folder stay in it |
 | `buildings/*.json` | One small specification per building, which you can edit |
 | `report.gpkg` | The same report as map layers for QGIS, see below |
@@ -173,13 +174,44 @@ python wallroofer/tools/make_examples.py preview 03 07
 
 ### Your own model instead of a generated building
 
-Make a layer in QGIS with one point or polygon per model, in any coordinate system, and give it with `--own-models`. A building is replaced when the point is inside its footprint, or when the polygon covers more than a tenth of it.
+A hand-made model or a photogrammetry scan is placed with control points, the same way as with `misc/georef_model.py` in tapio-ota-viewer but without the Blender scene. A single point and a bearing are not used any more, because they were not precise enough.
 
-| Attribute | Meaning |
+1. **Mark at least three points in Blender.** Add an empty at each point whose map coordinates you know, such as the corners of the building. Spread them as widely as you can. Use names like `gcp_1`.
+2. **Export the model together with the empties** as glTF Binary (`.glb`), without Draco or meshopt compression and without animations.
+3. **Write the coordinates in a CSV file.** The `id` is the name of the empty.
+
+   ```
+   id,E,N,H
+   gcp_1,379687.31,6673435.74,8.32
+   gcp_2,379598.01,6673488.33,12.01
+   gcp_3,379637.53,6673383.06,
+   ```
+
+4. **Add the model to the config file** and run wallroofer:
+
+   ```toml
+   [[input.own-model]]
+   file = "models/town_hall.glb"
+   points = "models/town_hall_gcp.csv"
+   ```
+
+   On the command line it is `--own-model town_hall.glb town_hall_gcp.csv`. Repeat either one for more models.
+
+The model stays upright. Its rotation and position are the best fit to all points, and its height is the average of the points' heights. After that the height moves by at most 0.5 m, so that the lower edge of the model meets the terrain. The terrain comes from the viewer's terrain tiles if they are in the same folder as `--manifest`, and otherwise from the ground points.
+
+| CSV column | Meaning |
 |---|---|
-| `file` (text, required) | Path of a .glb or .gltf file, relative to the layer's folder. Leave it empty to skip the building without adding a model |
-| `rotation` (number) | Degrees clockwise |
-| `scale` (number) | Default 1 |
-| `height` (number) | Height of the model's origin. Default: the ground height |
+| `id`, `E`, `N` | Required. Coordinates in the same system as the footprints |
+| `H` | Height (N2000). If it is empty, the terrain height is used |
+| `sigma_xy`, `sigma_h` | How accurate the point is, in metres. Default 0.1, or 0.3 for a height taken from the terrain. More accurate points count more |
+| `x`, `y`, `z` | The point in the model, in Blender's axes. Only needed if the model has no empty with that name |
 
-The model's origin is placed on the point, or in the middle of the polygon. If a file is missing, you get a warning and the building is generated as usual. Export models without Draco or meshopt compression, and without animations.
+| Setting | Meaning |
+|---|---|
+| `name` | Name of the model in the viewer. Default: the file name |
+| `scale` | Default 1. `"fit"` calculates it from the points |
+| `terrain-fit` | `false` keeps the height that the points give. Use it if the model has foundations that belong under the ground |
+
+The log shows how far each point is from its place in the model and warns about the ones that do not fit. **Check it before you trust the result.**
+
+The model goes to `tiles/models/` and its place to `tiles/models.json`. The viewer loads it when the camera is within `load_radius` (300 m), and shows the generated building farther away. You can change `load_radius` and `nudge` (a shift in metres: east, north, up) by hand in `tiles/models.json`; the next run keeps them. A generated building is hidden with the model when at least half of its footprint is under the model.

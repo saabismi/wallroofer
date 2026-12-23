@@ -1,6 +1,7 @@
 """Run with: python -m pytest wallroofer/tests"""
 import json
 import math
+import struct
 from pathlib import Path
 
 import geopandas as gpd
@@ -10,7 +11,7 @@ import pytest
 from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon, box
 
-from wallroofer import cli, geometry, gltf, roofs, site
+from wallroofer import cli, geometry, gltf, roofs, scans, site
 
 SLOPE = math.tan(math.radians(20))
 
@@ -115,11 +116,91 @@ def test_hand_edits_survive_a_new_run(area):
     assert json.loads(file.read_text(encoding="utf-8"))["overrides"] == {"parts.0.wall": "brick_red"}
 
 
-def test_own_model_replaces_a_building(area):
-    gpd.GeoDataFrame(dict(file=[None, "missing.glb"]), geometry=[Point(43, 3), Point(8, 5)], crs=3067).to_file(area / "own.gpkg")
-    report = run(area, "--own-models", str(area / "own.gpkg"))
-    assert "own_model" in report["b"]
-    assert report["a"]["style"]                             # its model file is missing, so it is generated
+GCPS = {"west": (0, 0, 0.5), "east": (12, 0, 0.5), "north": (0, 10, 6)}     # in the model: x, y, up
+
+
+def own_model(area, turn=30.0, at=(38, -3), h=10.5, empties=True, eaves=0, **changes):
+    """A box of 12 x 10 x 6 m with its bottom at 0.5 m as .glb, and the .csv with its control points on the map."""
+    corners = np.array([[x, z, -y] for z, e in ((0.5, 0), (6, eaves)) for x in (-e, 12 + e) for y in (-e, 10 + e)], "<f4")
+    corners = corners[[0, 4, 1, 5, 2, 6, 3, 7]]
+    faces = np.array([[0, 1, 3], [0, 3, 2], [4, 7, 5], [4, 6, 7], [0, 5, 1], [0, 4, 5], [2, 3, 7], [2, 7, 6], [1, 5, 7], [1, 7, 3]], "<u2")
+    raw = corners.tobytes() + faces.tobytes()
+    nodes = [dict(mesh=0)] + [dict(name=k, translation=[x, z, -y]) for k, (x, y, z) in GCPS.items() if empties]
+    doc = dict(asset=dict(version="2.0"), scene=0, scenes=[dict(nodes=list(range(len(nodes))))], nodes=nodes,
+               meshes=[dict(primitives=[dict(attributes=dict(POSITION=0), indices=1)])], buffers=[dict(byteLength=len(raw))],
+               bufferViews=[dict(buffer=0, byteLength=96), dict(buffer=0, byteOffset=96, byteLength=faces.nbytes)],
+               accessors=[dict(bufferView=0, componentType=5126, count=8, type="VEC3", min=[0, 0.5, -10], max=[12, 6, 0]),
+                          dict(bufferView=1, componentType=5123, count=faces.size, type="SCALAR")])
+    text = json.dumps(doc).encode()
+    text += b" " * (-len(text) % 4)
+    raw += bytes(-len(raw) % 4)
+    (area / "Own hall.glb").write_bytes(b"glTF" + struct.pack("<II", 2, 28 + len(text) + len(raw)) + struct.pack("<I4s", len(text), b"JSON")
+                                        + text + struct.pack("<I4s", len(raw), b"BIN\0") + raw)
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    rows = {k: [at[0] + c * x - s * y, at[1] + s * x + c * y, h - 0.5 + z, x, y, z] for k, (x, y, z) in GCPS.items()}
+    rows.update(changes)
+    names = "id;E;N;H" + ("" if empties else ";x;y;z")
+    lines = [";".join([k] + ["" if v is None else f"{v:.4f}".replace(".", ",") for v in r[:3 if empties else 6]]) for k, r in rows.items()]
+    (area / "gcp.csv").write_text("\n".join([names, *lines]), encoding="utf-8")
+    return "--own-model", str(area / "Own hall.glb"), str(area / "gcp.csv"), "--map-origin", "0", "0"
+
+
+@pytest.mark.parametrize("empties", [True, False])
+def test_own_model_is_placed_with_control_points(area, empties):
+    report = run(area, *own_model(area, h=10.2, empties=empties))
+    assert report["b"]["scan"] == "Own_hall" and "scan" not in report["a"]
+    entry = json.loads((area / "out/tiles/models.json").read_text(encoding="utf-8"))["models"]["Own_hall"]
+    assert entry["true"]["yaw_deg"] == pytest.approx(30, abs=0.01)
+    assert entry["true"]["origin"] == pytest.approx([38, -3, 9.7], abs=0.001)
+    assert entry["fit"]["dh_seam"] == pytest.approx(-0.2, abs=0.01)     # its bottom at 10.2 m comes down to the ground at 10 m
+    assert entry["quality"]["rms_xy"] < 0.001
+    assert (area / "out/tiles/models" / entry["file"]).read_bytes() == (area / "Own hall.glb").read_bytes()
+    assert scans.Scan("x", entry).shape.area == pytest.approx(120, rel=0.25)
+    assert manifest_of(area)["swaps"]["Own_hall"]["buildings"]["file"] == "swap_Own_hall_buildings.gltf"
+
+
+def test_point_without_height_uses_the_ground(area):
+    c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+    low = {"west": [38, -3, None], "east": [38 + 12 * c, -3 + 12 * s, None], "north": [38 - 10 * s, -3 + 10 * c, 15.5]}
+    run(area, *own_model(area, **low))
+    entry = json.loads((area / "out/tiles/models.json").read_text(encoding="utf-8"))["models"]["Own_hall"]
+    assert [p["h_source"] for p in entry["points"]] == ["dem", "dem", "given"]
+
+
+def test_height_far_from_the_ground_is_not_fitted(area, caplog):
+    run(area, *own_model(area, h=13))
+    entry = json.loads((area / "out/tiles/models.json").read_text(encoding="utf-8"))["models"]["Own_hall"]
+    assert entry["fit"]["dh_seam"] == 0 and "from the ground" in caplog.text
+
+
+def test_eaves_do_not_disturb_the_terrain_fit(area):
+    run(area, *own_model(area, h=10.2, eaves=0.9))
+    entry = json.loads((area / "out/tiles/models.json").read_text(encoding="utf-8"))["models"]["Own_hall"]
+    assert -0.21 < entry["fit"]["dh_seam"] < -0.1
+
+
+def test_wrong_control_points_are_reported(area, caplog):
+    run(area, *own_model(area, north=[34, 5.66, 15.5]))
+    assert "check this point" in caplog.text
+    options = own_model(area, extra=[1, 1, 1])
+    with pytest.raises(SystemExit, match="empty called extra"):
+        run(area, *options)
+    (area / "gcp.csv").write_text("id,E,N\nwest,38,-3\neast,48,3\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="at least 3"):
+        run(area, *options)
+
+
+def test_hand_made_nudge_is_kept_and_a_removed_model_goes_away(area):
+    options = own_model(area)
+    run(area, *options)
+    file = area / "out/tiles/models.json"
+    data = json.loads(file.read_text(encoding="utf-8"))
+    data["models"]["Own_hall"]["nudge"] = [0.1, 0, 0]
+    file.write_text(json.dumps(data), encoding="utf-8")
+    run(area, *options)
+    assert json.loads(file.read_text(encoding="utf-8"))["models"]["Own_hall"]["nudge"] == [0.1, 0, 0]
+    assert "scan" not in run(area, *options[3:])["b"]
+    assert not json.loads(file.read_text(encoding="utf-8"))["models"] and not manifest_of(area)["swaps"]
 
 
 def entrance(area, *roads):

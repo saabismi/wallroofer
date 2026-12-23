@@ -4,6 +4,7 @@ import json
 import logging
 import math
 import os
+import re
 import sys
 import time
 import tomllib
@@ -19,7 +20,7 @@ from scipy.interpolate import LinearNDInterpolator
 from scipy.spatial import QhullError, cKDTree
 from shapely.geometry import box
 
-from . import __version__, extras, qgis, roofs, scans, site
+from . import __version__, extras, georef, qgis, roofs, scans, site
 from .geometry import Library
 from .gltf import Gltf, save
 
@@ -49,7 +50,8 @@ def parser():
     g.add_argument("--road-attribute", help="road class attribute; default LUOKKA")
     g.add_argument("--highway-class", type=int, action="append",
                    help="road class that is ignored when entrances are placed; default 12111 and 12112 (MTK); can be repeated")
-    g.add_argument("--own-models", help="layer of points or polygons where your own model replaces a building")
+    g.add_argument("--own-model", nargs=2, action="append", metavar=("MODEL", "POINTS"),
+                   help="your own model or scan (.glb) and its control points (.csv, at least 3); can be repeated")
     g.add_argument("--scans", help="models.json of the viewer; buildings inside a scan go into a file that the viewer hides while the scan shows")
     g = p.add_argument_group("output")
     g.add_argument("--tile", action="append", metavar="I_J", help="build only this tile, for example 4_5; can be repeated")
@@ -74,6 +76,8 @@ def settings(argv):
             conf = tomllib.loads(a["config"].read_text(encoding="utf-8"))
         except (OSError, tomllib.TOMLDecodeError) as e:
             p.error(f"cannot read {a['config']}: {e}")
+        if "own-models" in conf.get("input", {}):
+            p.error("own-models is not used any more; give each model at least 3 control points under [[input.own-model]], see usage.md")
         known = set(a) | {"polygon_source", "pointclouds", "output_directory"}
         for section, table in conf.items():
             if section not in ("input", "output"):
@@ -85,6 +89,7 @@ def settings(argv):
         clouds = s.pop("pointclouds", [])
         s["clouds"] = [f for c in clouds for f in (c["source"] if isinstance(c["source"], list) else [c["source"]])]
     s.update({k: v for k, v in a.items() if v is not None})
+    s["own_model"] = own_model_settings(p, s.get("own_model", []))
     if len(paths) >= 3:
         *s["clouds"], s["polygon_source"], s["output_directory"] = paths
     elif len(paths) == 1:
@@ -94,12 +99,34 @@ def settings(argv):
     for key, what in (("clouds", "point cloud"), ("polygon_source", "footprints"), ("output_directory", "output directory")):
         if not s.get(key):
             p.error(f"no {what} given")
-    for key in ("polygon_source", "use_source", "road_source", "own_models", "scans", "manifest", "library"):
+    for key in ("polygon_source", "use_source", "road_source", "scans", "manifest", "library"):
         if s.get(key) and not Path(s[key]).exists():
             p.error(f"{key.replace('_', '-')}: {s[key]} does not exist")
     if s.get("manifest") and not s.get("map_origin"):
         p.error("--manifest also needs --map-origin: the scene's crs x and crs y in Blender")
     return s
+
+
+def own_model_settings(p, models):
+    """Own models from the command line or the config file as tables with name, file, points, scale and terrain-fit."""
+    out = {}
+    for m in models:
+        m = dict(m) if isinstance(m, dict) else dict(zip(("file", "points"), m))
+        if not {"file", "points"} <= set(m) <= {"name", "file", "points", "scale", "terrain-fit"}:
+            p.error("own-model: each model needs file and points, and can have name, scale and terrain-fit")
+        for key in ("file", "points"):
+            if not Path(m[key]).exists():
+                p.error(f"own-model: {m[key]} does not exist")
+        if not isinstance(m.setdefault("terrain-fit", True), bool):
+            p.error("own-model: terrain-fit is true or false")
+        scale = m.setdefault("scale", 1.0)
+        if scale != "fit" and not (isinstance(scale, (int, float)) and scale > 0):
+            p.error('own-model: scale is a number above 0 or "fit"')
+        name = re.sub(r"[^A-Za-z0-9_-]+", "_", str(m.get("name") or Path(m["file"]).stem)).strip("_") or "model"
+        if name in out:
+            p.error(f"own-model: two models are called {name}; give one of them another name")
+        out[name] = dict(m, name=name)
+    return list(out.values())
 
 
 def las_files(paths):
@@ -150,6 +177,7 @@ class Grid:
         if s.get("manifest"):
             m = json.loads(Path(s["manifest"]).read_text(encoding="utf-8"))
             self.size = float(m["tile_size"])
+            self.terrain = {k: t["files"].get("terrain") for k, t in m["tiles"].items()}
             if s.get("tilesize") and s["tilesize"] != self.size:
                 sys.exit(f"wallroofer: the manifest's tile size is {self.size:g} m, not {s['tilesize']:g} m")
             self.origin = np.array(s["map_origin"], float)
@@ -264,28 +292,23 @@ def surface(footprint, points, tree, middle):
     return height
 
 
-def own_models(path, crs, shapes, ids):
-    """Models from the own-models layer: which footprints they replace and where they stand."""
-    layer, out = read_layer(path, crs), []
-    if "file" not in layer:
-        sys.exit("wallroofer: the own-models layer needs a text attribute called file")
-    folder = Path(path).parent
-    number = lambda row, key, default: default if row.get(key) is None or row.get(key) != row.get(key) else float(row[key])
-    for _, row in layer.iterrows():
-        g, name = row.geometry, row["file"] if isinstance(row["file"], str) else ""
-        file = folder / name if name else None
-        if file and not file.exists():
-            log.warning("own model %s does not exist; the building is generated as usual", file)
-            continue
-        if g.geom_type == "Point":
-            hit = [i for i, f in zip(ids, shapes) if f.contains(g)]
-        else:
-            hit = [i for i, f in zip(ids, shapes) if f.intersection(g).area > 0.1 * f.area]
-        if not hit:
-            log.warning("own model %s does not replace any building", name or "(no file)")
-        out.append(dict(file=file, replaces=hit, at=g.centroid, rotation=number(row, "rotation", 0.0),
-                        scale=number(row, "scale", 1.0), height=number(row, "height", None)))
-    return out
+def terrain_heights(s, grid, ground, area):
+    """Terrain around a model: the viewer's terrain tiles if they are beside its manifest, else the ground points."""
+    points, folder = [], Path(s["manifest"]).parent if s.get("manifest") else None
+    for key in sorted(grid.touched(area)) if folder else ():
+        name = grid.terrain.get("{}_{}".format(*key), "")
+        if name and (folder / name).exists():
+            points.append(georef.read_model(folder / name)[0] + (*grid.middle(key), 0))
+    if points:
+        log.info("terrain height from %d terrain tiles of the viewer", len(points))
+        near = np.vstack(points)
+    else:
+        near = ground
+    x0, y0, x1, y1 = area
+    near = near[(near[:, 0] > x0) & (near[:, 0] < x1) & (near[:, 1] > y0) & (near[:, 1] < y1)]
+    if len(near) < 4:
+        return lambda at: np.full(len(at), np.nan)
+    return LinearNDInterpolator(near[:, :2], near[:, 2])
 
 
 def write_terrain(path, grid, key, ground, roads, highways):
@@ -347,6 +370,9 @@ def run(s):
     else:
         names = ["E{:.0f}_N{:.0f}".format(*np.floor(g.representative_point().coords[0])) for g in source.geometry]
     models = scans.read(s["scans"], grid.origin) if s.get("scans") else {}
+    own = [georef.Placement(m["name"], m["file"], m["points"], grid.origin, m["scale"], m["terrain-fit"]) for m in s["own_model"]]
+    placed = scans.earlier(out / "tiles" / "models.json")
+    models.update({m.name: scans.Scan(m.name, dict(nudge=placed.get(m.name, {}).get("nudge"), footprint=m.footprint())) for m in own})
     hidden = scans.covered(source.geometry.values, names, models)
     # the buildings of a scan share one file, so all of them are built, also those of other tiles
     chosen = sorted(set(chosen) | {i for i, m in hidden.items() if m in {hidden.get(k) for k in chosen}})
@@ -361,7 +387,7 @@ def run(s):
             shapes[n] = clean(shapely.Polygon(specs[n]["outline"]))
     log.info("%d buildings in %d tiles", len(chosen), len({keys[i] for i in chosen}))
 
-    area = shapely.union_all([box(*g.bounds) for g in shapes]).buffer(30).bounds
+    area = shapely.union_all([box(*g.bounds) for g in shapes + [models[m.name].shape for m in own]]).buffer(30).bounds
     if s.get("terrain"):
         area = shapely.union_all([box(*area)] + [box(*(grid.middle(k) - grid.size), *(grid.middle(k) + grid.size)) for k in wanted]).bounds
     cloud = read_points(las_files(s["clouds"]), area, {s["bld_class"], s["grnd_class"]})
@@ -378,11 +404,10 @@ def run(s):
         log.warning("no --use-source: styles are chosen from size and roof shape only")
     roads, highways = read_roads(s, source.crs) if s.get("road_source") else ([], [])
     road_tree, highway_tree = shapely.STRtree(roads), shapely.STRtree(highways)
-    own = own_models(s["own_models"], source.crs, shapes, ids) if s.get("own_models") else []
-    replaced = {i for m in own for i in m["replaces"]}
+    for m in own:
+        m.settle(terrain_heights(s, grid, ground, models[m.name].shape.buffer(10).bounds))
 
-    todo = [n for n, i in enumerate(ids) if i not in replaced]
-    jobs = [(shapes[n], building[building_tree.query(shapes[n], predicate="contains")]) for n in todo]
+    jobs = [(g, building[building_tree.query(g, predicate="contains")]) for g in shapes]
     if s["jobs"] > 1 and len(jobs) > 8:
         with ProcessPoolExecutor(s["jobs"]) as pool:
             fitted = list(pool.map(fit_job, jobs, chunksize=4))
@@ -393,7 +418,7 @@ def run(s):
     footprint_tree = shapely.STRtree(source.geometry.values)
     tiles, covered, report, pieces = {}, {}, [], []
     (out / "buildings").mkdir(parents=True, exist_ok=True)
-    for n, (_, points), cells in zip(todo, jobs, fitted):
+    for n, ((_, points), cells) in enumerate(zip(jobs, fitted)):
         key, shape = keys[chosen[n]], shapes[n]
         scan = models.get(hidden.get(chosen[n]))
         middle = scan.middle if scan else grid.middle(key)
@@ -424,32 +449,21 @@ def run(s):
         if scan:
             facts["scan"] = scan.name
         report.append(dict(facts, points=len(points), tile="{}_{}".format(*key)))
-        total = covered.setdefault(scan.name, site.Mesh()) if scan else tiles.setdefault(key, (site.Mesh(), []))[0]
+        total = covered.setdefault(scan.name, site.Mesh()) if scan else tiles.setdefault(key, site.Mesh())
         start = len(total.v)
         total.v += mesh.v
         total.f += [tuple(i + start for i in f) for f in mesh.f]
         total.uv += mesh.uv
         total.m += mesh.m
-    for m in own:
-        key = keys[chosen[ids.index(m["replaces"][0])]] if m["replaces"] else grid.key(m["at"])
-        if m["file"] and key in wanted:
-            level = m["height"] if m["height"] is not None else ground_level(m["at"].buffer(3), ground, ground_tree)[0]
-            tiles.setdefault(key, (site.Mesh(), []))[1].append((m, level))
-        report += [dict(id=i, style=None, own_model=str(m["file"] or ""), tile="{}_{}".format(*key)) for i in m["replaces"]]
-
     manifest = grid.earlier_manifest(out / "tiles")
     for key in wanted:
         manifest["tiles"].pop("{}_{}".format(*key), None)
     for name in set(manifest["swaps"]) - set(hidden.values()):
         del manifest["swaps"][name]
-    for key, (mesh, placed) in sorted(tiles.items()):
+    for key, mesh in sorted(tiles.items()):
         name = f"t{key[0]:02d}_{key[1]:02d}_buildings"
         doc = Gltf(library)
-        if mesh.f:
-            doc.add_mesh(f"{name}-col", mesh)
-        for k, (m, level) in enumerate(placed):
-            x, y = np.array(m["at"].coords[0][:2]) - grid.middle(key)
-            doc.add_model(m["file"], f"own_model_{k}_{m['file'].stem}", (float(x), float(y), level), m["rotation"], m["scale"])
+        doc.add_mesh(f"{name}-col", mesh)
         doc.write(out / "tiles" / f"{name}.gltf")
         if s.get("terrain"):
             write_terrain(out / "tiles" / f"{name.replace('buildings', 'terrain_preview')}.gltf", grid, key, ground, roads, highways)
@@ -463,6 +477,13 @@ def run(s):
         reach = float(np.hypot(*np.array(mesh.v, float)[:, :2].T).max())
         manifest["swaps"][name] = dict(buildings=dict(file=f"{scan.file}.gltf", pos=grid.viewer(scan.middle), radius=round(reach + 10, 1)))
         log.info("%s.gltf: %d buildings that the viewer hides while %s shows", scan.file, sum(b.get("scan") == name for b in report), name)
+    if own or placed:
+        (out / "tiles" / "models").mkdir(parents=True, exist_ok=True)
+        save({out / "tiles" / "models" / f"{m.name}.glb": m.file.read_bytes() for m in own})
+        e, n = grid.origin.tolist()
+        data = dict(version=1, crs=dict(epsg=source.crs.to_epsg(), origin_e=e, origin_n=n, height_datum="N2000", z_offset=0.0),
+                    models={m.name: m.entry(placed.get(m.name, {})) for m in own})
+        save({out / "tiles" / "models.json": json.dumps(data, indent=1)})
     save({out / "tiles" / "manifest.json": json.dumps(manifest, indent=1),
           out / "report.json": json.dumps(report, indent=1, ensure_ascii=False)})
     qgis.write(out / "report.gpkg", report, dict(zip(ids, shapes)), pieces,

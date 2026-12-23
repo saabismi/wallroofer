@@ -45,6 +45,14 @@ def read(path, origin):
     return found
 
 
+def earlier(path):
+    """Entries of the own models from the previous run, or nothing. Hand-made changes in them are kept."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("models", {})
+    except (OSError, ValueError):
+        return {}
+
+
 def covered(shapes, ids, scans):
     """{index of the footprint: name of the model that covers most of it}."""
     out = {}
