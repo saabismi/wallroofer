@@ -1,4 +1,4 @@
-# Run from the repository root:  roofer -c wallroofer/examples/otaniemi.toml --tile 4_5 output
+# Run from the repository root:  wallroofer -c wallroofer/examples/otaniemi.toml --tile 4_5 output
 # Paths are relative to the folder you run the command in.
 
 [input]

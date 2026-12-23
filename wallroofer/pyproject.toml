@@ -11,7 +11,7 @@ requires-python = ">=3.11"
 dependencies = ["geopandas>=1.0", "laspy[lazrs]>=2.5", "numpy>=1.26", "scipy>=1.11", "shapely>=2.1"]
 
 [project.scripts]
-roofer = "wallroofer.cli:main"
+wallroofer = "wallroofer.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["wallroofer*"]

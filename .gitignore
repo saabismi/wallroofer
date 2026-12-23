@@ -43,6 +43,7 @@ testdata/*
 
 # wallroofer results, previews and Python leftovers
 /output*/
+/wallroofer_output*/
 /preview*/
 *.blend
 *.blend1

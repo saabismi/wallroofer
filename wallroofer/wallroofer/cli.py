@@ -25,12 +25,12 @@ from .gltf import Gltf
 
 log = logging.getLogger("roofer")
 TERRAIN_EDGE, TERRAIN_STEP = 25, 1.25     # metres
-USAGE = """roofer [options] <pointcloud-path>... <polygon-source> <output-directory>
-       roofer [options] -c <config-file> [<pointcloud-path>... <polygon-source>] <output-directory>"""
+USAGE = """wallroofer [options] <pointcloud-path>... <polygon-source> <output-directory>
+       wallroofer [options] -c <config-file> [<pointcloud-path>... <polygon-source>] <output-directory>"""
 
 
 def parser():
-    p = argparse.ArgumentParser("roofer", usage=USAGE, description="Textured buildings from footprints and airborne lidar.")
+    p = argparse.ArgumentParser("wallroofer", usage=USAGE, description="Textured buildings from footprints and airborne lidar.")
     p.add_argument("paths", nargs="*", metavar="path", help="point cloud files or folders, footprints, output directory")
     p.add_argument("-v", "--version", action="version", version=f"wallroofer {__version__}")
     p.add_argument("-c", "--config", type=Path, help="TOML file; options on the command line win over it")
@@ -106,7 +106,7 @@ def las_files(paths):
     for p in map(Path, paths):
         found = sorted(f for f in p.rglob("*") if f.suffix.lower() in (".las", ".laz")) if p.is_dir() else [p]
         if not found or not found[0].exists():
-            sys.exit(f"roofer: no point cloud at {p}")
+            sys.exit(f"wallroofer: no point cloud at {p}")
         out += found
     return out
 
@@ -151,7 +151,7 @@ class Grid:
             m = self.manifest
             self.size = float(m["tile_size"])
             if s.get("tilesize") and s["tilesize"] != self.size:
-                sys.exit(f"roofer: the manifest's tile size is {self.size:g} m, not {s['tilesize']:g} m")
+                sys.exit(f"wallroofer: the manifest's tile size is {self.size:g} m, not {s['tilesize']:g} m")
             self.origin = np.array(s["map_origin"], float)
             self.grid, self.centre = np.array(m["grid_origin"], float), np.array(m["world_origin"], float)
         else:
@@ -199,7 +199,7 @@ def nearby(lines, tree, shape):
 def use_classes(footprints, source, attribute):
     """Use class of the polygon that covers most of each footprint (at least a third of it)."""
     if attribute not in source:
-        sys.exit(f"roofer: the use source has no attribute {attribute}; it has {', '.join(source.columns[:-1])}")
+        sys.exit(f"wallroofer: the use source has no attribute {attribute}; it has {', '.join(source.columns[:-1])}")
     shapes, values = [shapely.make_valid(g) for g in source.geometry], source[attribute].tolist()
     tree, out = shapely.STRtree(shapes), []
     for f in footprints:
@@ -243,7 +243,7 @@ def own_models(path, crs, shapes, ids):
     """Models from the own-models layer: which footprints they replace and where they stand."""
     layer, out = read_layer(path, crs), []
     if "file" not in layer:
-        sys.exit("roofer: the own-models layer needs a text attribute called file")
+        sys.exit("wallroofer: the own-models layer needs a text attribute called file")
     folder = Path(path).parent
     number = lambda row, key, default: default if row.get(key) is None or row.get(key) != row.get(key) else float(row[key])
     for _, row in layer.iterrows():
@@ -301,7 +301,7 @@ def run(s):
     kw = {k: s[v] for k, v in (("layer", "polygon_source_layer"), ("where", "filter")) if s.get(v)}
     source = read_layer(s["polygon_source"], **kw)
     if source.empty:
-        sys.exit("roofer: no footprints selected")
+        sys.exit("wallroofer: no footprints selected")
     source["geometry"] = [clean(g) for g in source.geometry]
     source = source[source.geometry.notna()].reset_index(drop=True)
     grid = Grid(s, source.total_bounds)
@@ -311,19 +311,19 @@ def run(s):
         try:
             wanted = {tuple(int(v) for v in t.split("_")) for t in s["tile"]}
         except ValueError:
-            sys.exit("roofer: write a tile as column_row, for example --tile 4_5")
+            sys.exit("wallroofer: write a tile as column_row, for example --tile 4_5")
     if s.get("box"):
         wanted &= grid.touched(s["box"])
     chosen = [i for i, k in enumerate(keys) if k in wanted]
     if not chosen:
-        sys.exit("roofer: no buildings in the selected area")
+        sys.exit("wallroofer: no buildings in the selected area")
     shapes = [source.geometry[i] for i in chosen]
     if s.get("id_attribute"):
         ids = [str(source[s["id_attribute"]][i]) for i in chosen]
     else:
         ids = ["E{:.0f}_N{:.0f}".format(*np.floor(g.representative_point().coords[0])) for g in shapes]
     if len(set(ids)) < len(ids):
-        sys.exit("roofer: building ids are not unique; choose another --id-attribute")
+        sys.exit("wallroofer: building ids are not unique; choose another --id-attribute")
     specs = []
     for n, i in enumerate(ids):
         file = out / "buildings" / f"{i}.json"
@@ -339,7 +339,7 @@ def run(s):
     building, ground = cloud[s["bld_class"]], cloud[s["grnd_class"]]
     log.info("%d building points, %d ground points", len(building), len(ground))
     if not len(ground):
-        sys.exit("roofer: no ground points in the selected area; check --grnd-class")
+        sys.exit("wallroofer: no ground points in the selected area; check --grnd-class")
     ground_tree = cKDTree(ground[:, :2])
     building_tree = shapely.STRtree(shapely.points(building[:, :2]))
     classes = [""] * len(shapes)
@@ -433,7 +433,7 @@ def main():
     try:
         run(s)
     except RuntimeError as e:
-        sys.exit(f"roofer: {e}")
+        sys.exit(f"wallroofer: {e}")
 
 
 if __name__ == "__main__":

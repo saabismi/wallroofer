@@ -1,5 +1,13 @@
 # Using wallroofer
 
+You can use it by providing each parameter by hand or from a config file ending in .toml.
+For an example see wallroofer/examples/otaniemi.toml
+
+Usage e.g.
+````shell
+wallroofer -c wallroofer/examples/otaniemi.toml wallroofer_output_v1
+````
+
 ## Install
 
 You need Python 3.11 or newer. Run one of these in the repository's root folder:
@@ -12,25 +20,29 @@ uv tool install --editable ./wallroofer
 pip install --editable ./wallroofer
 ```
 
-Both give you the `roofer` command. With `--editable`, changes you make to the styles and textures in the repository apply on the next run.
+Both give you the command `wallroofer`. With `--editable`, changes you make to the styles and textures in the repository apply on the next run.
 
-> If the original roofer is also installed, both use the command name `roofer`. Check which one you get with `roofer --version`; this one answers `wallroofer`.
+The original roofer keeps its own command, `roofer`, so you can have both installed.
+
+> If your computer does not find the command `wallroofer`, Python's `Scripts` folder is not on the PATH. `python wallroofer/run.py` in the repository's root folder starts the same program.
 
 ## Run
 
 The arguments are in the same order as in roofer:
 
 ```shell
-roofer [options] <pointcloud-path>... <polygon-source> <output-directory>
-roofer [options] -c <config-file> <output-directory>
+wallroofer [options] <pointcloud-path>... <polygon-source> <output-directory>
+wallroofer [options] -c <config-file> <output-directory>
 ```
 
 For the Otaniemi test data:
 
 ```shell
-roofer -c wallroofer/examples/otaniemi.toml --tile 4_5 output     # one 150 m tile
-roofer -c wallroofer/examples/otaniemi.toml output                # everything
+wallroofer -c wallroofer/examples/otaniemi.toml --tile 4_5 output     # one 150 m tile
+wallroofer -c wallroofer/examples/otaniemi.toml output                # everything
 ```
+
+Your edits to single buildings are in `buildings` inside the output folder. To use them in a new output folder, copy `buildings` there first.
 
 ### What it needs
 
@@ -60,7 +72,7 @@ All layers are converted to the coordinate system of the footprints. The point c
 | `--library FOLDER` | Another folder of styles, rules and textures |
 | `-j 4` | Number of worker processes |
 
-`roofer --help` lists them all. In the config file they have the same names without the dashes in front; see [otaniemi.toml](../examples/otaniemi.toml). The command line wins over the config file.
+`wallroofer --help` lists them all. In the config file they have the same names without the dashes in front; see [otaniemi.toml](../examples/otaniemi.toml). The command line wins over the config file.
 
 Roofer's own reconstruction options, such as `--lod22` or `--complexity-factor`, do not exist here.
 

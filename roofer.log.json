@@ -1,0 +1,2 @@
+{"time": "2026-12-23T19:54:38.241570+02:00", "name": "stdout", "level": "info", "process": 22876, "thread": 19628, "message": "Reading configuration from file wallroofer/examples/otaniemi.toml"},
+{"time": "2026-12-23T19:54:38.242461+02:00", "name": "stderr", "level": "error", "process": 22876, "thread": 19628, "message": "Unable to parse config file wallroofer/examples/otaniemi.toml. Failed to read value for input from config file. Unknown parameter in config file: input. Use '-h' to print usage information."},

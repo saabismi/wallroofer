@@ -72,7 +72,7 @@ wallroofer is a separate Python program in the [wallroofer](..) folder. It does 
 
 | File | Task |
 |---|---|
-| `cli.py` | The `roofer` command: reads the data, runs the steps, writes the results |
+| `cli.py` | The `wallroofer` command: reads the data, runs the steps, writes the results |
 | `roofs.py` | Roof fitting |
 | `site.py` | Style choice, front, walls and roof of a real building |
 | `geometry.py` | Geometry of windows, balconies and other details |
