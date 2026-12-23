@@ -8,9 +8,9 @@ This project is related to my other project: [historical_city_model](https://git
 
 ![Buildings generated from a 0.5 points/m² point cloud](https://github.com/saabismi/wallroofer/blob/main/docs/_static/img/preview_tile.png?raw=true)
 
-Use it with the same command that you would use roofer (this is to be changed later for clarity reasons):
+Usage in its simplest form (for more detailed instructions see [Usage](wallroofer/docs/usage.md))
 ```shell
-roofer pointcloud.laz footprints.gpkg output
+wallroofer pointcloud.laz footprints.gpkg output
 ```
 
 Disclaimer: the making of this roofer fork has involved extensive use of AI. Some people have mixed or negative feelings towards things made with AI but for me it is an incredible tool that allows me to progress with projects that I have been dreaming of making for some 10 years already (modeling the area of Tapiola and Otaniemi as they were in the early 2000s, before they faced extensive demolition and new construction as well as trees being cut).
