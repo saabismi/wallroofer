@@ -21,8 +21,8 @@
   "parapet_width": 0.25,
   "railing": "railing_steel",
   "railing_height": 1.1,
-  "column": 0.4,
-  "column_spacing": 4.0
+  "column": 0.7,
+  "column_spacing": 8.0
  },
  "underpass": {
   "shape": "U",

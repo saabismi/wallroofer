@@ -66,6 +66,7 @@ class Plan:
         ground = self.zone("main", "lane", "walk")
         for n, b in enumerate(self.bridges):                # two carriageways side by side become one bridge
             others = [o["whole"] for m, o in enumerate(self.bridges) if m != n and o["whole"].dwithin(b["whole"], 1.5)]
+            b["group"] = shapely.union_all([b["whole"], *others]).buffer(1, join_style="mitre").buffer(-1, join_style="mitre")
             b["beside"] = shapely.union_all([o.buffer(1.5) for o in others] + [ground.intersection(b["whole"].buffer(3))])
             earlier = [o["whole"] for o in self.bridges[:n] if o["whole"].intersects(b["whole"])]
             if earlier:
@@ -342,19 +343,24 @@ def build_bridge(b, plan, near, files, ground, z):
 
 def columns(b, roads, plan):
     """Where the columns stand: along both edges of the lower road, or in the open ground under a long bridge."""
-    look, lower = b["style"]["bridge"], plan.zone("low", "lane", "walk", "foot").intersection(b["deck"].buffer(3))
-    inner = b["deck"].buffer(-0.5, join_style="mitre")
+    look, lower = b["style"]["bridge"], plan.zone("low", "lane", "walk", "foot").intersection(b["group"].buffer(3))
+    inner = b["group"].buffer(-0.7, join_style="mitre")      # decks side by side share one row, and each takes its own part
     radius = look["column"] / 2
-    out = []
+    out, placed = [], []
     if not lower.is_empty:
         rim = lower.buffer(radius + 0.05, join_style="mitre").boundary.intersection(inner)
         for line in shapely.get_parts(shapely.line_merge(rim) if rim.geom_type == "MultiLineString" else rim):
             if line.geom_type != "LineString" or line.length < 0.8:
                 continue
-            n = max(2, int(np.ceil(line.length / look["column_spacing"])) + 1)
-            if line.length < 2.5:
-                n = 1
-            out += [tuple(line.interpolate(t, normalized=True).coords[0]) for t in (np.linspace(0.02, 0.98, n) if n > 1 else (0.5,))]
+            n = 1 if line.length < 0.6 * look["column_spacing"] else max(2, int(round(line.length / look["column_spacing"])) + 1)
+            row = [line.interpolate(t, normalized=True) for t in (np.linspace(0.02, 0.98, n) if n > 1 else (0.5,))]
+            for p in row:                       # two rows in a narrow strip between lanes become one in its middle
+                twin = next((q for q in placed if q.distance(p) < 0.75 * look["column_spacing"] and not shapely.LineString((p, q)).intersects(lower)), None)
+                if twin is not None:
+                    placed.remove(twin)
+                    p = shapely.centroid(shapely.MultiPoint((p, twin)))
+                placed.append(p)
+        out = [p.coords[0] for p in placed if p.intersects(b["deck"])]
     elif b["length"] > 15:
         c = roads.chains[b["chain"]]
         n = int(b["length"] // 15)
