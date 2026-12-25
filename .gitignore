@@ -50,3 +50,4 @@ testdata/*
 __pycache__/
 *.egg-info/
 .pytest_cache/
+/roader_output*
