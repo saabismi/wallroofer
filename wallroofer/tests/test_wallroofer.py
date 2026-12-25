@@ -701,3 +701,23 @@ def test_real_step_between_two_roofs_stays_and_a_low_one_is_sheet_metal():
         mesh, _ = site.build(whole, cells, 0.0, 1.0, lambda x, y: 0.0, "42222", [], None, None, dict(id="g", style="08_kampus"), library, rules)
         inside = {m for f, m in zip(mesh.f, mesh.m) if all(5 < mesh.v[k][1] < 9 for k in f)}
         assert ("brick_red" in inside) == brick
+
+
+def test_cutting_and_joining_never_lose_a_piece():
+    yard = Polygon([(0, 0), (30, 0), (30, 20), (0, 20)], [[(10, 5), (20, 5), (20, 15), (10, 15)]])
+    for x in (5, 10, 15, 20.0004):                          # also right along the walls of the courtyard
+        assert sum(p.area for p in roofs.divide(yard, [LineString([(x, -99), (x, 99)])])) == pytest.approx(500, abs=0.01)
+    a, b = box(0, 0, 5, 5), box(5, 0, 9, 5)
+    assert roofs.complete([box(0, 0, 9, 5)], [a, b])
+    assert not roofs.complete([Polygon()], [a]) and not roofs.complete([a, Polygon()], [a]) and not roofs.complete([a], [a, b])
+
+
+def test_one_failing_roof_does_not_stop_the_others(area, monkeypatch):
+    real = roofs.fit
+    def broken(shape, points, *more):
+        if shape.bounds[0] < 20:
+            raise ValueError("no such roof")
+        return real(shape, points, *more)
+    monkeypatch.setattr(roofs, "fit", broken)
+    report = run(area)
+    assert "no such roof" in report["a"]["failed"] and "failed" not in report["b"]
