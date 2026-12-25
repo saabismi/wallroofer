@@ -12,6 +12,7 @@ import laspy
 import numpy as np
 import pandas as pd
 import shapely
+from scipy.spatial import cKDTree
 
 from . import __version__, gltf, heights, qgis, roads, shapes, tiles
 from .library import Library
@@ -269,10 +270,10 @@ def run(s):
     if (folder / "manifest.json").exists():                       # keep the tiles of earlier runs on the same grid
         old = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
         manifest = old if all(np.allclose(old.get(k, np.nan), empty[k]) for k in empty if k != "tiles") else empty
-    checks = {}
+    checks, tree = {}, cKDTree(points[:, :2])
     for key in keys:
         box = grid.box(key).intersection(area)
-        ground = heights.Ground(points, box.bounds)
+        ground = heights.Ground(points, box.bounds, tree=tree)
         files, land, result = tiles.build(plan, ground, box)
         checks["{}_{}".format(*key)] = result
         name, middle = "t{:02d}_{:02d}".format(*key), grid.middle(key)

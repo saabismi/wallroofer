@@ -126,7 +126,7 @@ def pale_strip(chain, edges, s, photo):
     depth = np.arange(0.1, WALK[1] + 3.2, 0.1)                # from the edge inwards
     at = chain.xy[:, None] + chain.side[:, None] * (edges.shift[:, None] + sign * (edges.outer[s][:, None] - depth[None]))[..., None]
     light = photo.sample(photo.light, at)
-    clear = (~(photo.sample(photo.dark.astype("f4"), at) > 0.2) & (photo.sample(photo.hard, at) > -0.2)).astype(float)
+    clear = (~(photo.sample(photo.shade, at) > 0.2) & (photo.sample(photo.hard, at) > -0.2)).astype(float)
     window = min(21, n // 2 * 2 - 1) if n > 2 else 1
     green = uniform_filter1d(photo.sample(photo.green, at), window, axis=0, mode="nearest")
     firm = uniform_filter1d(np.clip(photo.sample(photo.hard, at), -1, 1), window, axis=0, mode="nearest")

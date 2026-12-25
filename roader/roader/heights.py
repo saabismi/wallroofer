@@ -29,7 +29,7 @@ def solve(chains, half, level, points, fixed=()):
     xy = np.vstack([c.xy for c in chains])
     owner = np.concatenate(number)
     reach, up = np.concatenate(half), np.concatenate(level)
-    distance, near = cKDTree(xy).query(points[:, :2], distance_upper_bound=reach.max())
+    distance, near = cKDTree(xy).query(points[:, :2], distance_upper_bound=reach.max(), workers=-1)
     ok = np.isfinite(distance)
     ok[ok] &= (distance[ok] < np.maximum(reach[near[ok]], 1.5)) & (up[near[ok]] < 1)
     at, z = owner[near[ok]], points[ok, 2]
@@ -81,12 +81,12 @@ class Field:
 class Ground:
     """The ground between the points, as measured and smoothed."""
 
-    def __init__(self, points, area, step=1.0):
+    def __init__(self, points, area, step=1.0, tree=None):
         x0, y0, x1, y1 = area
         near = points[(points[:, 0] > x0 - 60) & (points[:, 0] < x1 + 60) & (points[:, 1] > y0 - 60) & (points[:, 1] < y1 + 60)]
         self.zero = np.floor(points[:, :2].min(0))        # small numbers: triangles come out the same in every tile
         self.tin = LinearNDInterpolator(near[:, :2] - self.zero, near[:, 2]) if len(near) > 3 else lambda at: np.full(len(at), np.nan)
-        self.points, self.tree = points, cKDTree(points[:, :2])
+        self.points, self.tree = points, tree or cKDTree(points[:, :2])
         self.step, self.corner = step, np.floor((x0 - 12, y0 - 12))      # room for the smoothing, so that tiles agree
         nx, ny = int(np.ceil((x1 - x0 + 24) / step)) + 2, int(np.ceil((y1 - y0 + 24) / step)) + 2
         x, y = np.meshgrid(np.arange(nx) * step, np.arange(ny) * step)
