@@ -18,6 +18,8 @@ from .library import Library
 from .photo import Photo
 
 log = logging.getLogger("roader")
+CELL = 1.2              # metres; see `thin`
+DENSE = 1.5             # points per square metre from which a cloud is thinned
 NO_GROUND = 4.0         # metres without any ground point: a roof or a bridge, not a road on the ground
 USAGE = "roader [options] -c <config-file> <output-directory>\n       roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>"
 
@@ -35,10 +37,12 @@ def parser():
     g.add_argument("--grnd-class", type=int, help="LAS class of ground points; default 2")
     g.add_argument("--bld-class", type=int, help="LAS class of building points; default 6")
     g = p.add_argument_group("output")
-    g.add_argument("--tile", action="append", metavar="I_J", help="build only this tile, for example 4_5; can be repeated")
+    g.add_argument("--tile", action="append", metavar="I_J", help="build only this tile, for example 4_5, or --tile=-5_3; can be repeated")
     g.add_argument("--tilesize", type=float, help="tile size in metres; default 150, or the manifest's")
     g.add_argument("--manifest", help="manifest.json of the viewer's tiles; the grid is read from it, the file is not changed")
     g.add_argument("--map-origin", nargs=2, type=float, metavar=("E", "N"), help="map coordinates of the scene origin")
+    g.add_argument("--texture-area", nargs=4, type=float, metavar=("W", "S", "E", "N"),
+                   help="map area that the viewer's ground texture map covers; default: the area of the orthophoto")
     g.add_argument("--library", help="folder with styles and textures; default: the ones in roader")
     return p
 
@@ -73,8 +77,9 @@ def settings(argv):
         if not s.get(key):
             p.error(f"no {key.replace('_', ' ')} given")
     for key in (*inputs, "parking_source", "polygon_source", "manifest", "library"):
-        if s.get(key) and not Path(s[key]).exists():
-            p.error(f"{key.replace('_', '-')}: {s[key]} does not exist")
+        for path in s[key] if isinstance(s.get(key), list) else [s.get(key)]:
+            if path and not Path(path).exists():
+                p.error(f"{key.replace('_', '-')}: {path} does not exist")
     if s.get("manifest") and not s.get("map_origin"):
         p.error("--manifest also needs --map-origin: the scene's crs x and crs y in Blender")
     return s
@@ -110,17 +115,44 @@ class Grid:
         return [float(x), 0.0, -float(y)]
 
 
-def read_points(path, classes):
-    kept = {c: [] for c in classes}
-    files = sorted(f for f in Path(path).rglob("*") if f.suffix.lower() in (".las", ".laz")) if Path(path).is_dir() else [Path(path)]
-    for f in files:
-        with laspy.open(f) as las:
-            for chunk in las.chunk_iterator(2_000_000):
-                kind = np.asarray(chunk.classification)
-                for c in classes:
-                    m = kind == c
-                    kept[c].append(np.column_stack([np.asarray(v)[m] for v in (chunk.x, chunk.y, chunk.z)]))
+def read_points(paths, classes, bounds):
+    """Points of the wanted classes inside `bounds`. Where two clouds overlap, the one listed first is used alone."""
+    kept, taken = {c: [] for c in classes}, []
+    for path in [paths] if isinstance(paths, (str, Path)) else paths:
+        path = Path(path)
+        files = sorted(f for f in path.rglob("*") if f.suffix.lower() in (".las", ".laz")) if path.is_dir() else [path]
+        mine, found = [], {c: [] for c in classes}
+        for f in files:
+            with laspy.open(f) as las:
+                mine.append((*las.header.mins[:2], *las.header.maxs[:2]))
+                for chunk in las.chunk_iterator(2_000_000):
+                    kind = np.asarray(chunk.classification)
+                    for c in classes:
+                        m = kind == c
+                        p = np.column_stack([np.asarray(v)[m] for v in (chunk.x, chunk.y, chunk.z)])
+                        ok = within(p, bounds)
+                        for box in taken:
+                            ok &= ~within(p, box)
+                        found[c].append(thin(p[ok]))
+        taken += mine
+        for c in classes:
+            p = np.vstack(found[c]) if found[c] else np.empty((0, 3))
+            kept[c].append(thin(p))
+            log.info("%s: %d points of class %d", path.name, len(kept[c][-1]), c)
     return {c: np.vstack(v) if v else np.empty((0, 3)) for c, v in kept.items()}
+
+
+def within(p, box):
+    return (p[:, 0] >= box[0]) & (p[:, 0] <= box[2]) & (p[:, 1] >= box[1]) & (p[:, 1] <= box[3])
+
+
+def thin(p):
+    """A dense cloud cut down to one point per CELL. A sparse one stays as it is."""
+    if len(p) < 2:
+        return p
+    cell = np.floor(p[:, :2] / CELL).astype(np.int64)
+    one = np.unique(cell[:, 0] * 10_000_000 + cell[:, 1], return_index=True)[1]
+    return p[np.sort(one)] if len(p) / (len(one) * CELL**2) > DENSE else p
 
 
 def read_lines(s, crs):
@@ -178,7 +210,8 @@ def run(s):
         log.warning("no style lists road class %s; these roads are left out", ", ".join(unknown))
         keep = np.array([str(c) in library.by_class for c in classes])
         lines, classes, levels, names = lines[keep], classes[keep], levels[keep], [n for n, k in zip(names, keep) if k]
-    cloud = read_points(s["pointcloud"], {s["grnd_class"], s["bld_class"]})
+    x0, y0, x1, y1 = photo.bounds
+    cloud = read_points(s["pointcloud"], {s["grnd_class"], s["bld_class"]}, (x0 - 60, y0 - 60, x1 + 60, y1 + 60))
     points = cloud[s["grnd_class"]]
     if not len(points):
         sys.exit("roader: the point cloud has no ground points; check --grnd-class")
@@ -220,11 +253,14 @@ def run(s):
     try:
         keys = [tuple(int(v) for v in t.split("_")) for t in s.get("tile") or ()] or grid.keys(area.bounds)
     except ValueError:
-        sys.exit("roader: write a tile as column_row, for example --tile 4_5")
+        sys.exit("roader: write a tile as column_row, for example --tile 4_5 or --tile=-5_3")
     keys = [k for k in keys if grid.box(k).intersection(area).area > 1]
+    x, y = grid.middle((0, 0)) - grid.size / 2
+    seen = set(map(tuple, np.unique(np.floor((points[:, :2] - (x, y)) / grid.size).astype(int), axis=0).tolist()))
+    keys = [k for k in keys if k in seen]                         # nothing is built on the open sea
     if not keys:
         sys.exit("roader: no data in the selected area")
-    x0, y0, x1, y1 = photo.bounds
+    x0, y0, x1, y1 = s.get("texture_area") or photo.bounds
     over = lambda at: np.column_stack(((at[:, 0] - x0) / (x1 - x0), (y1 - at[:, 1]) / (y1 - y0)))
     folder = out / "tiles"
     folder.mkdir(parents=True, exist_ok=True)

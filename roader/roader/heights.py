@@ -8,6 +8,8 @@ from scipy.spatial import cKDTree
 
 STIFF = 3000.0          # how evenly a road rises and falls; larger is smoother
 NOISE = 0.12            # metres, usual scatter of ground points on a road
+SHORE = 8.0             # metres from the nearest ground point, where low ground is taken for sea
+SEA = 1.2               # metres above sea level, highest ground that can turn into sea
 BLEND = 2.0             # metres; how far neighbouring stations influence a point
 
 
@@ -96,6 +98,9 @@ class Ground:
         gap = np.isnan(z)
         if gap.any():
             z[gap] = self.points[self.tree.query(at[gap])[1], 2]
+        far = self.tree.query(at)[0] - SHORE               # no points come back from water: the bottom goes below its surface
+        sea = (far > 0) & (z < SEA)
+        z[sea] -= np.minimum(far[sea] * 0.25, 2.0)
         return z
 
     def smooth(self, at):
