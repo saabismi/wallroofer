@@ -31,6 +31,7 @@ roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>
 - A tile west or south of the origin has a minus sign and needs `=`: `--tile=-5_3`.
 - `pointcloud` in the config file can be a list, for clouds that cover different parts of the area.
 - `texture-area` is the area (west, south, east, north) that one picture of the viewer's terrain texture covers. Give it when the orthophoto is larger than that picture.
+- `--jobs 4` builds four tiles at the same time. It has no effect on Windows.
 - `roader --help` lists all options. Each one can also be written in the config file.
 - `manifest` in the config file points to the viewer's own manifest, because roader reads the tile grid from it. It is never changed.
 

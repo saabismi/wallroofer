@@ -3,7 +3,8 @@
 # Sources: orthophoto City of Espoo 2005, map data and point cloud National Land Survey of Finland, both CC BY 4.0.
 
 [input]
-pointcloud = ["testdata/tapio-ota_2008_mml.laz", "previews/2026-12-25_larger_area/points_small.laz", "previews/2026-12-25_larger_area/points_2008.laz"]
+# points_2013_part1-3: the 2013 cloud without the ground that was dug or filled after 2008
+pointcloud = ["testdata/tapio-ota_2008_mml.laz", "previews/2026-12-25_larger_area/points_2013_part1.laz", "previews/2026-12-25_larger_area/points_2013_part2.laz", "previews/2026-12-25_larger_area/points_2013_part3.laz", "previews/2026-12-25_larger_area/points_2008.laz"]
 orthophoto = "previews/2026-12-25_larger_area/orthophoto_2005.tif"
 road-source = "previews/2026-12-25_larger_area/roads_2009.gpkg"
 parking-source = "previews/2026-12-25_larger_area/parking_2009.gpkg"

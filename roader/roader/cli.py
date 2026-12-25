@@ -2,6 +2,7 @@
 import argparse
 import json
 import logging
+import multiprocessing
 import sys
 import time
 import tomllib
@@ -42,6 +43,7 @@ def parser():
     g.add_argument("--bld-class", type=int, help="LAS class of building points; default 6")
     g = p.add_argument_group("output")
     g.add_argument("--tile", action="append", metavar="I_J", help="build only this tile, for example 4_5, or --tile=-5_3; can be repeated")
+    g.add_argument("--jobs", type=int, help="tiles built at the same time; default 1. Has no effect on Windows")
     g.add_argument("--tilesize", type=float, help="tile size in metres; default 150, or the manifest's")
     g.add_argument("--manifest", help="manifest.json of the viewer's tiles; the grid is read from it, the file is not changed")
     g.add_argument("--map-origin", nargs=2, type=float, metavar=("E", "N"), help="map coordinates of the scene origin")
@@ -203,6 +205,25 @@ def find_lots(s, photo, network, library, built, specs, crs):
     return out
 
 
+def side_by_side(make, keys, jobs):
+    """Results of make(key) for all keys. Several processes only where they can share the memory (not on Windows)."""
+    if (jobs or 1) < 2 or len(keys) < 4 or "fork" not in multiprocessing.get_all_start_methods():
+        yield from map(make, keys)
+        return
+    yield make(keys[0])                                           # writes the shared textures
+    _work.append(make)
+    with multiprocessing.get_context("fork").Pool(jobs) as pool:
+        yield from pool.imap(_do, keys[1:], chunksize=2)
+    _work.pop()
+
+
+_work = []                # a function can't be sent to another process, but a copied process already has it
+
+
+def _do(key):
+    return _work[-1](key)
+
+
 def run(s):
     started = time.time()
     out = Path(s["output_directory"])
@@ -281,11 +302,11 @@ def run(s):
         old = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
         manifest = old if all(np.allclose(old.get(k, np.nan), empty[k]) for k in empty if k != "tiles") else empty
     checks, tree = {}, cKDTree(points[:, :2])
-    for key in keys:
+
+    def make(key):
         box = grid.box(key).intersection(area)
         ground = heights.Ground(points, box.bounds, tree=tree, sea=sea)
         files, land, result = tiles.build(plan, ground, box)
-        checks["{}_{}".format(*key)] = result
         name, middle = "t{:02d}_{:02d}".format(*key), grid.middle(key)
         entry = dict(pos=grid.position(key), files={}, bounds={})
         for kind, mesh in {**files, "terrain": land}.items():
@@ -298,10 +319,14 @@ def run(s):
                 library.materials.setdefault("ground", dict(width_m=1, height_m=1))
             entry["bounds"][kind] = gltf.write(path, f"{name}_{kind}-col", mesh, library, middle, over if kind == "terrain" else None)
             entry["files"][kind] = path.name
+        return key, entry, result, ", ".join(f"{k} {m.triangles()}" for k, m in {**files, "terrain": land}.items())
+
+    for key, entry, result, size in side_by_side(make, keys, s.get("jobs")):
+        checks["{}_{}".format(*key)] = result
         manifest["tiles"]["{}_{}".format(*key)] = entry
         if result["above"]:
             log.warning("tile %s_%s: terrain is above the road at %d of %d places, at most %.2f m", *key, result["above"], result["points"], result["worst"])
-        log.info("tile %s_%s: %s (%.0f s)", *key, ", ".join(f"{k} {m.triangles()}" for k, m in {**files, "terrain": land}.items()), time.time() - started)
+        log.info("tile %s_%s: %s (%.0f s)", *key, size, time.time() - started)
     where = shapely.union_all([grid.box(k) for k in keys])
     (out / "roads").mkdir(exist_ok=True)
     chosen = {names[i] for i in np.flatnonzero(shapely.intersects(lines, where))} | {f["id"] for g, f in lots if g.intersects(where)}
