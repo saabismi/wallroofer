@@ -28,10 +28,13 @@ roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>
 ```
 
 - `--tile 4_5` builds one tile. Repeat it for more tiles. Without it, the whole area is built.
+- A tile west or south of the origin has a minus sign and needs `=`: `--tile=-5_3`.
+- `pointcloud` in the config file can be a list, for clouds that cover different parts of the area.
+- `texture-area` is the area (west, south, east, north) that one picture of the viewer's terrain texture covers. Give it when the orthophoto is larger than that picture.
 - `roader --help` lists all options. Each one can also be written in the config file.
 - `manifest` in the config file points to the viewer's own manifest, because roader reads the tile grid from it. It is never changed.
 
-The whole photo is studied on every run, so that a road looks the same in every tile. That part takes about half a minute, and each tile then takes a few seconds.
+The whole photo is studied on every run, so that a road looks the same in every tile. That part takes about half a minute for Otaniemi and three minutes for the larger area. Each tile then takes a few seconds.
 
 ## What it needs
 
@@ -42,6 +45,8 @@ The whole photo is studied on every run, so that a road looks the same in every 
 | Road lines (MTK tieviiva) | Where the roads are, their class (`LUOKKA`) and level (`VERSUH`) |
 | Parking areas (MTK autoliikennealue), optional | Where a parking area is. The photo gives the shape. |
 | Building footprints, optional | So that roofs are not taken for paved yards |
+| Sea areas (MTK meri), optional: `sea-source` | The ground under the sea is flat, 1.5 m below zero, with a 4 m bank along the shore |
+| Point cloud with trees, optional: `tree-source`, `tree-class` | So that a treetop over a road is not taken for a grass island |
 
 A bridge is made where a line has `VERSUH` 1. The road under it has 0 or -1.
 
@@ -82,15 +87,17 @@ Any other key of a style works too, for example `kerb.surface` or `bridge.column
 ## How it decides
 
 1. **Edges.** The photo is compared with the colours along the map lines, and each side of a road is followed as one smooth line. Where trees, shadows or cars hide the edge, the visible part continues. Where nothing is visible, the map class gives the width.
-2. **Sidewalks.** A sidewalk is made where the photo shows a paler strip along the road, or where a footpath line touches the road. If there is grass between them, the footpath stays separate and is not raised.
-3. **Surface.** The highest road classes are always asphalt. For the others the warmth of the colour decides.
-4. **Heights.** All roads are solved together from the ground points, so that they are smooth along their length and meet at junctions.
-5. **Terrain.** The road areas are cut out of the terrain, and the terrain shares its edge points with them. It can't come through the road, and there is no gap.
+2. **Sidewalks.** A sidewalk is made where the photo shows a paler strip along the road, or where a footpath line touches the road. The strip must lead to a footpath somewhere, and there must be no separate footpath next to it. Otherwise it is a worn road edge. On collector roads only the map lines count. If there is grass between them, the footpath stays separate and is not raised.
+3. **Islands and slip lanes.** Grass inside a road area is cut out as an island or a median. Near junctions, asphalt that the map lines leave out is added to the road.
+4. **Surface.** The highest road classes are always asphalt. For the others the warmth of the colour decides.
+5. **Heights.** All roads are solved together from the ground points, so that they are smooth along their length and meet at junctions.
+6. **Terrain.** The road areas are cut out of the terrain, and the terrain shares its edge points with them. It can't come through the road, and there is no gap.
 
 ## Limits
 
 - The photo can't show kerbs. Their height and width are assumptions from the styles.
 - A pale strip on asphalt can be mistaken for a sidewalk, and a sidewalk as dark as the road is not found.
+- Paved traffic islands look like the road and are not found, only grass ones.
 - Bridge structures are assumed. Only the heights of the roads are measured.
 - Parking areas under trees or in deep shadow come out too small.
 - The photo and the point cloud can be from different years. Something that was demolished in between can come out as a paved yard.

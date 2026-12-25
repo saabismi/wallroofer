@@ -29,6 +29,7 @@ class Photo:
         self.green = (2 * rgb[1] - rgb[0] - rgb[2]) / total
         self.warm = (rgb[0] - rgb[2]) / total
         self.hard = self.dark = self.shade = None
+        self.covered = np.zeros(shape, bool)                   # under trees or roofs
 
     def pixels(self, xy):
         """Fractional row and column of map points, measured from pixel centres."""
@@ -82,3 +83,4 @@ class Photo:
         """Roofs are not roads, and where the lidar has no ground nearby the photo may show something higher up."""
         self.hard = np.where(no_ground, np.minimum(self.hard, 0), self.hard)
         self.hard[roofs] = -0.6
+        self.covered |= roofs

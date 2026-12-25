@@ -98,6 +98,7 @@ def measure(chain, photo, usual, widest, blind, prior=PULL):
 WALK = (1.4, 4.2)       # metres, narrowest and widest sidewalk
 USUAL_WALK = 2.5
 PALER = 7               # how much paler than the lane a sidewalk must look, of 255
+SEPARATE = 12.0         # metres; a mapped footpath this close means that the pale edge of the road is a shoulder
 LEAST_LANES = 4.4       # metres of lanes that must remain between the sidewalks
 
 
@@ -148,14 +149,17 @@ def pale_strip(chain, edges, s, photo):
     return widths[path], np.where(known, np.nan_to_num(gain, nan=-99.0)[np.arange(n), path], np.nan)
 
 
-def beside(chain, edges, s, tree, foot):
-    """Offset of a footpath line that runs along this side of the road at each station (nan if none), and its half width."""
+def beside(chain, edges, s, tree, foot, apart=0.5):
+    """Offset of a footpath line that runs along this side of the road at each station (nan if none), and its half width.
+
+    apart: metres that may lie between the road and the path.
+    """
     sign, n = (1, -1)[s], len(chain)
     offset, half = np.full(n, np.nan), np.full(n, 1.3)
     if tree is None:
         return offset, half
     ahead = np.column_stack((chain.side[:, 1], -chain.side[:, 0]))
-    reach = float(edges.outer[s].max()) + 5
+    reach = float(edges.outer[s].max()) + 5 + apart
     near, index = tree.query(chain.xy + chain.side * edges.shift[:, None], k=24, distance_upper_bound=reach)
     for k in range(near.shape[1]):
         ok = np.isfinite(near[:, k])
@@ -164,7 +168,7 @@ def beside(chain, edges, s, tree, foot):
         across = sign * (np.einsum("ij,ij->i", d, chain.side) - edges.shift)
         level = np.abs(np.einsum("ij,ij->i", foot["side"][i], chain.side)) > 0.94
         ok &= level & (np.abs(np.einsum("ij,ij->i", d, ahead)) < 1.5) & np.isnan(offset)
-        ok &= (across > 1.5) & (across - foot["half"][i] < edges.outer[s] + 0.5)
+        ok &= (across > 1.5) & (across - foot["half"][i] < edges.outer[s] + apart)
         offset[ok], half[ok] = across[ok], foot["half"][i][ok]
     return offset, half
 
@@ -176,7 +180,8 @@ def sidewalks(chain, edges, photo, tree, foot, allowed):
         offset, half = beside(chain, edges, s, tree, foot)
         lined = bridge_gaps(np.isfinite(offset), ~edges.seen)
         pale = np.nan_to_num(paler, nan=-99) > PALER
-        pale = bridge_gaps(pale & allowed, np.isnan(paler), least=30) & allowed
+        pale &= allowed & ~np.isfinite(beside(chain, edges, s, tree, foot, SEPARATE)[0])      # people have their own path here
+        pale = bridge_gaps(pale, np.isnan(paler), least=30) & allowed
         on = lined | pale
         if not on.any():
             continue

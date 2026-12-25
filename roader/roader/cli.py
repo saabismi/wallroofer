@@ -35,6 +35,9 @@ def parser():
     g.add_argument("--level", help="attribute for the level at crossings: -1 below, 0 ground, 1 above; default VERSUH")
     g.add_argument("--parking-source", help="map areas for parking; they say where to look, the photo gives the shape")
     g.add_argument("--polygon-source", help="building footprints, so that roofs are not taken for paved yards")
+    g.add_argument("--tree-source", help="point cloud with trees, so that a treetop over a road is not taken for grass")
+    g.add_argument("--tree-class", type=int, action="append", help="LAS class of trees; default 3, 4 and 5")
+    g.add_argument("--sea-source", help="sea areas; the ground under them is made flat")
     g.add_argument("--grnd-class", type=int, help="LAS class of ground points; default 2")
     g.add_argument("--bld-class", type=int, help="LAS class of building points; default 6")
     g = p.add_argument_group("output")
@@ -53,7 +56,7 @@ def settings(argv):
     p = parser()
     a = vars(p.parse_args(argv))
     paths = a.pop("paths")
-    s = dict(road_class="LUOKKA", level="VERSUH", grnd_class=2, bld_class=6)
+    s = dict(road_class="LUOKKA", level="VERSUH", grnd_class=2, bld_class=6, tree_class=[3, 4, 5])
     inputs = ("pointcloud", "orthophoto", "road_source")
     if a["config"]:
         try:
@@ -77,7 +80,7 @@ def settings(argv):
     for key in (*inputs, "output_directory"):
         if not s.get(key):
             p.error(f"no {key.replace('_', ' ')} given")
-    for key in (*inputs, "parking_source", "polygon_source", "manifest", "library"):
+    for key in (*inputs, "parking_source", "polygon_source", "sea_source", "tree_source", "manifest", "library"):
         for path in s[key] if isinstance(s.get(key), list) else [s.get(key)]:
             if path and not Path(path).exists():
                 p.error(f"{key.replace('_', '-')}: {path} does not exist")
@@ -248,6 +251,11 @@ def run(s):
     network.fields()
     lots = find_lots(s, photo, network, library, built, specs, crs)
     log.info("%d parking areas and yards, %d bridges (%.0f s)", len(lots), len(network.bridges), time.time() - started)
+    if s.get("tree_source"):
+        trees = read_points(s["tree_source"], set(np.atleast_1d(s["tree_class"]).tolist()), photo.bounds)
+        r, c = (np.round(v).astype(int) for v in photo.pixels(np.vstack(list(trees.values()))[:, :2]))
+        photo.covered[np.clip(r, 0, built.shape[0] - 1), np.clip(c, 0, built.shape[1] - 1)] = True
+        photo.covered = shapes.grown(photo.covered, 1.4)
     plan = tiles.Plan(network, lots)
 
     grid = Grid(s, photo.bounds)
@@ -258,7 +266,9 @@ def run(s):
     keys = [k for k in keys if grid.box(k).intersection(area).area > 1]
     x, y = grid.middle((0, 0)) - grid.size / 2
     seen = set(map(tuple, np.unique(np.floor((points[:, :2] - (x, y)) / grid.size).astype(int), axis=0).tolist()))
-    keys = [k for k in keys if k in seen]                         # nothing is built on the open sea
+    sea = shapes.polygons(shapely.force_2d(gpd.read_file(s["sea_source"]).to_crs(crs).union_all())) if s.get("sea_source") else None
+    if sea is None:
+        keys = [k for k in keys if k in seen]                     # nothing is built on the open sea
     if not keys:
         sys.exit("roader: no data in the selected area")
     x0, y0, x1, y1 = s.get("texture_area") or photo.bounds
@@ -273,7 +283,7 @@ def run(s):
     checks, tree = {}, cKDTree(points[:, :2])
     for key in keys:
         box = grid.box(key).intersection(area)
-        ground = heights.Ground(points, box.bounds, tree=tree)
+        ground = heights.Ground(points, box.bounds, tree=tree, sea=sea)
         files, land, result = tiles.build(plan, ground, box)
         checks["{}_{}".format(*key)] = result
         name, middle = "t{:02d}_{:02d}".format(*key), grid.middle(key)

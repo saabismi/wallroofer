@@ -6,10 +6,14 @@ from scipy.interpolate import LinearNDInterpolator
 from scipy.sparse.linalg import spsolve
 from scipy.spatial import cKDTree
 
+from . import shapes
+
 STIFF = 3000.0          # how evenly a road rises and falls; larger is smoother
 NOISE = 0.12            # metres, usual scatter of ground points on a road
 SHORE = 8.0             # metres from the nearest ground point, where low ground is taken for sea
 SEA = 1.2               # metres above sea level, highest ground that can turn into sea
+SEABED = -1.5           # metres; height of the flat ground under the sea
+BANK = 4.0              # metres from the shoreline to the flat bottom
 BLEND = 2.0             # metres; how far neighbouring stations influence a point
 
 
@@ -81,12 +85,13 @@ class Field:
 class Ground:
     """The ground between the points, as measured and smoothed."""
 
-    def __init__(self, points, area, step=1.0, tree=None):
+    def __init__(self, points, area, step=1.0, tree=None, sea=None):
         x0, y0, x1, y1 = area
         near = points[(points[:, 0] > x0 - 60) & (points[:, 0] < x1 + 60) & (points[:, 1] > y0 - 60) & (points[:, 1] < y1 + 60)]
         self.zero = np.floor(points[:, :2].min(0))        # small numbers: triangles come out the same in every tile
         self.tin = LinearNDInterpolator(near[:, :2] - self.zero, near[:, 2]) if len(near) > 3 else lambda at: np.full(len(at), np.nan)
         self.points, self.tree = points, tree or cKDTree(points[:, :2])
+        self.sea = sea if sea is None else clip(sea, shapely.box(x0 - 40, y0 - 40, x1 + 40, y1 + 40))
         self.step, self.corner = step, np.floor((x0 - 12, y0 - 12))      # room for the smoothing, so that tiles agree
         nx, ny = int(np.ceil((x1 - x0 + 24) / step)) + 2, int(np.ceil((y1 - y0 + 24) / step)) + 2
         x, y = np.meshgrid(np.arange(nx) * step, np.arange(ny) * step)
@@ -98,6 +103,12 @@ class Ground:
         gap = np.isnan(z)
         if gap.any():
             z[gap] = self.points[self.tree.query(at[gap])[1], 2]
+        if self.sea is not None:                           # the shoreline is known
+            shapely.prepare(self.sea)
+            wet = shapely.contains_xy(self.sea, *at.T)
+            t = np.clip(shapely.distance(self.sea.boundary, shapely.points(at[wet])) / BANK, 0, 1)
+            z[wet] = (1 - t) * z[wet] + t * SEABED
+            return z
         far = self.tree.query(at)[0] - SHORE               # no points come back from water: the bottom goes below its surface
         sea = (far > 0) & (z < SEA)
         z[sea] -= np.minimum(far[sea] * 0.25, 2.0)
@@ -106,6 +117,10 @@ class Ground:
     def smooth(self, at):
         x, y = ((at - self.corner) / self.step).T
         return ndimage.map_coordinates(self.even, (y, x), order=1, mode="nearest")
+
+
+def clip(g, place):
+    return shapes.polygons(shapes.around(g, place).intersection(place))
 
 
 def toward(at, edge_xy, edge_change):

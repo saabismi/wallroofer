@@ -9,7 +9,7 @@
  "widest": 18,
  "surface": "asphalt",
  "sidewalk": {
-  "from_photo": true,
+  "from_photo": false,
   "surface": "asphalt"
  },
  "kerb": {
