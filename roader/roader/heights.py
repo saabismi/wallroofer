@@ -12,6 +12,7 @@ STIFF = 3000.0          # how evenly a road rises and falls; larger is smoother
 NOISE = 0.12            # metres, usual scatter of ground points on a road
 SHORE = 8.0             # metres from the nearest ground point, where low ground is taken for sea
 SEA = 1.2               # metres above sea level, highest ground that can turn into sea
+LOST = 55.0             # metres from any point where the next tile would guess another height; less than the 60 m read around a tile
 SEABED = -1.5           # metres; height of the flat ground under the sea
 BANK = 4.0              # metres from the shoreline to the flat bottom
 BLEND = 2.0             # metres; how far neighbouring stations influence a point
@@ -100,7 +101,7 @@ class Ground:
 
     def __call__(self, at):
         z = self.tin(at - self.zero)
-        gap = np.isnan(z)
+        gap = np.isnan(z) | (self.tree.query(at, distance_upper_bound=LOST)[0] > LOST)
         if gap.any():
             z[gap] = self.points[self.tree.query(at[gap])[1], 2]
         if self.sea is not None:                           # the shoreline is known
