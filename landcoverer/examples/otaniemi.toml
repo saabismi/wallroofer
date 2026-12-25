@@ -1,0 +1,27 @@
+# Run from the repository root:  landcoverer -c landcoverer/examples/otaniemi.toml --tile 10_7 landcoverer_output
+# Paths are relative to the folder you run the command in.
+
+[input]
+pointcloud = "previews/2026-12-25_larger_area/points_2008.laz"                 # needs ground and vegetation points
+orthophoto = "testdata/tapio-ota-orto-2005_pieni.tif"                          # its area is the area that is read
+infrared = "testdata/infrared_2009.tif"                                        # false colour, before the leaves came out
+building-source = "testdata/tapio-ota_rakennukset_kantakartalta.gpkg"
+map-source = ["../../Aineistoa/Paikkatietoa/mtk_maasto_2026_tapiola.gpkg", "../../Aineistoa/Paikkatietoa/mtk_hydrografia.gpkg"]
+sea-source = "testdata/meri_2009.gpkg"                                         # the same outline as roader's
+terrain-tiles = "../Godot_projects/tapio-ota-viewer/tiles_roader"              # plants stand on this ground
+features = "landcoverer/examples/otaniemi_features.geojson"                    # sports fields, flower beds, piers; edit it in QGIS
+scans = "../Godot_projects/tapio-ota-viewer/tiles/models.json"                 # plants under these are hidden with the scan
+viewer-species = "../Godot_projects/tapio-ota-viewer/tiles/species"            # your own plant models
+
+[output]
+manifest = "../Godot_projects/tapio-ota-viewer/tiles/manifest.json"            # the tile grid; not changed
+map-origin = [379373, 6673956]                                                 # crs x and crs y of the Blender scene
+plants = "instanced"                                                           # or "linked" or "realized", see docs/usage.md
+format = "gltf"                                                                # or "glb"
+
+[amounts]                                                                      # 1 = as read, 0 = none, 2 = twice as many
+forest-density = 1.0
+undergrowth = 1.0
+reeds = 1.0
+meadow = 1.0
+water-level = 0.5                                                              # metres

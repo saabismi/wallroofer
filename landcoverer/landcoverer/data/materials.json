@@ -1,0 +1,16 @@
+{
+ "tartan":      {"picture": "tartan", "width_m": 2},
+ "court_red":   {"picture": "court_red", "width_m": 2},
+ "court_grey":  {"picture": "court_grey", "width_m": 2},
+ "pitch_grass": {"picture": "pitch_grass", "width_m": 3},
+ "concrete":    {"picture": "concrete", "width_m": 2},
+ "planks":      {"picture": "planks", "width_m": 2},
+ "sand":        {"picture": "sand", "width_m": 3},
+ "water":       {"picture": "water", "width_m": 8, "roughness": 0.25},
+ "wire":        {"picture": "wire", "width_m": 1, "cutout": true, "both_sides": true},
+ "net":         {"picture": "net", "width_m": 1, "cutout": true, "both_sides": true},
+ "white":       {"colour": [0.80, 0.80, 0.77]},
+ "metal":       {"colour": [0.45, 0.47, 0.47], "roughness": 0.6},
+ "timber":      {"colour": [0.33, 0.27, 0.21]},
+ "painted_red": {"colour": [0.55, 0.12, 0.09], "roughness": 0.6}
+}

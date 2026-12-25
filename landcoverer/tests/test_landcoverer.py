@@ -1,0 +1,213 @@
+"""Run from the landcoverer folder:  python -m pytest"""
+import json
+
+import numpy as np
+import pytest
+import shapely
+
+from landcoverer import gltf, tiles
+from landcoverer.features import Features, Flat, markings
+from landcoverer.grid import Grid, Raster
+from landcoverer.library import Library
+from landcoverer.mesh import Mesh, triangles_of
+from landcoverer.plants import Planter, Plants, spread
+from landcoverer.survey import GROUND, Areas, Survey
+
+DATA = __import__("pathlib").Path(gltf.__file__).parent / "data"
+X, Y = 379000.0, 6673000.0
+
+
+@pytest.fixture
+def library():
+    return Library(DATA)
+
+
+@pytest.fixture
+def grid(tmp_path):
+    f = tmp_path / "grid.json"
+    f.write_text(json.dumps(dict(tile_size=150, world_origin=[0, 0], grid_origin=[0, 0], tiles={})))
+    return Grid(f, (X, Y))
+
+
+@pytest.fixture(scope="module")
+def survey():
+    """150 x 150 m: a dense forest in the west, one pine and one birch in a lawn, a building with a leaf on its edge, sea in the east."""
+    r = Raster((X, Y, X + 150, Y + 150), 1.0)
+    rng = np.random.default_rng(0)
+    east, _ = np.meshgrid(np.arange(150), np.arange(150))
+    photo = np.stack([np.full(r.shape, v, "f4") for v in (90, 125, 60)])
+    photo += rng.normal(0, 5, r.shape)
+    photo[:, east >= 130] = np.array((70, 90, 65))[:, None]
+    infrared = np.stack([np.full(r.shape, v, "f4") for v in (120, 110, 100)])
+    infrared[:, east >= 130] = np.array((45, 65, 75))[:, None]
+    points = [np.column_stack((rng.uniform(X, X + 150, 3000), rng.uniform(Y, Y + 150, 3000), np.zeros(3000), np.full(3000, 2)))]
+    add = lambda xy, z, c: points.append(np.column_stack((xy, z, np.full(len(xy), c))))
+    trees = np.stack(np.meshgrid(np.arange(X + 3, X + 57, 6.0), np.arange(Y + 3, Y + 147, 6.0)), -1).reshape(-1, 2)
+    for t in [*trees, (X + 90, Y + 30), (X + 90, Y + 60)]:
+        d = rng.uniform(-3, 3, (40, 2))
+        add(np.array(t) + d, 18 - np.hypot(*d.T), 3)
+    i, j, _ = r.cells(np.array([(X + 90, Y + 30)]))
+    infrared[0, i[0] - 4:i[0] + 5, j[0] - 4:j[0] + 5] = 200
+    add(np.column_stack((np.arange(X + 100, X + 120), np.full(20, Y + 121.5))), np.full(20, 9.0), 3)          # a roof's edge
+    points = np.concatenate(points)
+    maps = {k: [] for k in ("field", "meadow", "park", "sports", "rock", "sand", "mire", "lake", "wide_stream")}
+    maps["rock"] = [shapely.box(X + 70, Y + 80, X + 80, Y + 100)]
+    seen = np.ones(r.shape, bool)
+    s = Survey(r.bounds, points, (photo, seen), (infrared, seen), [shapely.box(X + 100, Y + 100, X + 120, Y + 120)], np.zeros(r.shape, bool), maps,
+               np.array([shapely.box(X + 130, Y, X + 150, Y + 150)]), lambda xy: np.zeros(len(xy)), (3,), (1,))
+    return s
+
+
+def feature_file(tmp_path, *rows):
+    f = tmp_path / "f.geojson"
+    f.write_text(json.dumps(dict(type="FeatureCollection", features=[dict(type="Feature", properties=p, geometry=json.loads(shapely.to_geojson(g))) for g, p in rows])))
+    return f
+
+
+def plant(survey, tmp_path, features=None, **amounts):
+    areas = Areas(survey, tmp_path)
+    p = Planter(survey, areas, features or Features(), 0.5, dict(forest_density=1, undergrowth=1, reeds=1, meadow=1) | amounts)
+    return areas, p, p.all()
+
+
+def test_forest_and_single_trees(survey, tmp_path):
+    areas, planter, plants = plant(survey, tmp_path)
+    assert len(areas.rows) >= 1 and all(a["outline"].centroid.x < X + 65 for a in areas.rows)
+    single = plants[plants.kind == "trees"]
+    lawn = single[single.xy[:, 0] > X + 70]
+    assert np.abs(lawn.xy - (X + 90, Y + 30)).max(1).min() < 3 and np.abs(lawn.xy - (X + 90, Y + 60)).max(1).min() < 3
+    near = np.argmin(np.hypot(*(lawn.xy - (X + 90, Y + 30)).T))
+    assert lawn.species[near] in ("pine", "spruce")
+    assert not (lawn.xy[:, 1] > Y + 95).any(), "the edge of a roof became a tree"
+
+
+def test_no_plant_in_a_building_or_open_water(survey, tmp_path):
+    _, _, plants = plant(survey, tmp_path)
+    assert not shapely.contains_xy(shapely.box(X + 100, Y + 100, X + 120, Y + 120), *plants.xy.T).any()
+    assert not (plants.xy[:, 0] > X + 134).any()
+
+
+def test_ground(survey):
+    kind = lambda e, n: survey.raster.at(survey.kind, np.array([(X + e, Y + n)]))[0]
+    assert kind(75, 90) in (GROUND["rock"], GROUND["moss"])
+    assert kind(90, 45) == GROUND["lawn"]
+    assert kind(25, 75) in (GROUND["deciduous"], GROUND["conifer"])
+
+
+def test_overrides(survey, tmp_path):
+    areas, _, before = plant(survey, tmp_path)
+    for a in areas.rows:
+        (tmp_path / f"{a['id']}.json").write_text(json.dumps(dict(overrides=dict(species=dict(spruce=1), undergrowth=0, density=1.0))))
+    _, _, after = plant(survey, tmp_path)
+    forest = after[after.kind == "forest"]
+    assert set(forest.species) == {"spruce"} and len(forest.xy) < (before.kind == "forest").sum()
+    assert not np.isin(after.source, [a["id"] for a in areas.rows])[after.kind == "undergrowth"].any()
+    (tmp_path / f"{areas.rows[0]['id']}.json").write_text('{"overrides": {"denstiy": 2}}')
+    with pytest.raises(SystemExit, match="denstiy"):
+        Areas(survey, tmp_path)
+
+
+def test_same_result_twice(survey, tmp_path):
+    a, b = plant(survey, tmp_path)[2], plant(survey, tmp_path)[2]
+    assert np.array_equal(a.xy, b.xy) and np.array_equal(a.species, b.species)
+
+
+def test_nothing_grows_on_a_court(survey, tmp_path):
+    f = Features(feature_file(tmp_path, (shapely.Point(X + 90, Y + 45), dict(kind="court", sport="football", length=40, width=20, angle=0)),
+                              (shapely.box(X + 62, Y + 105, X + 72, Y + 110), dict(kind="bed", name="b", plants=dict(shrub_red=2)))))
+    _, _, plants = plant(survey, tmp_path, f)
+    assert not shapely.contains_xy(f.all[0].area, *plants.xy.T).any()
+    red = plants[plants.species == "shrub_red"]
+    assert 60 < len(red.xy) <= 100 and shapely.contains_xy(f.all[1].area.buffer(0.2), *red.xy.T).all()
+
+
+def test_spread_keeps_distance():
+    r = Raster((0, 0, 100, 100), 1.0)
+    xy = spread(np.argwhere(np.ones(r.shape, bool)), r, 0.04, np.random.default_rng(0))
+    gap = shapely.distance(shapely.points(xy)[:, None], shapely.points(xy)[None])
+    assert len(xy) > 300 and gap[gap > 0].min() >= 0.72 / 0.2 - 1e-6
+
+
+def test_drape_follows_the_ground(library):
+    ground = np.array([[(0, 0, 0), (10, 0, 1), (0, 10, 0)], [(10, 0, 1), (10, 10, 1), (0, 10, 0)]], float)
+    m = Mesh(library, (0, 0))
+    m.drape("concrete", shapely.box(2, 2, 8, 8), ground, 0.03)
+    p = m.parts((0, 0))[0]
+    x, y, z = p.positions.T
+    inside = x + (-z) <= 10
+    assert np.allclose(y[inside], x[inside] / 10 + 0.03, atol=1e-6)
+    assert (p.normals[:, 1] > 0.9).all()
+    t = p.positions[p.index].reshape(-1, 3, 3)
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    assert (n[:, 1] > 0).all() and np.isclose(np.linalg.norm(n[:, [0, 2]] * 0 + n[:, 1:2], axis=1).sum() / np.sqrt(2) / 2, 36, atol=0.1)
+
+
+def test_even_ground_is_never_below():
+    rng = np.random.default_rng(0)
+    base = lambda xy: 3 + 0.002 * (xy[:, 0] - 50) + 0.1 * np.sin(xy[:, 1])
+    flat = Flat(shapely.box(0, 0, 100, 60), base)
+    xy = rng.uniform((2, 2), (98, 58), (500, 2))
+    assert (flat(xy) - base(xy) > -0.02).all() and (flat(xy) - base(xy)).max() < 0.3
+
+
+@pytest.mark.parametrize("sport,size", [("tennis", (23.77, 10.97)), ("football", (105, 68)), ("basketball", (28, 15))])
+def test_markings_stay_on_the_court(sport, size):
+    lines, width = markings(sport, *size)
+    assert shapely.box(-size[0] / 2, -size[1] / 2, size[0] / 2, size[1] / 2).buffer(0.01).contains(shapely.union_all(lines))
+
+
+def test_track_is_400_metres(tmp_path):
+    f = Features(feature_file(tmp_path, (shapely.Point(X, Y), dict(kind="track"))))
+    assert abs(f.all[0].ring(36.5 + 0.3).exterior.length - 400) < 0.5
+
+
+def test_wrong_features_are_explained(tmp_path):
+    for shape, p, text in ((shapely.Point(0, 0), dict(kind="lake"), "no kind lake"), (shapely.Point(0, 0), dict(kind="fence"), "must be a line"),
+                           (shapely.Point(0, 0), dict(kind="track", lane=2), "no setting lane")):
+        with pytest.raises(SystemExit, match=text):
+            Features(feature_file(tmp_path, (shape, p)))
+
+
+def test_gltf_round_trip(library, tmp_path):
+    model = gltf.read(library.models("linden")[0][1])
+    for binary in (False, True):
+        f = tmp_path / ("a.glb" if binary else "a.gltf")
+        box = gltf.write(f, [model], binary=binary)
+        assert np.allclose(box[3:], model.bounds[1], atol=1e-2) and np.allclose(gltf.box_of(f)[1], model.bounds[1], atol=1e-3)
+    assert np.array_equal(gltf.read(tmp_path / "a.gltf").parts[1].index, model.parts[1].index)
+
+
+def test_every_species_has_a_model(library):
+    for name, v in library.species.items():
+        if "viewer" not in v:
+            tall, wide = library.size(library.models(name)[0][1])
+            assert 0.3 < tall < 25 and wide > 0.2
+
+
+def test_own_model_wins(tmp_path):
+    import shutil
+    shutil.copytree(DATA, tmp_path / "data")
+    human = tmp_path / "data/models/human"
+    human.mkdir(exist_ok=True)
+    generated = DATA / "models/generated"
+    for end in (".gltf", ".bin"):
+        shutil.copy(generated / f"alder{end}", human / f"linden{end}")
+    assert Library(tmp_path / "data").models("linden")[0][1].parent == human
+
+
+def test_realized_equals_instanced(library, grid, tmp_path):
+    p = Plants.make(np.array([(X + 20, Y + 30), (X + 50.5, Y + 70)]), "alder", [10.0, 14.0], "trees", "t", radius=2.0)
+    rows = tiles.matrices(p, library, grid.middle((0, 0)), np.array([1.0, 2.0]))["alder"]
+    assert np.allclose(rows[:, 9:], [(-55, 1, 45), (-24.5, 2, 5)])
+    library.models("alder")
+    box = tiles.realized(tmp_path / "r.glb", dict(alder=rows), library, True, False)
+    linked = tiles.realized(tmp_path / "l.gltf", dict(alder=rows), library, False, True)
+    assert abs(box[4] - 16) < 0.05 and abs(linked[4] - 16) < 0.05
+    d = json.loads((tmp_path / "l.gltf").read_text())
+    assert len(d["meshes"]) == 1 and len(d["nodes"]) == 2
+
+
+def test_triangles_keep_holes():
+    t, _ = triangles_of(np.array([shapely.box(0, 0, 10, 10).difference(shapely.box(4, 4, 6, 6))]))
+    a, b = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+    assert np.isclose((a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum() / 2, 96)

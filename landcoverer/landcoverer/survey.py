@@ -1,0 +1,274 @@
+"""What grows and lies where: canopy, evergreen or not, kinds of ground, forest areas and single trees.
+
+The photos are only read here. Nothing in them ends up in the tiles as a picture.
+"""
+import json
+import logging
+
+import numpy as np
+import shapely
+from rasterio.features import shapes as outlines
+from scipy import ndimage
+from scipy.spatial import cKDTree
+
+from .grid import Raster
+
+log = logging.getLogger("landcoverer")
+
+TREE = 3.0              # metres; lower plants are bushes
+TALLEST = 38.0          # metres; higher "plants" are masts and cranes
+FOREST = 1500.0         # square metres; smaller groups are single trees
+NARROW = 7.0            # metres; half the width of the narrowest forest, so that tree rows stay single trees
+EVERGREEN = 0.20        # infrared index of a crown in the leafless photo
+WATER = -0.06           # infrared index below which something in the sea is open water
+GROUND = dict(deciduous=1, conifer=2, worn=3, lawn=4, meadow=5, rock=6, moss=7, sand=8, reeds=9, soil=10)
+
+disk = lambda r: np.hypot(*np.mgrid[-r:r + 1, -r:r + 1]) <= r + 0.3
+mean = lambda a, r: ndimage.uniform_filter(np.asarray(a, "f4"), 2 * r + 1, mode="nearest")
+
+
+def grown(mask, r):
+    return ndimage.distance_transform_edt(~mask) <= r if mask.any() else mask.copy()
+
+
+def opened(mask, r):
+    return grown(ndimage.distance_transform_edt(np.pad(mask, 1))[1:-1, 1:-1] > r, r) & mask
+
+
+def closed(mask, r):
+    return mask | (ndimage.distance_transform_edt(grown(mask, r)) > r)
+
+
+def large(mask, smallest):
+    """The parts of a mask with at least so many cells."""
+    parts, n = ndimage.label(mask)
+    return (np.bincount(parts.ravel(), minlength=n + 1) * (np.arange(n + 1) > 0) >= smallest)[parts]
+
+
+def regions(mask, raster, smallest, simple=1.0):
+    """Outlines of the parts of a mask."""
+    out = [shapely.geometry.shape(g) for g, v in outlines(mask.astype("u1"), mask, 4, raster.transform) if v]
+    out = [shapely.make_valid(p.simplify(simple)) for p in out if p.area >= smallest]
+    return [q for p in out for q in shapely.get_parts(p) if q.geom_type == "Polygon" and q.area >= smallest]
+
+
+def smooth_line(p, r=2.0):
+    """Rounds the stairs of the cells."""
+    q = p.buffer(r).buffer(-2 * r).buffer(r).simplify(0.4)
+    return q if q.geom_type == "Polygon" and not q.is_empty else p
+
+
+class Survey:
+    """All of it is made for the whole area at once, so that neighbouring tiles agree."""
+
+    def __init__(self, bounds, points, photo, infrared, buildings, paved, maps, sea, ground, veg_classes, low_classes):
+        self.raster = r = Raster(bounds, 1.0)
+        self.maps, self.ground = maps, ground
+        self.built = r.paint(shapely.buffer(buildings, 1.0)) if len(buildings) else np.zeros(r.shape, bool)
+        self.hard = paved
+        self.sea = r.paint(sea) if len(sea) else np.zeros(r.shape, bool)
+        self.photo, self.seen = photo
+        self.infrared, self.infrared_seen = infrared
+        total = self.photo.sum(0) + 1
+        self.green = (2 * self.photo[1] - self.photo[0] - self.photo[2]) / total
+        self.light = total / 3
+        self.warm = (self.photo[0] - self.photo[2]) / total
+        n, red = self.infrared[:2]
+        self.index = np.where(self.infrared_seen, (n - red) / (n + red + 1), 0)
+        self.measure(points, veg_classes, low_classes)
+        self.coast = ndimage.distance_transform_edt(~self.sea) < 35 if self.sea.any() else np.zeros(r.shape, bool)
+        self.water()
+        self.forests()
+        self.kinds()
+
+    # ---- the cloud
+    def measure(self, points, veg_classes, low_classes):
+        r = self.raster
+        height = points[:, 2] - self.ground(points[:, :2])
+        kind = points[:, 3]
+        # buildings that the footprints lack: wide groups of high points that are not plants
+        roof = r.count(points[~np.isin(kind, veg_classes) & (kind != 7) & (height > 2.5) & (height < 90), :2]) > 0
+        leafy = grown(r.count(points[np.isin(kind, veg_classes), :2]) > 0, 1)
+        roof = opened(closed(roof, 1.6), 2.5)
+        parts, n = ndimage.label(roof)
+        size, leaves, colour = (np.bincount(parts.ravel(), v.ravel(), n + 1) for v in (roof, leafy, self.green * roof))
+        self.built |= grown(((size >= 80) & (leaves < 0.35 * size) & (colour < 0.17 * size))[parts] & roof, 1)
+        high = np.isin(kind, veg_classes) & (height > TREE - 0.3) & (height < TALLEST)
+        top = r.highest(points[high, :2], height[high])
+        top[self.built] = 0
+        # the photo decides: no tree where it shows bright, colourless ground
+        bare = (mean(self.green, 1) < 0.09) & (mean(self.light, 1) > 105) & self.seen
+        top[bare] = 0
+        # what stays within a few metres of a wall is the edge of a roof, not a tree
+        near = grown(self.built, 3.5)
+        top[near & ~grown(closed(top > 0, 1) & ~near, 4)] = 0
+        top[near & (mean(self.green, 1) < 0.10) & self.seen & (self.light > 70)] = 0
+        self.top = top
+        self.canopy = ndimage.grey_closing(top, footprint=disk(2))
+        self.canopy[self.built] = 0
+        smooth = ndimage.gaussian_filter(self.canopy, 0.8)
+        self.smooth = np.where(self.canopy > 0, smooth, 0)
+        low = np.isin(kind, low_classes) & (height > 0.5) & (height < TREE)
+        self.low = r.highest(points[low, :2], height[low])
+        self.low[self.built | self.hard | grown(self.canopy > 0, 1)] = 0
+        self.evergreen = ndimage.percentile_filter(ndimage.gaussian_filter(self.index.astype("f4"), 0.7), 80, footprint=disk(2))
+
+    def water(self):
+        """Reeds: plants that stand in the sea or right at its edge."""
+        near = grown(self.sea, 12) & ~self.built & ~self.hard & (self.canopy < TREE)
+        wet = self.index < WATER if self.infrared_seen.any() else np.zeros(self.raster.shape, bool)
+        plain = np.sqrt(np.maximum(mean(self.light**2, 2) - mean(self.light, 2)**2, 0)) < 3.5
+        self.open_water = self.sea & (mean(wet, 1) > 0.5 if self.infrared_seen.any() else plain)
+        self.reeds = opened(near & self.sea & ~self.open_water & (mean(self.green, 1) > 0.10), 1.5)
+        self.reeds &= ~grown(self.canopy > TREE, 1)
+
+    # ---- trees
+    def forests(self):
+        """Closed canopy wider than a row of trees is a forest; everything else is single trees."""
+        r = self.raster
+        closed_canopy = closed(self.canopy > TREE, 3) & ~self.built & ~self.hard & ~self.sea
+        wide = opened(closed_canopy, NARROW)
+        park = np.zeros(r.shape, bool)
+        if self.maps["park"]:
+            park = r.paint(self.maps["park"])
+        self.forest = np.zeros(r.shape, bool)
+        parts, n = ndimage.label(wide)
+        size = np.bincount(parts.ravel(), minlength=n + 1) * r.cell**2
+        size[0] = 0
+        self.forest = size[parts] >= FOREST
+        self.park = park
+        # how wild a place is: much canopy around it, little that is built or paved
+        cover = mean(self.canopy > TREE, 22)
+        tamed = mean(self.built | self.hard, 22)
+        self.wild = np.clip((cover - 0.45) / 0.35, 0, 1) * np.clip(1 - (tamed - 0.06) / 0.2, 0, 1) * np.where(park, 0.4, 1)
+        self.share = mean(np.where(self.canopy > TREE, self.evergreen > EVERGREEN, 0), 7) / np.maximum(mean(self.canopy > TREE, 7), 0.05)
+        # areas that differ in species or undergrowth become areas of their own
+        species = np.digitize(ndimage.gaussian_filter(self.share, 6), (0.25, 0.65))
+        under = np.digitize(ndimage.gaussian_filter(self.wild, 6), (0.25, 0.7))
+        self.areas = []
+        rest = self.forest.copy()
+        for code in range(9):
+            part = opened(self.forest & (species * 3 + under == code), 4)
+            for p in regions(part, r, 700):
+                self.areas.append(smooth_line(p))
+                rest &= ~r.paint([p])
+        done = r.paint(self.areas) if self.areas else np.zeros(r.shape, bool)
+        self.label = np.zeros(r.shape, "i4")
+        for n, p in enumerate(self.areas, 1):
+            self.label[r.paint([p]) & (self.label == 0)] = n
+        # the slivers between them go to the nearest area
+        if done.any():
+            distance, near = ndimage.distance_transform_edt(self.label == 0, return_indices=True)
+            take = self.forest & (self.label == 0) & (distance < 25)
+            self.label[take] = self.label[tuple(near)][take]
+        self.forest = self.label > 0
+
+    def tops(self):
+        """Every tree top: position, height, crown radius, evergreen index and the forest area it is in (0 for none)."""
+        s = self.smooth
+        peak = np.zeros(s.shape, bool)
+        for low, high, radius in ((TREE, 9, 1), (9, 16, 2), (16, TALLEST, 2)):
+            peak |= (s >= low) & (s < high) & (s >= ndimage.maximum_filter(s, footprint=disk(radius)) - 1e-6)
+        parts, n = ndimage.label(peak, np.ones((3, 3)))
+        if not n:
+            return np.empty((0, 2)), *(np.empty(0) for _ in range(4))
+        rc = np.array(ndimage.center_of_mass(peak, parts, np.arange(1, n + 1)))
+        i = np.round(rc).astype(int)
+        high = ndimage.maximum(ndimage.maximum_filter(self.top, 3), parts, np.arange(1, n + 1))
+        xy = self.raster.points(*rc.T)
+        # the crown: canopy cells that are nearer to this top than to any other
+        cells = np.argwhere((self.canopy > TREE) & ~self.forest)
+        size = np.zeros(n)
+        if len(cells):
+            d, k = cKDTree(rc).query(cells, distance_upper_bound=9)
+            size = np.bincount(k[np.isfinite(d)], minlength=n + 1)[:n].astype(float)
+        return xy, high, np.sqrt(np.maximum(size, 4) / np.pi), self.evergreen[tuple(i.T)], self.label[tuple(i.T)]
+
+    # ---- ground
+    def kinds(self):
+        """The kind of ground on each cell."""
+        r, g = self.raster, GROUND
+        out = np.full(r.shape, g["lawn"], "u1")
+        green, light = mean(self.green, 1), mean(self.light, 1)
+        rough = np.sqrt(np.maximum(mean(self.light**2, 4) - mean(self.light, 4)**2, 0))
+        open_ground = (self.canopy < TREE) & ~self.hard & ~self.built
+        shade = light < 58
+        meadow = r.paint(self.maps["meadow"] + self.maps["field"] + self.maps["mire"])
+        far = ndimage.distance_transform_edt(~self.built) > 18
+        tall_grass = open_ground & ~shade & far & (rough > 9) & (green > 0.13) & (mean(open_ground, 9) > 0.55) & ~self.park
+        meadow |= large(opened(closed(tall_grass, 2), 4), 500)
+        out[meadow] = g["meadow"]
+        worn = open_ground & (green < 0.135) & (light > 82) & self.seen
+        out[opened(worn, 1)] = g["worn"]
+        rock = r.paint(self.maps["rock"])
+        colourless = (green < 0.15) & (light > 74)
+        out[rock] = g["moss"]
+        out[rock & open_ground & colourless & self.seen] = g["rock"]
+        under = self.forest & (self.wild > 0.2)
+        needles = ndimage.gaussian_filter(self.share, 4) > 0.5
+        out[under & ~rock] = np.where(needles, g["conifer"], g["deciduous"])[under & ~rock]
+        out[r.paint(self.maps["sand"])] = g["sand"]
+        out[grown(self.reeds, 1.5) | (self.sea & ~self.open_water)] = g["reeds"]
+        out[self.open_water] = g["sand"]
+        self.kind = out
+
+
+class Areas:
+    """The forest areas with their density and other parameters. Changes made by hand in areas/<id>.json win."""
+
+    def __init__(self, survey, folder):
+        self.rows, self.labels = [], survey.label
+        r = survey.raster
+        self.tops = survey.tops()
+        xy, high, _, evergreen, label = self.tops
+        for n, p in enumerate(survey.areas, 1):
+            cells = survey.label == n
+            size = cells.sum() * r.cell**2
+            if not size:
+                continue
+            mine = label == n
+            z = high[mine]
+            if len(z) < 3:
+                continue
+            place = p.representative_point()
+            conifer = float(survey.share[cells].mean())
+            tall = float(np.percentile(z, 80))
+            stony = stony_share(survey, cells)
+            shore = coast_share(survey, cells)
+            row = dict(id="F{:.0f}_N{:.0f}".format(np.floor(place.x), np.floor(place.y)), outline=p, area=float(size), density=round(float(len(z) / size * 100), 2),
+                       height=round(tall, 1), conifers=round(conifer, 2), wild=round(float(survey.wild[cells].mean()), 2), rock=round(stony, 2), shore=round(shore, 2),
+                       trees=int(len(z)), label=n)
+            row.update(self.guess(row), measured_height=row["height"])
+            file = folder / f"{row['id']}.json"
+            row["overrides"] = json.loads(file.read_text(encoding="utf-8")).get("overrides", {}) if file.exists() else {}
+            for k, v in row["overrides"].items():
+                if k not in ("density", "species", "undergrowth", "undergrowth_species", "skip", "height"):
+                    raise SystemExit(f"landcoverer: {file.name}: there is no setting {k} for a forest area")
+                row[k] = v
+            self.rows.append(row)
+        self.by_label = {row["label"]: row for row in self.rows}
+        log.info("%d forest areas, %d single trees", len(self.rows), int((label == 0).sum()))
+
+    @staticmethod
+    def guess(row):
+        """Species and undergrowth from what was measured."""
+        c = row["conifers"]
+        pine = min(0.9, 0.45 + 1.2 * row["rock"])
+        species = dict(pine=c * pine, spruce=c * (1 - pine))
+        alder = min(0.6, row["shore"])
+        species.update(birch=(1 - c) * (0.75 - 0.6 * alder), alder=(1 - c) * alder, maple=(1 - c) * 0.1, ash=(1 - c) * 0.15 * (1 - alder / 0.6))
+        total = sum(species.values())
+        species = {k: round(v / total, 2) for k, v in species.items() if v / total > 0.03}
+        wild = row["wild"]
+        under = dict(density=round(max(0.0, wild - 0.2) * 14, 1))              # plants on 100 square metres
+        plants = dict(deciduous_sapling=0.55 * (1 - c) + 0.15, conifer_sapling=0.6 * c + 0.05, bush=0.3 * (1 - c) + 0.05)
+        total = sum(plants.values())
+        return dict(species=species, undergrowth=under["density"], undergrowth_species={k: round(v / total, 2) for k, v in plants.items()})
+
+
+def stony_share(survey, cells):
+    return float(np.isin(survey.kind[cells], (GROUND["rock"], GROUND["moss"])).mean())
+
+
+def coast_share(survey, cells):
+    return float(survey.coast[cells].mean())

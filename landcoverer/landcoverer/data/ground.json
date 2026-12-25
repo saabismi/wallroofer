@@ -1,0 +1,12 @@
+{
+ "deciduous": {"slot": 1, "label": "Deciduous forest floor"},
+ "conifer":   {"slot": 2, "label": "Coniferous forest floor"},
+ "worn":      {"slot": 3, "label": "Worn, gravelly grass"},
+ "lawn":      {"slot": 4, "label": "Lawn"},
+ "meadow":    {"slot": 5, "label": "Meadow", "picture": "meadow"},
+ "rock":      {"slot": 6, "label": "Bare rock", "picture": "rock"},
+ "moss":      {"slot": 7, "label": "Mossy rock", "picture": "mossy_rock"},
+ "sand":      {"slot": 8, "label": "Sand", "picture": "sand"},
+ "reeds":     {"slot": 9, "label": "Reed bed", "picture": "reed_bed"},
+ "soil":      {"slot": 10, "label": "Garden soil", "picture": "soil"}
+}
