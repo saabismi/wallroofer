@@ -1,27 +1,33 @@
 """Build one real building: a footprint with fitted roof parts, dressed in a style."""
 import json
 import math
+import zlib
 from dataclasses import replace
 
 import numpy as np
 import shapely
-from shapely.geometry import LineString, Polygon, box
+from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import split, unary_union
 
-from . import tower
+from . import domes, doors, parking, tower
 from .geometry import CORNER, LOGGIA_H, LOGGIA_W, PIPE_END, PIPE_R, Mesh, Part, tidy_log, triangles
 from .roofs import Cell, Roof, axes, cuts, divide, fit, fit_one, quality
 
 PARAPET = 0.35
+ABOVE_ROOF = 0.3          # a window this much above a lower roof beside it
+ROOM = 1.5                # a window needs a room this deep behind it
 SLIVER = 0.5             # smallest piece of a roof part worth keeping, square metres
 NARROW = 1.5              # a piece of the footprint narrower than this has no room inside, only wall
+TOUCH, SHARED_WALL = 0.1, 1.0      # buildings this close, along this much wall, are connected
+SPLIT = 1.5               # half the width that a part with its own material needs at least
 SHARED_EAVE = 8.0         # it shares the eave of a wall in line with its end, up to this far away
 LOW_STEP = 1.0            # a lower step than this between two sloping roofs is sheet metal, not wall
 LOWEST_EAVE = 2.2         # roofs measured lower than this above the ground are lifted to it
 ROAD_REACH = 80           # roads and highways further than this do not affect the entrance
 SHORTEST_FRONT = 3.0      # a short wall needs this length to get the entrance
 LONG = 20, 2.2            # a long building: at least this many metres, and this many times its width
+HIGH_STOREY, SURELY = 4.0, 4   # a low use class does not limit a building this many storeys high, unless they are as high as in a hall
 MOST_STEPS = 0.9          # a door further than this above its usual height is moved down instead of getting steps
 LEAST_PLINTH = 0.3        # visible concrete under a wall that continues down a slope
 ABOVE_DOOR = 0.25         # wall between a door and a window above it
@@ -34,6 +40,8 @@ PORCH_WIDTH = 4.8         # a closed porch (kuisti) of a detached house is narro
 PORCH_DOOR = 1.7          # its door needs a wall this long
 PORCH_AREA = 3, 16        # and this big, square metres
 ONE_ROOF = 0.55, 30       # share of points within 0.3 m, and slope, that one gable over the whole house needs
+READ = {"parts.0.roof.material", "parts.0.roof.sloped_material"}      # what tools/roof_colours.py writes, with a "source"
+LOW_CLASSES = "42211", "42221", "42231", "42241", "42251", "42261"      # one or two storeys
 TOUCH = 0.2               # walls closer than this to another building are shared walls
 
 
@@ -42,6 +50,11 @@ def rectangle(centre, u, length, width):
     c, u = np.asarray(centre), np.asarray(u)
     v = np.array([-u[1], u[0]])
     return Polygon([c + u * a * length / 2 + v * b * width / 2 for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+
+
+def only_areas(shape):
+    """The polygons of a shape. Overlays can leave stray lines and points, and the next overlay would refuse those."""
+    return shapely.MultiPolygon([g for g in shapely.get_parts(shape) if g.geom_type == "Polygon"])
 
 
 def pieces(shape):
@@ -252,15 +265,35 @@ class SitePart(Part):
         corners = np.vstack(rings(polygon))
         self.H = float(roof.z(*corners.T).min()) - (0 if self.flat else self.r["thickness"])
         self.highest = float(roof.z(*corners.T).max())
-        if roof.kind in ("gable", "hip"):
+        if roof.kind in ("gable", "hip", "arch"):
             self.highest = roof.a
         self.top = self.H + (PARAPET if self.flat else 0)
         self.walls = {}
         self.porch = False                                      # a closed porch (kuisti) with the entrance
         self.passages = ()
+        self.building = [self]                                  # all parts of the building
+        self.under_domes = Polygon()
 
     def world(self, x, y, z):
         return x, y, z + self.base_z
+
+    def highest_at(self, spots):
+        """The highest point of the roof at some points, with the parapet of a flat one."""
+        return max(float(self.fit.z(*q)) for q in spots) + (PARAPET if self.flat else 0)
+
+    def has_room(self, name, a, b, z):
+        """True if there is a room behind a wall between two points along it: the building is deep enough at that height."""
+        lines = [LineString([self.at(name, k, 0, -out)[:2] for out in (0.05, ROOM)]) for k in np.linspace(a, b, 5)]
+        for line in lines:                                      # one is enough: rooms in sharp corners are fine
+            left = line.difference(self.polygon)
+            for part in self.building:
+                if left.length > 0.05 and part is not self and part.polygon.intersects(left):
+                    behind = left.intersection(part.polygon)
+                    if part.under(*behind.centroid.coords[0]) > z:
+                        left = left.difference(part.polygon)
+            if left.length <= 0.05:
+                return True
+        return False
 
     def side(self, name):
         w = self.walls[name]
@@ -294,6 +327,12 @@ class SitePart(Part):
         if shape.geom_type != "Polygon" or shape.area < 0.05:
             return []
         return list(shape.exterior.coords)[:-1]
+
+    def facade(self, name):
+        return self.walls[name].get("material", self.s["wall"])
+
+    def stripes(self, name):
+        return self.walls[name].get("stripes", self.s.get("stripes"))
 
     def flashing(self, name):
         w = self.walls[name]
@@ -335,8 +374,10 @@ class SitePart(Part):
     # -- openings ---------------------------------------------------------
     def openings(self, name):
         s, w = self.s, self.walls[name]
-        win, site = s.get("windows"), s["site"]
-        if w["shared"] or w["L"] < 1.6:
+        win, site = w.get("windows", s.get("windows")), s["site"]
+        long = w["long"] or bool(w.get("windows")) and w["L"] >= 3       # windows chosen for this wall
+        over = w["part"].highest_at if w.get("above") else None     # a lower part of the building stands in front
+        if (w["shared"] and not over) or w["L"] < 1.6:
             return []
         if win and "others" in win and w["role"] not in win["sides"]:
             win = win["others"]                                 # another kind of windows on the other sides
@@ -345,6 +386,7 @@ class SitePart(Part):
             return []
         L, wall, found = w["L"], Polygon(outline).buffer(-0.04, join_style="mitre"), []
         corner = CORNER if L > 4 else 0.3
+        bands = bool(win and win.get("band"))                   # windows side by side in one long strip on every storey
 
         def add(kind, spec, centre, z, confidence):
             tex, width, height = spec[:3]
@@ -353,8 +395,12 @@ class SitePart(Part):
             if kind == "door":                                  # a little lower under a low eave
                 height = max(1.8, min(height, min((q[1] for q in outline if q[1] > 0.5), default=0) - z - 0.08))
             shape = box(a, z, b, z + height)
+            if over and (kind != "window" or z < over(self.at(name, k, 0)[:2] for k in np.linspace(a, b, 5)) + ABOVE_ROOF):
+                return False
             if a < corner - 0.01 or b > L - corner + 0.01 or not wall.contains(shape) \
-                    or any(shape.intersects(o[0].buffer(0.05)) for o in found):
+                    or any(shape.intersects(o[0].buffer(-0.05 if kind == "window" == o[1]["kind"] and bands else 0.05)) for o in found):
+                return False
+            if kind != "door" and not self.has_room(name, a, b, z + height):
                 return False
             found.append((shape, dict(kind=kind, side=name, texture=tex, s0=a, s1=b, z0=z, z1=z + height,
                                       source="assumed", confidence=confidence)))
@@ -388,7 +434,7 @@ class SitePart(Part):
             storey = -min(c["lower"] for c in near) * s["storey_h"]
             spots = [self.at(name, centre + a, 0, out) for a in (-width / 2, 0, width / 2) for out in (0.1, 1.0)]
             ground = max(max(self.terrain(x, y) - self.base_z for x, y, _ in spots), 0.4 - s["below"])
-            drive = kind in ("garage", "dock")
+            drive = (kind.startswith("garage") or kind == "dock")
             z = storey + (0.03 if drive else s["plinth"])
             moved = storey - ground > (0.1 if drive else MOST_STEPS)        # a small difference is left to the steps
             z = z - (storey - ground) if moved else max(z, ground + 0.05)
@@ -408,7 +454,7 @@ class SitePart(Part):
                     found[-1][1]["ground"] = round(z, 2)        # no steps
 
         doors, balconies = [], []
-        rule = site.get("entrance") if w["role"] == "front" else site.get("back_doors") if w["role"] == "back" else None
+        rule = None if over else site.get("entrance") if w["role"] == "front" else site.get("back_doors") if w["role"] == "back" else None
         if rule and not (w["main"] or (rule.get("every") and L >= 8)):
             rule = None
         kinds = self.lib.windows
@@ -418,7 +464,14 @@ class SitePart(Part):
             rule = dict(type=rule["small"])
             door = self.lib.doors[rule["type"]]
         bays = []
-        if win and (w["long"] or rule):
+        if rule and not win:                                    # a wall without windows can still have a door
+            bays = [L / 2] if door[1] <= L - 2 * corner else []
+        elif bands and w["L"] > 2 * corner + 1:
+            n = max(1, round((L - 2 * corner) / win["bay"]))
+            step = (L - 2 * corner) / n
+            bays = [corner + (i + 0.5) * step for i in range(n)]
+            fits = [(kinds[p][0], step, *kinds[p][2:]) for p in win["pattern"]]
+        elif win and (long or rule):
             widest = max([f[1] for f in fits] + ([door[1]] if door else []) + [0.6])
             room = L - 2 * corner - widest
             n = max(1, int(room / win["bay"] + 1e-6) + 1) if room >= 0 else 0
@@ -444,7 +497,7 @@ class SitePart(Part):
         recessed = s.get("balconies", {}).get("recessed")
         lower = lambda c: min(q["lower"] for q in under(c - 0.3, c + 0.3))
         sides = win and w["role"] in win.get("sides", ["front", "back", "side"])
-        ends = win.get("ends", s.get("ends", 0)) if fits and not w["long"] and not rule else 0
+        ends = win.get("ends", s.get("ends", 0)) if fits and not long and not rule and not bands else 0
         while ends and L / (ends + 1) < fits[0][1] + 0.4:
             ends -= 1
         ends = [L * (i + 1) / (ends + 1) for i in range(ends)]
@@ -467,12 +520,12 @@ class SitePart(Part):
                 if i in balconies and not recessed and k > -lower(c) \
                         and add("balcony_door", self.lib.doors["balcony"], c, floor + 0.02, 0.2):
                     continue
-                if fits and w["long"] and sides:
+                if fits and (long or bands) and sides:
                     t = fits[i % len(fits)]
                     add_window(t, c, floor + win.get("sill", t[3]))
             for c in ends:
                 add_window(fits[0], c, floor + win.get("sill", fits[0][3]))
-        places = [(c, fits[i % len(fits)]) for i, c in enumerate(bays)] if fits and w["long"] and sides else [(c, fits[0]) for c in ends]
+        places = [(c, fits[i % len(fits)]) for i, c in enumerate(bays)] if fits and long and sides else [(c, fits[0]) for c in ends]
         for c, t in places if not alone else []:                # low windows high up in a tall plinth
             near = under(c - t[1] / 2, c + t[1] / 2)
             top = s["plinth"] - max(q["lower"] for q in near) * s["storey_h"]
@@ -484,7 +537,7 @@ class SitePart(Part):
             for aside in (0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2):  # a porch or a wing can cover the middle
                 if add("window", t, ridge[0][0] + aside, s["plinth"] + s["storeys"] * s["storey_h"] + t[3], 0.2):
                     break
-        return [o for _, o in found]
+        return joined([o for _, o in found]) if bands else [o for _, o in found]
 
     # -- roof -------------------------------------------------------------
     def extrude(self, polygon, z0, z1, side, top):
@@ -503,8 +556,7 @@ class SitePart(Part):
         """Roof area in plan: the part, its overhang, and any run into a taller roof beside it."""
         area = roof_outline(self.polygon, self.r["overhang"], len(others) == 1)
         area = shapely.difference(area, unary_union(blocked + taken), grid_size=0.001)
-        area = shapely.MultiPolygon([g for g in shapely.get_parts(area) if g.geom_type == "Polygon"])   # no stray lines
-        area = shapely.union(area, self.polygon, grid_size=0.001)
+        area = only_areas(shapely.union(only_areas(area), self.polygon, grid_size=0.001))
         if self.fit.kind == "gable":
             along = np.array([-self.fit.across[1], self.fit.across[0]])
             for w in self.walls.values():
@@ -521,7 +573,7 @@ class SitePart(Part):
                     if other.fit.z(x, y) >= self.fit.a:
                         corners = [w["p"], w["p"] + w["u"] * w["L"]]
                         run = Polygon([*corners, corners[1] + n * d, corners[0] + n * d])
-                        area = shapely.union(area, run.buffer(0.01, join_style="mitre"), grid_size=0.001)
+                        area = only_areas(shapely.union(area, run.buffer(0.01, join_style="mitre"), grid_size=0.001))
                         break
         pieces = [g for g in getattr(area, "geoms", [area]) if g.geom_type == "Polygon" and g.intersects(self.polygon)]
         return max(pieces, key=lambda g: g.area)
@@ -537,7 +589,7 @@ class SitePart(Part):
                           w["part"].fit.z(*(w["p"] + w["u"] * w["L"] * k)) > self.H for k in (0.02, 0.5, 0.98))]
             # it stands 4 cm out over a neighbour too: flush with the wall below, the two would flicker
             blocked = [b.buffer(-0.04, join_style="mitre") for b in blocked]
-            ring = shapely.difference(ring, unary_union(hidden + blocked), grid_size=0.001)
+            ring = shapely.difference(ring, unary_union(hidden + blocked + [self.under_domes]), grid_size=0.001)
             for g in getattr(ring, "geoms", [ring]):
                 if g.geom_type == "Polygon" and g.area > 0.02:
                     self.extrude(g, self.top - PARAPET - 0.01, self.top + 0.05, r["trim"], r["trim"])
@@ -549,12 +601,15 @@ class SitePart(Part):
         for face, up in f.faces():
             level = np.array([-up[1], up[0]])                   # along the eaves
             uv = lambda p: (float(np.dot(p, level)), stretch * float(np.dot(p, up)))
+            if f.kind == "arch":
+                uv = lambda p: (float(np.dot(p, level)), float(f.length(f.t(*p))))
             piece = area.intersection(face)
             for g in getattr(piece, "geoms", [piece]):
                 if g.geom_type != "Polygon" or g.area < 1e-4:
                     continue
                 for t in triangles(g):
-                    self.mesh.face([self.world(*p, height(p)) for p in t], [uv(p) for p in t], r["material"])
+                    curved = [(*(-2 * f.b * float(f.t(*p)) * np.array(f.across)), 1.0) for p in t] if f.kind == "arch" else None
+                    self.mesh.face([self.world(*p, height(p)) for p in t], [uv(p) for p in t], r["material"], curved)
                     self.mesh.face([self.world(*p, height(p) - thick) for p in t[::-1]], [uv(p) for p in t[::-1]], r["trim"])
                 for ring in rings(g):
                     for p, q in zip(ring[:-1], ring[1:]):
@@ -613,9 +668,22 @@ class SitePart(Part):
                 w = self.walls[o["side"]]
                 c = w["p"] + w["u"] * (o["s0"] + o["s1"]) / 2 - outward(w) * (q["setback"] + q["d"] / 2)
                 shape = rectangle(c, w["u"], q["w"], q["d"])
-                if self.polygon.buffer(-0.3).contains(shape):
+                if self.polygon.buffer(-0.3).contains(shape) and not self.under_domes.intersects(shape):
                     self.extrude(shape, self.H, self.H + q["h"], s["wall"], s["roof"]["material"])
                     self.log.append(dict(kind="lift_room", source="assumed", confidence=0.3))
+
+
+def joined(openings):
+    """Windows that touch each other as one long window; repeat: how many times its picture is repeated."""
+    out = []
+    for o in sorted(openings, key=lambda o: (o["kind"] != "window", o["z0"], o["s0"])):
+        last = out[-1] if out else None
+        if last and o["kind"] == last["kind"] == "window" and o["texture"] == last["texture"] \
+                and abs(o["z0"] - last["z0"]) < 0.01 and abs(o["s0"] - last["s1"]) < 0.02:
+            last.update(s1=o["s1"], repeat=last["repeat"] + 1)
+        else:
+            out.append(dict(o, repeat=1) if o["kind"] == "window" else o)
+    return out
 
 
 def choose_style(rules, facts):
@@ -634,6 +702,109 @@ def choose_style(rules, facts):
         if ok:
             return rule
     raise ValueError("style_rules.json: no rule matched; add one with an empty \"when\"")
+
+
+def choose(footprint, cells, ground, use_class, spec, rules, outside=False):
+    """Style of a building, written to its specification, and the facts and the rule behind it.
+
+    outside: not in the area whose own footprints the usual rules were made for.
+    """
+    main = max(cells, key=lambda c: c.polygon.area) if cells else None
+    eave = float(main.roof.z(*np.vstack(rings(main.polygon)).T).min()) - ground if main else 0
+    # a low hall can be the largest part of a tall building, so the average height counts as well
+    average = sum((float(c.roof.z(*c.polygon.centroid.coords[0])) - ground) * c.polygon.area for c in cells) / footprint.area
+    facts = dict(use_class=use_class, outside=int(outside), length=longest(footprint), area=footprint.area,
+                 roundness=4 * math.pi * footprint.area / footprint.length ** 2, measured=int(bool(cells)),
+                 pitch=main.roof.pitch if main else 0, height=eave, storeys=max(1, int(eave / 3 + 0.2), int(average / 3)))
+    rule = choose_style(rules, facts)
+    if spec.get("style") in (None, spec.get("suggested_style")):
+        spec["style"] = rule["style"]                       # not changed by hand: follow the rules
+    spec["suggested_style"] = rule["style"]
+    return facts, rule
+
+
+def usual_wall(spec, style, rule):
+    """Wall material of a building by its style. A rule can give several, and a building then always gets the same one of them."""
+    wall = style["parts"][0]["wall"]
+    if "walls" not in rule or spec["style"] != rule["style"] or "parts.0.wall" in spec.get("overrides", {}):
+        return wall
+    return rule["walls"][zlib.crc32(spec["id"].encode()) % len(rule["walls"])]
+
+
+def overlay(shape, outline):
+    """The parts of a shape inside and outside an outline that may run almost along the shape's own edges."""
+    shape, outline = shapely.make_valid(shape), shapely.make_valid(outline)
+    for grid in (None, 0.01, 0.05):
+        try:
+            return [shapely.MultiPolygon(pieces(cut(shape, outline, grid_size=grid))) for cut in (shapely.intersection, shapely.difference)]
+        except shapely.GEOSException as e:
+            error = e
+    raise error
+
+
+def cut_areas(cell, areas):
+    """A flat roof part cut where another material begins, unless that would leave a narrow strip."""
+    out = [cell.polygon]
+    if cell.roof.kind != "flat":
+        return out
+    for a in areas:
+        if "facing" in a:
+            continue
+        for p in list(out):
+            inside, rest = overlay(p, a["outline"])
+            if min(inside.buffer(-SPLIT).area, rest.buffer(-SPLIT).area) > 0:
+                out.remove(p)
+                out += [inside, rest]
+    return out
+
+
+def by_hand(spec):
+    """Whether somebody has changed a building's specification."""
+    changed = set(spec.get("overrides") or ()) - (READ if "source" in spec else set())
+    return bool(changed or any(spec.get(k) for k in ("outline", "extras", "roofs", "passages", "areas", "year", "purpose")) or not spec.get("use_points", True)
+                or spec.get("style") not in (None, spec.get("suggested_style")))
+
+
+def connected(shapes):
+    """For each footprint the others it shares a wall with."""
+    links = [[] for _ in shapes]
+    for a, b in shapely.STRtree(shapes).query(shapes, predicate="dwithin", distance=TOUCH).T.tolist():
+        if a < b and shapes[a].buffer(TOUCH).intersection(shapes[b].boundary).length >= SHARED_WALL:
+            links[a].append(b)
+            links[b].append(a)
+    return links
+
+
+def spread(starts, links):
+    """Everything connected to the starting buildings, step by step: {building: the start it was reached from}."""
+    source, line = {k: k for k in starts}, list(starts)
+    for k in line:
+        for n in links[k]:
+            if n not in source:
+                source[n] = source[k]
+                line.append(n)
+    return source
+
+
+def shared_walls(links, walls, areas, own):
+    """Walls that buildings take from the ones they are connected to: {building: (material, source building)}.
+
+    The buildings in own have a reason for their wall: they keep it, and those joined to them follow.
+    In a group without any, all follow the largest building.
+    """
+    order = sorted(range(len(links)), key=lambda k: -areas[k])
+    source = spread([k for k in order if k in own], links)
+    for k in order:
+        if k not in source:
+            source.update(spread([k], links))
+    return {k: (walls[s], s) for k, s in source.items() if walls[s] != walls[k]}
+
+
+def most_storeys(use_class, style, height):
+    """The most storeys that the use class allows, or None. A building far too high for its class has more of them all the same."""
+    if use_class not in LOW_CLASSES or style["storey_h"] < HIGH_STOREY and height - style["plinth"] >= SURELY * style["storey_h"]:
+        return None
+    return 2
 
 
 def storeys(style, height, limit):
@@ -665,6 +836,11 @@ def default_roof(polygon, part, front):
         v = min((u, v), key=lambda d: np.ptp(c @ d))
         t = c @ v
         return Roof("gable", eave + r["thickness"] + slope * np.ptp(t) / 2, -slope, tuple(v), (t.min() + t.max()) / 2)
+    if r["type"] == "arch":                                 # over the shorter side; the pitch is from the eave to the top
+        v = min((u, v), key=lambda d: np.ptp(c @ d))
+        t = c @ v
+        half = np.ptp(t) / 2
+        return Roof("arch", eave + r["thickness"] + slope * half, -slope / half, tuple(v), (t.min() + t.max()) / 2, half=half)
     if r["type"] == "hip":                                  # on a square the four sides meet in one point
         v = min((u, v), key=lambda d: np.ptp(c @ d))
         t, s = c @ v, c @ np.array((-v[1], v[0]))
@@ -726,11 +902,12 @@ def entrance_wings(polygon, walls):
     return found
 
 
-def front_wall(polygon, neighbours, roads, highways=None, porch=None, facing=None):
+def front_wall(polygon, neighbours, roads, highways=None, porch=None, facing=None, closed=()):
     """The wall that most likely has the entrance.
 
     A closed porch always has it, in the wall that suits it best by the rules below.
     facing: the wall must face this way, if any free wall does, whatever the roads are like.
+    closed: parts of the building without doors.
     A long building with a small wing on a long side has it in the wing. Otherwise the wall is free,
     long and near a road. Highways do not count as roads. A wall with a highway in front and no smaller
     road between them is used only if every free wall is like that.
@@ -742,6 +919,7 @@ def front_wall(polygon, neighbours, roads, highways=None, porch=None, facing=Non
         w["spot"] = w["middle"] + outward(w) * 2
         w["highway"] = faces(w["spot"], outward(w), highways, roads)
         w["wing"] = False
+    walls = [w for w in walls if not any(c.distance(Point(w["middle"])) < 0.05 for c in closed)] or walls
     for wing in entrance_wings(polygon, everything):
         for w in walls:
             w["wing"] |= wall_distance(wing, w["middle"]) < 0.01 and w["L"] >= SHORTEST_FRONT
@@ -799,7 +977,8 @@ def passage(mesh, area, height, footprint, ground, below, wall):
                           [(0, -below), (L, -below), (L, height), (0, height)], wall)
 
 
-def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads, highways, spec, library, rules, passages=()):
+def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads, highways, spec, library, rules, passages=(), wall=None, areas=(),
+          known=None, on_top=(), outside=False):
     """Geometry and report for one building. All plan coordinates are metres from the tile centre.
 
     cells: fitted roof parts with absolute heights. ground: height of the ground beside the
@@ -807,37 +986,43 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
     that gives the ground height at x, y. spec: the building's specification.
     roads, highways: lines near the building, or None.
     passages: (outline, height) of openings that go through the building at ground level.
+    wall: material of a building it is connected to, used instead of the style's.
+    areas: dicts with an outline and the wall or roof material, windows or stripes of the parts inside it, or,
+    with facing (two compass bearings, clockwise), those of the walls there that face that way.
+    openings=False leaves the parts inside without windows and doors.
+    known: (year, where it comes from, purpose code) from the footprints, or None; they choose the doors.
+    outside: see choose.
+    on_top: domes (see domes.py) that stand on the flat roofs, with absolute heights.
     """
     footprint = tidy(footprint)
-    cells = [replace(c, polygon=p) for c in cells for p in pieces(c.polygon)]
+    cells = [replace(c, polygon=p) for c in cells for q in cut_areas(c, areas) for p in pieces(q)]
     neighbours = [tidy(n) for n in neighbours]
-    entrance = front_wall(footprint, [(n, None) for n in neighbours], roads, highways)
+    closed = [a["outline"] for a in areas if a.get("openings") is False and "facing" not in a]
+    entrance = front_wall(footprint, [(n, None) for n in neighbours], roads, highways, closed=closed)
     front = outward(entrance)
-    main = max(cells, key=lambda c: c.polygon.area) if cells else None
-    eave = float(main.roof.z(*np.vstack(rings(main.polygon)).T).min()) - ground if main else 0
-    # a low hall can be the largest part of a tall building, so the average height counts as well
-    average = sum((float(c.roof.z(*c.polygon.centroid.coords[0])) - ground) * c.polygon.area for c in cells) / footprint.area
-    facts = dict(use_class=use_class, length=longest(footprint), area=footprint.area,
-                 roundness=4 * math.pi * footprint.area / footprint.length ** 2, measured=int(bool(cells)),
-                 pitch=main.roof.pitch if main else 0, height=eave, storeys=max(1, int(eave / 3 + 0.2), int(average / 3)))
-    rule = choose_style(rules, facts)
-    if spec.get("style") in (None, spec.get("suggested_style")):
-        spec["style"] = rule["style"]                       # not changed by hand: follow the rules
-    spec["suggested_style"] = rule["style"]
+    facts, rule = choose(footprint, cells, ground, use_class, spec, rules, outside)
     style = library.resolve(spec)
+    age = doors.furnish(style, spec, known, library.door_rules)
     base = style["parts"][0]
-    if "water_tower" in base:
+    base["wall"] = wall or usual_wall(spec, style, rule)
+    if "water_tower" in base or "parking" in base:
         mesh = Mesh()
-        features, top = tower.draw(mesh, footprint, ground, below, style, front, library)
+        if "parking" in base:
+            features, eave = parking.draw(mesh, footprint, cells, ground, below, terrain, style, roads)
+            top, measured_roof = eave + base["parking"]["parapet"], bool(cells)
+        else:
+            features, top = tower.draw(mesh, footprint, ground, below, style, front, library)
+            eave, measured_roof = base["water_tower"]["tank_top"], False
         return mesh, dict(
             id=spec["id"], style=spec["style"], style_reason=rule["why"] if spec["style"] == rule["style"] else "set by hand",
-            style_confidence=rule["confidence"] if spec["style"] == rule["style"] else 1.0, use_class=use_class or None,
+            style_confidence=rule["confidence"] if spec["style"] == rule["style"] else 1.0, use_class=use_class or None, wall=base["wall"],
             area=round(footprint.area, 1), length=round(facts["length"], 1), ground=round(ground, 2),
-            roof_source="assumed from the style", roofs_lifted=0,
+            roof_source="shape set by hand, height from the point cloud" if measured_roof else "assumed from the style", roofs_lifted=0, **dict(age, door=None),
             entrance=dict(bearing=round(math.degrees(math.atan2(*front))) % 360, in_wing=False, faces_highway=entrance["highway"]),
-            parts=[dict(shape=footprint, roof="flat", pitch=0.0, eave=base["water_tower"]["tank_top"], top=round(top, 2),
-                        storeys=base["storeys"], area=round(footprint.area, 1), features=tidy_log(features))])
-    by_hand = "parts.0.roof.type" in spec.get("overrides", {})
+            parts=[dict(shape=footprint, roof="flat", pitch=0.0, eave=round(eave, 2), top=round(top, 2),
+                        storeys=base["parking"].get("levels", 1) + 1 if "parking" in base else base["storeys"], area=round(footprint.area, 1),
+                        features=tidy_log(features))])
+    roof_by_hand = "parts.0.roof.type" in spec.get("overrides", {})
     if base["roof"].get("high_side") == "front" and base["roof"]["type"] == "shed":
         high = uphill(cells, footprint)                     # a garage has its doors under the high eave: the roof decides
         if high is not None:
@@ -847,7 +1032,7 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
         down = min(max(0.0, ground - max(terrain(*q) for q in spots)), max(0.0, below - 0.5))
         ground, below = ground - down, below - down         # the floor is level with the yard in front of the doors
     porch, porch_part, door_in_porch = None, None, False
-    if base.get("one_roof") and not by_hand:                # a detached house: one gable, and the door in the porch
+    if base.get("one_roof") and not roof_by_hand:           # a detached house: one gable, and the door in the porch
         body, porch = split_porch(footprint)
         points = measured(cells, porch) if porch is not None else []
         joined = one_gable(footprint, cells, True) if len(points) >= 4 else []
@@ -874,7 +1059,7 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
     roofs = [(c.polygon, c.roof.moved(0, 0, -ground)) for c in cells] \
         or [(house, default_roof(house, base, front))]
     steep = footprint.area <= STEEP_SHED[0] and any(c.roof.kind == "shed" and c.roof.pitch > STEEP_SHED[1] for c in cells)
-    if by_hand and cells:
+    if roof_by_hand and cells:
         roofs = [(footprint, chosen_roof(footprint, default_roof(footprint, base, front), roofs))]
     lifted = 0
     for i, (polygon, roof) in enumerate(roofs):             # a roof on the ground is a ground error or a canopy
@@ -882,7 +1067,7 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
         if lowest < LOWEST_EAVE and not (i < len(cells) and cells[i].fit.get("by_hand")):
             roofs[i] = polygon, roof.moved(0, 0, LOWEST_EAVE - lowest)
             lifted += 1
-    few = not by_hand and (steep or len(cells) == 1 and cells[0].fit["points"] < 20 and footprint.area < 80
+    few = not roof_by_hand and (steep or len(cells) == 1 and cells[0].fit["points"] < 20 and footprint.area < 80
                            and base["roof"]["type"] != "flat")
     if few:                                                 # enough points for the height, not for the shape
         middle = footprint.centroid.coords[0]
@@ -891,7 +1076,6 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
         lowest = float(usual.z(*np.vstack(rings(footprint)).T).min())
         roofs = [(footprint, usual.moved(0, 0, max(0.0, LOWEST_EAVE - lowest)))]
         lifted = int(lowest < LOWEST_EAVE)
-    limit = 2 if use_class in ("42211", "42221", "42231", "42241", "42251", "42261") else None
     mesh, parts = Mesh(), []
     for polygon, roof in roofs:
         s = json.loads(json.dumps(base))
@@ -899,10 +1083,16 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
         s["roof"]["type"] = roof.kind
         if roof.kind != "flat":                             # felt lies on flat roofs, sheet metal on sloping ones
             s["roof"]["material"] = s["roof"].get("sloped_material", s["roof"]["material"])
+        for a in areas:                                     # materials of this part of the building only
+            if "facing" not in a and overlay(polygon, a["outline"])[0].area > polygon.area / 2:
+                s["wall"], s["roof"]["material"] = a.get("wall", s["wall"]), a.get("roof", s["roof"]["material"])
+                s.update({k: a[k] for k in ("windows", "stripes") if k in a})
+                if a.get("openings") is False:              # no windows, doors or balconies
+                    s.update(windows=None, attic=None, site=dict(s["site"], entrance=None, back_doors=None, balconies=None), closed=True)
         s["roof"]["overhang"] = min(s["roof"]["overhang"], 0.1 * longest(polygon))
         part = SitePart(s, polygon, roof, ground, mesh, [], library, terrain)
         s["plinth"] = min(s["plinth"], max(0.05, part.H - 2.0))
-        s["storeys"], s["storey_h"] = storeys(s, part.H, limit)
+        s["storeys"], s["storey_h"] = storeys(s, part.H, most_storeys(use_class, s, part.H))
         if base.get("one_roof"):                            # one full storey, the next one is inside the roof
             s["storeys"], s["storey_h"] = base["storeys"], min(base["storey_h"], (part.H - s["plinth"]) / base["storeys"])
         part.passages = passages
@@ -927,10 +1117,18 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
             if other is not None:
                 spots = [w["p"] + w["u"] * w["L"] * k for k in (0.02, 0.25, 0.5, 0.75, 0.98)]
                 w["bottom"] = max(-below, min(float(other.fit.z(*q)) for q in spots) - 0.4)
+            bearing, middle = math.degrees(math.atan2(*outward(w))), Point(w["p"] + w["u"] * w["L"] / 2)
+            for a in areas:
+                if "facing" in a and (bearing - a["facing"][0]) % 360 <= (a["facing"][1] - a["facing"][0]) % 360 \
+                        and a["outline"].distance(middle) < 0.1:
+                    w.update({new: a[k] for k, new in (("wall", "material"), ("stripes", "stripes"), ("windows", "windows")) if k in a})
+                    if part.s.get("closed"):
+                        w.pop("windows", None)
             part.walls[f"wall{i}"] = w
     free = [w for p in parts for w in p.walls.values() if not w["shared"]]
+    open_walls = [w for p in parts if not p.s.get("closed") for w in p.walls.values() if not w["shared"]]
     for role in ("front", "back"):
-        same = [w for w in free if w["role"] == role]
+        same = [w for w in open_walls if w["role"] == role]
         if role == "front" and door_in_porch and same:
             min(same, key=lambda w: wall_distance(w, entrance["middle"])).update(main=True, wing=True)
         elif role == "front" and entrance["wing"] and same:
@@ -946,9 +1144,14 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
             for w in p.walls.values():
                 w["gable_end"] = p.fit.kind == "gable" and w["L"] >= 3 and abs(outward(w) @ np.array(p.fit.along)) > 0.9
     for w in (w for p in parts for w in p.walls.values() if w["shared"]):
-        w["long"] = False
+        w["long"] = False                                   # above a lower part there can be windows, but not in small houses
+        if w["part"] is not None and not base.get("one_roof"):
+            w.update(above=True, long=w["L"] >= max(0.6 * size, 3) or w["L"] >= 14 or (w["L"] >= 3 and main_wall is not None and abs(w["u"] @ main_wall) > 0.95))
     for area, height in passages:
         passage(mesh, area, height, footprint, ground, below, base["wall"])
+    on_top = [d.moved(0, 0, -ground) for d in on_top]
+    for part in parts:
+        part.building, part.under_domes = parts, unary_union([d.outline for d in on_top])
     taken = []
     biggest = max(parts, key=lambda p: p.polygon.area)
     for part in sorted(parts, key=lambda p: -p.highest):
@@ -958,14 +1161,18 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
         taken.append(part.build_roof(blocked, taken, parts))
         part.pipes()
         part.details(part is biggest)
+    for d in on_top:
+        under = [p for p in parts if p.polygon.intersection(d.outline).area > 0.5]
+        foot = min([p.H if p.flat else float(min(p.fit.z(*q) for q in d.ring(1.0))) for p in under] + [d.base])
+        domes.draw(mesh, d, foot - 0.05, max(under or parts, key=lambda p: p.polygon.intersection(d.outline).area).r["material"], ground)
     report = dict(
         id=spec["id"], style=spec["style"], style_reason=rule["why"] if spec["style"] == rule["style"] else "set by hand",
-        style_confidence=rule["confidence"] if spec["style"] == rule["style"] else 1.0, use_class=use_class or None,
+        style_confidence=rule["confidence"] if spec["style"] == rule["style"] else 1.0, use_class=use_class or None, wall=base["wall"],
         area=round(footprint.area, 1), length=round(facts["length"], 1), ground=round(ground, 2),
-        roof_source="shape set by hand, height from the point cloud" if by_hand and cells else
+        roof_source="shape set by hand, height from the point cloud" if roof_by_hand and cells else
         "height from the point cloud, shape from the style" if few else
         "point cloud" if cells else "assumed from the style",
-        roofs_lifted=lifted,
+        roofs_lifted=lifted, **age,
         entrance=dict(bearing=round(math.degrees(math.atan2(*front))) % 360, in_wing=entrance["wing"] or door_in_porch,
                       faces_highway=entrance["highway"]),
         parts=[dict(shape=p.polygon, roof=p.fit.kind, pitch=round(p.fit.pitch, 1), eave=round(p.H, 2), top=round(p.highest, 2),
@@ -973,4 +1180,7 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
                     **(dict(porch=True) if p.porch else {}),
                     features=tidy_log([{k: v for k, v in o.items() if k != "texture"} for o in p.log]))
                for i, p in enumerate(parts)])
+    if on_top:
+        report["domes"] = [dict(length=round(2 * d.half[0], 1), width=round(2 * d.half[1], 1), base=round(d.base, 2), height=round(d.height, 2),
+                                **(d.fit or {})) for d in on_top]
     return mesh, report

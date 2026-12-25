@@ -10,7 +10,7 @@ wallroofer aims at something else: buildings that look right when you walk or fl
 |---|---|---|
 | Point cloud | Dense. By default, buildings with under 1 point/m² are not reconstructed from the points | Sparse is enough. Tested with about 0.5 points/m² |
 | Building without points | No model by default | Shape and height assumed from its style |
-| Roofs | Any combination of planes found in the points | Flat, shed, gable and hip roofs, combined where needed |
+| Roofs | Any combination of planes found in the points | Flat, shed, gable, hip and arched roofs, combined where needed |
 | Trees over a roof | Can become extra roof parts | Mostly ignored |
 | Walls | Plain | Windows, doors, balconies, plinths and drainpipes |
 | Overhangs | None: the roof ends at the footprint | Added, with a thickness that depends on the style |
@@ -24,11 +24,15 @@ wallroofer aims at something else: buildings that look right when you walk or fl
 
 1. **Collect the points of each building.** Building points inside the footprint give the roof. Ground points around it give the ground height. On a slope the uphill side counts, so doors and windows are not buried, and the plinth reaches down to the lowest ground.
 
-2. **Fit the roof.** The program first tries to explain all points with one flat, shed, gable or hip roof. Points far from the roof, such as branches, count only up to a limit, so a few of them cannot pull it out of place. It then tries to cut the footprint into parts with straight lines, along the building's own walls or parallel to them. The most useful cut is made first, and a cut stays only if the points fit clearly better with it. Neighbouring parts that one roof explains almost as well are joined again. A house gets at most about ten parts, a large campus building up to sixty. Finally the borders between the parts are moved to the nearest walls where the points allow it, so a low corridor does not get a strip of the higher roof beside it. Two halves of a gable that were fitted at slightly different heights, for example because of a raised cap on the ridge, are made to meet in one ridge. A step that is real stays, and when it is lower than 1 m its side is sheet metal instead of wall. That is why sparse data gives a simple roof rather than a messy one.
+2. **Fit the roof.** The program first tries to explain all points with one flat, shed, gable, hip or arched roof. Points far from the roof, such as branches, count only up to a limit, so a few of them cannot pull it out of place. It then tries to cut the footprint into parts with straight lines, along the building's own walls or parallel to them. The most useful cut is made first, and a cut stays only if the points fit clearly better with it. Neighbouring parts that one roof explains almost as well are joined again. A house gets at most about ten parts, a large campus building up to sixty. Finally the borders between the parts are moved to the nearest walls where the points allow it, so a low corridor does not get a strip of the higher roof beside it. Two halves of a gable that were fitted at slightly different heights, for example because of a raised cap on the ridge, are made to meet in one ridge. A step that is real stays, and when it is lower than 1 m its side is sheet metal instead of wall. That is why sparse data gives a simple roof rather than a messy one. A roof part less than 1.2 m wide joins the part beside it, unless its own points show that it is really there.
+
+   **Domes.** With a dense point cloud, a round or oval dome on a flat roof is found and drawn as a smooth dome, and the rest of the roof stays flat. This happens only when the points follow the dome closely. The 2008 cloud (about 0.5 points per m²) is usually too sparse for that, so a dome becomes a gable or a flat roof with it.
+
+   **Denser clouds.** From about five points per m², branches over a roof are recognised and left out: points on a roof lie flat with their neighbours, and points in a tree do not. After that at most four points per m² are used for the roof of each building. More would make the run slower without a better fit.
 
 3. **Fill the gaps.** With 6–19 points on a small building, the points give the height and the style gives the roof shape. With fewer than 6 points, everything comes from the style. The style also gives the shape when a building under 100 m² would get a shed roof steeper than 15 degrees. That usually means some points under the footprint are from the ground.
 
-4. **Choose a style.** Rules use the building's use class, length, area, roof slope and storeys. For example, a low residential building at least 24 m long becomes a row house. Storeys are counted from the average height as well as the lowest part, so a tall building with a large low hall is not taken for a shop. A large round building with no roof points becomes a water tower (`17_vesitorni`), because the point cloud usually leaves out something that tall. Its height then comes from the style and should be checked.
+4. **Choose a style.** Rules use the building's use class, length, area, roof slope and storeys. For example, a low residential building at least 24 m long becomes a row house. Storeys are counted from the average height as well as the lowest part, so a tall building with a large low hall is not taken for a shop. A large round building that is over 25 m tall or has no roof points becomes a water tower (`17_vesitorni`); the point cloud usually leaves out something that tall. Its height always comes from the style and should be checked. Buildings that share at least 1 m of wall are taken as one complex and get the wall material of the largest one, unless a building file says otherwise. Connected buildings in other tiles are studied for this too, so one tile gives the same walls as a full run.
 
 5. **Find the front.** The entrance goes on a long free wall near a road; roads up to 80 m away count. Two rules come before that:
    - *Highways are ignored.* The entrance is chosen from the smaller roads. If a small road runs between the building and a highway, the entrance can face it. Only a wall with a highway straight in front, within 80 m and with no smaller road or path between, is avoided when the building has another free wall.
@@ -46,6 +50,12 @@ wallroofer aims at something else: buildings that look right when you walk or fl
    **Detached houses of the 1940s and 1950s** (style `01_rintamamiestalo`) follow their own rule. The whole main part gets one gable roof at one height, and the closed porch gets a lower gable of its own. There is always one full storey, and the second storey is inside the roof, with a window in each gable. In a style file this is `"one_roof": true`, and `porch_part` says which part describes the porch.
 
    **On a slope** the plinth reaches down to the ground. Where it would be taller than a whole storey, the wall continues down with normal windows and at least 0.3 m of plinth stays visible below it. A plinth over about 1 m tall gets low basement windows that match the windows above. Entrances are at ground level, and no window is placed below the ground.
+
+   **Above lower parts.** Where a wall rises above a lower part of the same building, it gets windows on the storeys that are clear of the lower roof. Small houses with a closed porch are an exception.
+
+   **No room, no windows.** A wall gets windows only where there is at least 1.5 m of building behind it at that height. A thin wall or a narrow raised strip on a roof stays bare.
+
+   **Doors of the period.** The style says what kind of door goes where, and the building's year and purpose turn it into a door of its own time: an oak door with a large window for a block of flats from the 1950s, a brown metal door with two windows for one from the 1970s, vertical planks for a detached or row house. A building without a year in the register gets that of the nearest one within 50 m, and otherwise the middle of its style's years. The register's year 1900 means that the year is unknown. `year_from` in the report tells which it was.
 
    **Frames.** Walls of red planks always get white windows and doors, whatever the style says.
 
@@ -81,6 +91,7 @@ wallroofer is a separate Python program in the [wallroofer](..) folder. It does 
 | `roofs.py` | Roof fitting |
 | `site.py` | Style choice, front, walls and roof of a real building |
 | `tower.py` | Water towers |
+| `parking.py` | Parking garages with an open top deck |
 | `geometry.py` | Geometry of windows, balconies and other details |
 | `georef.py` | Placing your own models with control points, and fitting them to the terrain |
 | `scans.py` | Which buildings are under a scan or an own model |

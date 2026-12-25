@@ -48,6 +48,12 @@ If a run stops midway, start it again with the same command. It builds everythin
 
 Your edits to single buildings are in `buildings` inside the output folder. To use them in a new output folder, copy `buildings` there first.
 
+For a denser point cloud there is `wallroofer/examples/otaniemi_dense.toml`. It uses the merged 2008 and 2013 cloud, which shows roof shapes such as domes, but also the buildings as they were in 2013. Use a separate output folder for it, and copy `buildings` there first:
+
+```shell
+wallroofer -c wallroofer/examples/otaniemi_dense.toml output_dense
+```
+
 ### What it needs
 
 | Input | Needed? | What it is used for |
@@ -55,6 +61,7 @@ Your edits to single buildings are in `buildings` inside the output folder. To u
 | Point cloud (.las, .laz or a folder) | yes | Building points (class 6) for roofs, ground points (class 2) for the ground height |
 | Footprints (.gpkg or similar) | yes | The outline of each building |
 | `--use-source` | recommended | Building use class. Use the building polygons of the Finnish Topographic Database (MTK), attribute `LUOKKA` |
+| `--year-attribute`, `--purpose-attribute` | automatic with Espoo's footprints | Year of completion and purpose code of each building, from the footprint file. They choose doors of the right period. Default: `VALMISTUNUTYYYYMMDD` and `KAYTTOTARKOITUS_KOODI`, if the file has them |
 | `--road-source` | optional | Entrances face a nearby road. Highways are ignored |
 | `--manifest` and `--map-origin` | for tapio-ota-viewer | The viewer's tile grid and terrain. The map origin is `crs x` and `crs y` of the Blender scene |
 | `--scans` | optional | The viewer's `tiles/models.json`. Buildings that are at least half inside a scan go into a file of their own, `swap_<scan>_buildings.gltf`, which the viewer hides while the scan shows |
@@ -129,17 +136,32 @@ Open its file in `buildings`. The id in `report.json` contains the building's co
 
 Red plank walls get white windows and doors. To keep the style's own colours in one building, add `"parts.0.frames_by_wall": false` to its `overrides`.
 
-The roof shape normally comes from the point cloud. To choose it yourself, set `"parts.0.roof.type"` to `flat`, `shed`, `gable` or `hip`, and `"parts.0.roof.pitch"` in degrees. The whole building then gets one roof of that shape at the measured height. A `hip` roof on a square building is a pyramid.
+Window frames follow the style. To change them in one building, set `"parts.0.frames"` to `white`, `brown`, `dark` (dark grey), `red` or `blue` (dark blue).
+
+Doors follow the building's year and purpose; see [door_rules.json](../wallroofer/data/door_rules.json). If the register is wrong, add `"year": 1955` to the building's file, beside `style`, or `"purpose"` with a code or one of `home`, `flats`, `public` and `outbuilding`. To choose the door yourself, set `"site.entrance.type"` to a door type from `openings.json`: `oak_glass` and `oak_glass_double` (1950s), `oak_planks`, `white_planks`, `metal_brown` and `metal_brown_double` (1970s), `garage_planks`, `garage_dark_wood`. The types `wood`, `glass`, `steel` and `garage` are the general ones that the rules replace.
+
+To leave a building out, for example one that was built later than the time you model, add `"leave_out": true` to its file.
+
+Buildings that share a wall get the same wall material. They follow the largest of them, or the ones whose wall or style you have set: those keep their own wall, and the buildings joined to them follow. To give one of them another material, set its `"parts.0.wall"`. `wall_from` in `report.json` and in the QGIS layer names the building a wall was taken from.
+
+If a building was demolished before the point cloud was made, add `"use_points": false` to its file, beside `style`. It then gets its height and roof from the style, and points of whatever stands there now are ignored.
+
+The roof shape normally comes from the point cloud. To choose it yourself, set `"parts.0.roof.type"` to `flat`, `shed`, `gable`, `hip` or `arch`, and `"parts.0.roof.pitch"` in degrees. The whole building then gets one roof of that shape at the measured height. A `hip` roof on a square building is a pyramid.
 
 More entries in the same file are for buildings that need to look like one particular building. All plan coordinates are map coordinates, and heights are metres above `ground` in `report.json`.
 
 `outline` is a list of corners that replaces the footprint, for example `[[379549.1, 6674330.2], ...]`.
 
-`roofs` is a list of roof parts drawn by hand, for example to leave ventilation machines out of a roof. Each has an `outline` (corners) and a `type`: `flat`, `shed`, `gable` or `hip`. The points inside the outline give the height and slope. A flat roof can have a `height` instead. The rest of the building is still fitted automatically.
+`roofs` is a list of roof parts drawn by hand, for example to leave ventilation machines out of a roof. Each has an `outline` (corners) and a `type`: `flat`, `shed`, `gable`, `hip` or `arch`. The points inside the outline give the height and slope. A flat roof can have a `height` instead. The rest of the building is still fitted automatically.
+
+`areas` gives parts of a building their own materials. Each has an `outline` (corners) and a `wall`, a `roof` or both. Roof parts that are mostly inside the outline get them, and a flat roof is cut along it. If outlines overlap, the last one counts. With `"openings": false` the parts inside get no windows or doors, and the entrance goes elsewhere. To change only the walls on one side, add `facing`: two compass bearings, clockwise, for example `[225, 315]` for walls that face west. The `outline` can then be left out, which means the whole building. An area can also have its own `windows` (the same values as under `windows` in a style, or `null` for none) and `stripes`, with or without `facing`.
+
+`stripes` are upright stripes of a second material in the wall, for example glass between concrete ribs: `material`, `width` and `gap` in metres, and optional `low` and `high`, the heights where they begin and end. As many as fit are spread evenly along each wall. For the whole building, set `"parts.0.stripes"` in `overrides`.
 
 `passages` is a list of openings through the building at ground level. Each has an `outline` (corners) and a `height`, the underside of the building above it. Draw the outline a little past the walls it goes through.
 
 ```json
+"areas": [{"outline": [[379330, 6673530], [379390, 6673530], [379390, 6673480], [379330, 6673480]], "wall": "panel_white", "roof": "felt_grey"}],
 "roofs": [{"outline": [[379620, 6674319], [379628, 6674323], [379631, 6674319], [379622, 6674315]], "type": "flat", "height": 11.9}],
 "passages": [{"outline": [[379629, 6674309], [379634, 6674311], [379637, 6674304], [379632, 6674302]], "height": 5.0}]
 ```
@@ -153,6 +175,10 @@ More entries in the same file are for buildings that need to look like one parti
 | `block` | A solid with vertical sides | `corners`, `bottom`, `top` (one height, or one for each corner), `material`, optional `roof` |
 | `panel` | Glazing, a door or a window on a wall | `from` (left end seen from outside), `to`, `bottom`, `top`, `material`, optional `each` (width of one copy) or `panes` (width and height of a pane, so that only whole panes show) |
 | `auditorium` | A fan-shaped hall with a roof that rises outwards in curved rows. It replaces the walls and the roof that would be there | `at` (the middle of the fan); `from` and `to`, angles in degrees anticlockwise from the east; `profile`: radius, height and texture up to the next point, from the inner edge to the outer; `side_top`: radius and height along the top of the side walls; `bottom`, `material`, `trim`; optional `shorter`: angle and outer radius up to that angle. Example: the building file `E379658_N6674139.json` |
+| `drum` | A round hall on the roof, with an upright wall | `at`, `radius`, `bottom`, `top` (height of the wall under the middle of the roof), `material`, `roof`, `trim`; optional `tilt` (compass bearing where the roof rises, and its slope in degrees), `rise` (height of a `shape` `dome` or `cone` on top) and `slots`, upright windows all round: `material`, `width`, `count`, `low`, `high` |
+| `canopy` | A thin curved roof on top of a building | `at`, `bearing` (the compass direction of the curve), `length` (its size across the curve: one number, or that of the middle and of the ends), `material`, `trim`; `span`, `height` (of the ends) and `rise`, or a `profile` of points, each the distance from the middle and the height; optional `thickness`, `under` and `walls` under it: `material`, `bottom`, `inset`, `half` (how far from the middle they reach) |
+
+The measured points of a drum or a canopy are left out when the roof is fitted, so the roof goes on under it.
 
 ```json
 "extras": [
@@ -172,15 +198,24 @@ Everything is in [wallroofer/data](../wallroofer/data):
 |---|---|
 | `styles/*.json` | One file per style. Copy one to start a new style |
 | `openings.json` | Window and door types with their sizes, and which walls change the colour of the frames |
+| `door_rules.json` | Which door a building gets from its year and purpose. The first rule that fits is used |
 | `style_rules.json` | Which buildings get which style. The first rule that fits is used, so order matters |
 | `textures/human/` | Your textures. A PNG with the same name as one in `textures/generated/` replaces it |
 | `textures/materials.json` | The real size of each texture in metres. A new texture needs a line here |
 
+In `style_rules.json`, a rule can have `walls`: a building then gets one of them instead of the wall of the style, always the same one. `min_outside: 1` limits a rule to footprints whose attribute `origin` is something else than `own`; without that attribute such rules are never used.
+
+`wallroofer/tools/roof_colours.py` reads roof materials from an orthophoto into the building files. It never touches a file that you have changed. Run it with `--help` to see what it needs.
+
 In a style with a flat roof, `sloped_material` under `roof` is the texture of the parts whose roof turns out to slope.
+
+Under `windows`, `"band": true` makes the windows one long strip on every storey, as in many offices. For a facade that is all glass, leave `windows` out (or set `"parts.0.windows": null` for one building) and choose a wall such as `curtain_green`, `curtain_blue` or `curtain_grey`.
 
 Sizes and positions under `parts` describe the example building. On real buildings the footprint and the point cloud decide the shape, and `site` says where doors and balconies go. Only the first part of a style is used for real buildings, except in `01_rintamamiestalo`, where the second part describes the closed porch.
 
 `17_vesitorni` is a water tower on pillars. Its sizes are under `water_tower`, in metres above the ground, and one building can change them in `overrides`, for example `"parts.0.water_tower.tank_top": 38`. `rooms` are the round or rectangular blocks on top of the tank, from the bottom up. `stairs.bearing` is the compass direction of the stair tower; set `stairs` to `null` to leave it out.
+
+`18_pysakointitalo` is a parking garage with one level under a deck and one on the open deck. The lower level is open between pillars where the ground is clearly below the deck, and cars drive onto the deck where the ground is level with it. If it is nowhere level, the ramp is assumed to be inside and the railing has no gap. It is never chosen automatically: set it as the `style` of the building. Its sizes are under `parking`. With `"parts.0.parking.levels": 3` it has three open storeys under the top deck.
 
 `windows` normally belongs to every side of a building. With `sides` it covers only those sides (`front`, `back`, `side`), and `others` inside it describes the windows of the rest; see `14_paivakoti.json`.
 

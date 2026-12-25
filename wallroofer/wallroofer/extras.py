@@ -7,24 +7,27 @@ import math
 
 import numpy as np
 import shapely
-from shapely.geometry import Polygon
+from scipy.interpolate import PchipInterpolator
+from shapely.geometry import Point, Polygon
 
 from .geometry import triangles
 
 SIDES = 16
 SECTOR = 7.5            # degrees in one straight piece of an auditorium
 EDGE = 0.4              # thickness of its side walls
+ROUND = 48              # sides of a drum
+ON_ROOF = "drum", "canopy"      # these stand on a roof, which goes on under them
 
 
 def add(mesh, items, middle, ground, library):
     """Draw the items into a mesh whose origin is the map point `middle` at height zero."""
-    draw = dict(chimney=chimney, pipe=pipe, block=block, panel=panel, auditorium=auditorium)
+    draw = dict(chimney=chimney, pipe=pipe, block=block, panel=panel, auditorium=auditorium, drum=drum, canopy=canopy)
     for i, item in enumerate(items):
         kind = item.get("kind")
         if kind not in draw:
             raise ValueError(f"extras: item {i + 1} has the kind {kind!r}; use {', '.join(draw)}")
         try:
-            draw[kind](lambda pts, uv, mat: mesh.face([(x, y, z + ground) for x, y, z in pts], uv, known(mat, library)),
+            draw[kind](lambda pts, uv, mat, normals=None: mesh.face([(x, y, z + ground) for x, y, z in pts], uv, known(mat, library), normals),
                        item, lambda p: np.asarray(p, float) - middle, library)
         except KeyError as e:
             raise ValueError(f"extras: item {i + 1} ({kind}) needs {e}") from e
@@ -39,6 +42,21 @@ def instead_of(items):
             outer = [(reach(item, a, b), a, b) for a, b in zip(stops, stops[1:])]
             areas += [Polygon([item["at"]] + [np.array(item["at"]) + r * direction(d) for d in (a, b)]) for r, a, b in outer]
     return shapely.union_all(areas, grid_size=0.001) if areas else None
+
+
+def on_roof(items):
+    """The area in map coordinates of the things that stand on the roof, whose points are not points of the roof, or None."""
+    areas = []
+    for item in items or []:
+        if item.get("kind") == "drum":
+            areas.append(Point(item["at"]).buffer(item["radius"] + 0.5))
+        elif item.get("kind") == "canopy":
+            areas.append(Polygon([q for _, _, a, b in canopy_rows(item, np.array(item["at"], float)) for q in (a, b)]).convex_hull.buffer(0.5))
+    return shapely.union_all(areas) if areas else None
+
+
+def compass(degrees):
+    return np.array((math.sin(math.radians(degrees)), math.cos(math.radians(degrees))))
 
 
 def known(material, library):
@@ -227,3 +245,117 @@ def panel(face, item, local, library):
         uv = [(0, 0), (1, 0), (1, 1), (0, 1)] if whole else [
             (L * k * sx, (q[2] - min(low)) * sy) for k, q in zip((a, b, b, a), pts)]
         face(pts, uv, item["material"])
+
+
+def drum(face, item, local, _):
+    """A round hall: an upright wall with a flat, sloping, conical or domed roof.
+
+    top: height of the wall in the middle of the roof plane. tilt: compass bearing where the roof rises, and its slope in degrees.
+    rise: height of the cone or dome above that plane. slots: upright windows all the way round.
+    """
+    c, R, low = local(item["at"]), item["radius"], item["bottom"]
+    bearing, slope = item.get("tilt", (0, 0))
+    up = compass(bearing) * math.tan(math.radians(slope))
+    plane = lambda p: item["top"] + float((p - c) @ up)
+    angles, slots = {round(a, 6) for a in np.linspace(0, 2 * math.pi, ROUND + 1)}, item.get("slots")
+    half = slots["width"] / 2 / R if slots else 0
+    middles = [2 * math.pi * (k + 0.5) / slots["count"] for k in range(slots["count"])] if slots else []
+    angles |= {round(m + d, 6) for m in middles for d in (-half, half)}
+    angles = sorted(angles)
+    spot = lambda a, r=R: c + r * np.array((math.cos(a), math.sin(a)))
+    for a, b in zip(angles, angles[1:]):
+        p, q, normals = spot(a), spot(b), [(*((spot(k) - c) / R), 0.0) for k in (a, b, b, a)]
+        glass = any(abs((a + b) / 2 - m) < half for m in middles)
+        tops = plane(p), plane(q)
+        cut = [low, *([slots["low"], slots["high"]] if glass else []), None]
+        for k, (z0, z1) in enumerate(zip(cut, cut[1:])):
+            hi = [min(z1, t - 0.3) if z1 is not None else t for t in tops]
+            lo = [min(z0, t - 0.3) for t in tops]
+            if max(h - g for h, g in zip(hi, lo)) > 0.01:
+                face([(*p, lo[0]), (*q, lo[1]), (*q, hi[1]), (*p, hi[0])], [(a * R, lo[0]), (b * R, lo[1]), (b * R, hi[1]), (a * R, hi[0])],
+                     slots["material"] if glass and k == 1 else item["material"], normals)
+        rim, r = item.get("rim", 0.3), R - 0.25                 # a low edge around the roof
+        i, j = spot(a, r), spot(b, r)
+        face([(*p, tops[0]), (*q, tops[1]), (*q, tops[1] + rim), (*p, tops[0] + rim)], [(a * R, 0), (b * R, 0), (b * R, rim), (a * R, rim)], item["trim"], normals)
+        face([(*j, plane(j)), (*i, plane(i)), (*i, tops[0] + rim), (*j, tops[1] + rim)], [(0, 0), (1, 0), (1, rim), (0, rim)], item["trim"])
+        face([(*p, tops[0] + rim), (*q, tops[1] + rim), (*j, tops[1] + rim), (*i, tops[0] + rim)], [(0, 0), (1, 0), (1, 0.25), (0, 0.25)], item["trim"])
+    rise, r = item.get("rise", 0.0), R - 0.25
+    dome = item.get("shape", "dome") == "dome"
+    shares = (0.0, 0.25, 0.5, 0.75, 1.0) if dome and rise else (0.0, 1.0)
+    lift = lambda k: rise * (1 - k ** 2 if dome else 1 - k)
+    around = np.linspace(0, 2 * math.pi, ROUND + 1)
+
+    def corner(a, k):
+        q = spot(a, r * k)
+        steep = rise / r * (2 * k if dome else 1)
+        n = np.array((math.cos(a) * steep - up[0], math.sin(a) * steep - up[1], 1.0))
+        return (*q, plane(q) + lift(k)), tuple(q - c), tuple(n / np.linalg.norm(n))
+    for a, b in zip(around, around[1:]):
+        for k, m in zip(shares, shares[1:]):
+            corners = [corner(a, k), corner(a, m), corner(b, m)] + ([corner(b, k)] if k else [])
+            for t in ([corners[:3], [corners[0], *corners[2:]]] if k else [corners]):
+                pts, uv, normals = map(list, zip(*t))
+                face(pts, uv, item["roof"], normals if rise else None)
+
+
+def canopy_rows(item, c):
+    """Lines across a canopy from one end of its span to the other: (distance along the span, height, left end, right end)."""
+    v = compass(item["bearing"])
+    u, half = np.array((v[1], -v[0])), item.get("span", 0) / 2
+    length = item["length"] if isinstance(item["length"], list) else [item["length"]] * 2
+    if "profile" in item:                                       # a smooth curve through the given points
+        t, z = np.array(sorted(item["profile"]), float).T
+        steps = np.linspace(t[0], t[-1], ROUND + 1)
+        heights_ = PchipInterpolator(t, z)(steps)
+    else:
+        steps = np.linspace(-half, half, SIDES + 1)
+        heights_ = item["height"] + item["rise"] * (1 - (steps / half) ** 2)
+    far = np.abs(steps).max()
+    wide = [np.interp(abs(t), (0, far), length) / 2 for t in steps]
+    return [(float(t), float(z), c + v * t - u * w, c + v * t + u * w) for t, z, w in zip(steps, heights_, wide)]
+
+
+def canopy(face, item, local, _):
+    """A thin curved roof on top of a building.
+
+    Its curve runs in the direction `bearing`: an arch from span, height (of its ends) and rise, or a profile of [distance from the
+    middle, height]. length: its size across the curve, one number or that of the middle and of the ends.
+    walls: upright walls under it that end at the curve: material, bottom, inset, and half, how far from the middle they reach.
+    """
+    c, thick = local(item["at"]), item.get("thickness", 0.2)
+    rows = canopy_rows(item, c)
+    v = compass(item["bearing"])
+    slopes = np.gradient([q[1] for q in rows], [q[0] for q in rows])
+    normals = [np.array((*(-k * v), 1.0)) / math.hypot(1, k) for k in slopes]
+    run = np.concatenate([[0], np.cumsum([math.hypot(q[0] - p[0], q[1] - p[1]) for p, q in zip(rows, rows[1:])])])
+    side = lambda k, end, drop=0.0: (*rows[k][end], rows[k][1] - drop)
+    across = lambda k: float(np.hypot(*(rows[k][3] - rows[k][2])))
+    under = item.get("under", item["material"])
+    for k in range(len(rows) - 1):
+        m = k + 1
+        uv = [(-across(k) / 2, run[k]), (across(k) / 2, run[k]), (across(m) / 2, run[m]), (-across(m) / 2, run[m])]
+        n = [tuple(normals[i]) for i in (k, k, m, m)]
+        top = [side(k, 2), side(k, 3), side(m, 3), side(m, 2)]
+        for t in ((0, 1, 2), (0, 2, 3)):
+            face([top[i] for i in t], [uv[i] for i in t], item["material"], [n[i] for i in t])
+            low = [(*top[i][:2], top[i][2] - thick) for i in t[::-1]]
+            face(low, [uv[i] for i in t[::-1]], under, [tuple(-q for q in n[i]) for i in t[::-1]])
+        for a, b, end in ((k, m, 3), (m, k, 2)):
+            face([side(a, end, thick), side(b, end, thick), side(b, end), side(a, end)], [(run[a], 0), (run[b], 0), (run[b], thick), (run[a], thick)], item["trim"])
+    for k, (p, q) in ((0, (2, 3)), (len(rows) - 1, (3, 2))):
+        w = across(k)
+        face([side(k, p, thick), side(k, q, thick), side(k, q), side(k, p)], [(0, 0), (w, 0), (w, thick), (0, thick)], item["trim"])
+    if "walls" not in item:
+        return
+    w = item["walls"]
+    keep = [k for k, q in enumerate(rows) if abs(q[0]) <= w["half"] + 1e-6]
+    u = np.array((v[1], -v[0])) * w["inset"]
+    at = lambda k, end: rows[k][end] + (u if end == 2 else -u)
+    foot, top = w["bottom"], lambda k: rows[k][1] - thick / 2
+    for k, m in zip(keep, keep[1:]):
+        for a, b, end in ((k, m, 3), (m, k, 2)):
+            face([(*at(a, end), foot), (*at(b, end), foot), (*at(b, end), top(b)), (*at(a, end), top(a))],
+                 [(rows[a][0], foot), (rows[b][0], foot), (rows[b][0], top(b)), (rows[a][0], top(a))], w["material"])
+    for k, p, q in ((keep[0], 2, 3), (keep[-1], 3, 2)):
+        L = float(np.hypot(*(at(k, q) - at(k, p))))
+        face([(*at(k, p), foot), (*at(k, q), foot), (*at(k, q), top(k)), (*at(k, p), top(k))], [(0, foot), (L, foot), (L, top(k)), (0, top(k))], w["material"])

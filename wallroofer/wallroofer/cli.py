@@ -20,12 +20,16 @@ from scipy.interpolate import LinearNDInterpolator
 from scipy.spatial import QhullError, cKDTree
 from shapely.geometry import box
 
-from . import __version__, extras, georef, qgis, roofs, scans, site
+from . import __version__, domes, doors, extras, georef, qgis, roofs, scans, site
 from .geometry import Library
 from .gltf import Gltf, save
 
 log = logging.getLogger("roofer")
 TERRAIN_EDGE, TERRAIN_STEP = 25, 1.25     # metres
+DENSE = 3.0                               # a file with more points than this for every square metre is a dense one
+FAR_GROUND = 30.0                         # metres to the nearest ground point: farther than this, the ground is a guess
+YEAR, PURPOSE = "VALMISTUNUTYYYYMMDD", "KAYTTOTARKOITUS_KOODI"         # building register of the city of Espoo
+ORIGIN, OWN = "origin", "own"             # footprint attribute: where it comes from. The usual rules were made for the area of the "own" ones
 USAGE = """wallroofer [options] <pointcloud-path>... <polygon-source> <output-directory>
        wallroofer [options] -c <config-file> [<pointcloud-path>... <polygon-source>] <output-directory>"""
 
@@ -46,6 +50,9 @@ def parser():
     g.add_argument("--grnd-class", type=int, help="LAS class of ground points; default 2")
     g.add_argument("--use-source", help="polygons with a building use class (MTK)")
     g.add_argument("--use-attribute", help="use class attribute; default LUOKKA")
+    g.add_argument("--year-attribute", help=f"footprint attribute with the year or date of completion; default {YEAR}, if there is one")
+    g.add_argument("--purpose-attribute",
+                   help=f"footprint attribute with the purpose code (building classification 2018); default {PURPOSE}, if there is one")
     g.add_argument("--road-source", help="road lines; entrances face a nearby road; highways are ignored")
     g.add_argument("--road-attribute", help="road class attribute; default LUOKKA")
     g.add_argument("--highway-class", type=int, action="append",
@@ -139,8 +146,17 @@ def las_files(paths):
     return out
 
 
-def read_points(files, area, classes):
-    """Points of the given classes inside a box, read in chunks: {class: xyz}."""
+def one_per_cell(points, cell):
+    """The first point in every square cell."""
+    keys = np.floor(points[:, :2] / cell).astype(np.int64)
+    return points[np.sort(np.unique(keys[:, 0] * 100_000_000 + keys[:, 1], return_index=True)[1])]
+
+
+def read_points(files, area, classes, thin=None):
+    """Points of the given classes inside a box, read in chunks: {class: xyz}.
+
+    thin: a class of which a dense file gives only one point for every square metre, to save memory and time.
+    """
     kept = {c: [] for c in classes}
     x0, y0, x1, y1 = area
     for f in files:
@@ -148,14 +164,40 @@ def read_points(files, area, classes):
             lo, hi = las.header.mins, las.header.maxs
             if lo[0] > x1 or hi[0] < x0 or lo[1] > y1 or hi[1] < y0:
                 continue
+            dense = las.header.point_count > DENSE * max(1.0, (hi[0] - lo[0]) * (hi[1] - lo[1]))
             for chunk in las.chunk_iterator(2_000_000):
                 x, y, c = np.asarray(chunk.x), np.asarray(chunk.y), np.asarray(chunk.classification)
                 inside = (x >= x0) & (x <= x1) & (y >= y0) & (y <= y1)
                 for k in classes:
                     m = inside & (c == k)
                     if m.any():
-                        kept[k].append(np.column_stack((x[m], y[m], np.asarray(chunk.z)[m])))
+                        found = np.column_stack((x[m], y[m], np.asarray(chunk.z)[m]))
+                        kept[k].append(one_per_cell(found, 1.0) if dense and k == thin else found)
+            if dense and kept.get(thin):
+                kept[thin] = [one_per_cell(np.vstack(kept[thin]), 1.0)]
     return {k: np.vstack(v) if v else np.empty((0, 3)) for k, v in kept.items()}
+
+
+class Points:
+    """Points sorted into square cells, so that the ones inside a polygon are found quickly even among many millions."""
+
+    def __init__(self, xyz, cell=10.0):
+        self.cell, self.low = cell, xyz[:, :2].min(0) if len(xyz) else np.zeros(2)
+        at = np.floor((xyz[:, :2] - self.low) / cell).astype(np.int64)
+        self.rows = int(at[:, 1].max()) + 1 if len(xyz) else 1
+        keys = at[:, 0] * self.rows + at[:, 1]
+        order = np.argsort(keys, kind="stable")
+        self.xyz, self.keys = xyz[order], keys[order]
+
+    def inside(self, polygon):
+        x0, y0, x1, y1 = polygon.bounds
+        (i0, j0), (i1, j1) = (np.floor((np.array(p) - self.low) / self.cell).astype(int) for p in ((x0, y0), (x1, y1)))
+        j0, j1 = max(j0, 0), min(j1, self.rows - 1)
+        if j1 < j0:
+            return self.xyz[:0]
+        runs = [slice(*np.searchsorted(self.keys, (i * self.rows + j0, i * self.rows + j1 + 1))) for i in range(max(i0, 0), i1 + 1)]
+        near = np.vstack([self.xyz[r] for r in runs]) if runs else self.xyz[:0]
+        return near[shapely.contains_xy(polygon, near[:, 0], near[:, 1])]
 
 
 def read_layer(path, crs=None, **kw):
@@ -277,10 +319,16 @@ def ground_level(footprint, points, tree):
     return level, max(0.0, level - float(np.percentile(near[:, 2], 3))) + 0.5
 
 
-def surface(footprint, points, tree, middle):
-    """Function that gives the ground height at x, y (metres from the tile centre) around a building."""
+def around(footprint, points, tree):
+    """The ground points around a building, and at least the nearest one."""
     c = np.array(footprint.centroid.coords[0])
-    near = points[tree.query_ball_point(c, shapely.hausdorff_distance(footprint.centroid, footprint) + 15)]
+    near = tree.query_ball_point(c, shapely.hausdorff_distance(footprint.centroid, footprint) + 15)
+    return points[near if len(near) else [tree.query(c)[1]]]
+
+
+def surface(near, middle):
+    """Function that gives the ground height at x, y (metres from the tile centre), from the ground points around a building."""
+    tree = cKDTree(near[:, :2])
     try:
         plane = LinearNDInterpolator(near[:, :2] - middle, near[:, 2])
     except (QhullError, ValueError):                            # too few points
@@ -288,7 +336,7 @@ def surface(footprint, points, tree, middle):
 
     def height(x, y):
         z = float(plane(x, y))
-        return z if math.isfinite(z) else float(points[tree.query((x + middle[0], y + middle[1]))[1], 2])
+        return z if math.isfinite(z) else float(near[tree.query((x + middle[0], y + middle[1]))[1], 2])
     return height
 
 
@@ -337,16 +385,84 @@ def write_terrain(path, grid, key, ground, roads, highways):
     doc.write(path)
 
 
+def register(s, source):
+    """Year and purpose of every footprint, as far as the footprint file has them."""
+    columns = []
+    for key, usual in (("year_attribute", YEAR), ("purpose_attribute", PURPOSE)):
+        name = s.get(key) or usual
+        if s.get(key) and name not in source:
+            sys.exit(f"wallroofer: the footprints have no attribute {name}; they have {', '.join(c for c in source.columns if c != 'geometry')}")
+        columns.append(source[name].tolist() if name in source else [None] * len(source))
+    return doors.register(source.geometry.tolist(), *columns)
+
+
 def fit_job(job):
     """The roof parts of one building, or the error, so that one building cannot stop the others."""
     shape, points = job
+    points = points[np.lexsort(points.T)]                       # random samples are the same whatever else is in the run
     out = []
     try:
         for g in shapely.get_parts(shape):
-            out += roofs.fit(g, points if g is shape else points[shapely.contains_xy(g, points[:, 0], points[:, 1])])
+            own = points if g is shape else points[shapely.contains_xy(g, points[:, 0], points[:, 1])]
+            own = roofs.without_trees(g, own)
+            round_ones = domes.find(g, own)
+            cells = roofs.fit(g, domes.without(own, round_ones) if round_ones else own)
+            if cells:
+                cells[0].domes = round_ones
+            out += cells
     except Exception as e:
         return e
     return out
+
+
+def start_worker(folder):
+    """Every worker process reads the styles once."""
+    global LIBRARY, RULES
+    LIBRARY = Library(folder)
+    RULES = json.loads((LIBRARY.dir / "style_rules.json").read_text(encoding="utf-8"))["rules"]
+
+
+def build_job(job):
+    """The mesh, the facts and the completed specification of one building, or the error."""
+    middle, spec, cells, shape = job["middle"], job["spec"], job["cells"], job["shape"]
+    local = lambda g: shapely.transform(g, lambda c: c - middle)
+    try:
+        if isinstance(cells, Exception):
+            raise cells
+        if spec.get("roofs"):
+            cells = cells + roofs.drawn(spec["roofs"], shape, job["points"], job["level"])
+        on_top = [d.moved(*-middle) for c in cells for d in c.domes]
+        for c in cells:
+            c.polygon = local(c.polygon)
+            c.roof = c.roof.moved(*-middle)
+        areas = [dict(a, outline=local(shapely.Polygon(a["outline"]).buffer(0) if "outline" in a else shape)) for a in spec.get("areas", [])]
+        passages = [(local(shapely.Polygon(p["outline"])), p["height"]) for p in spec.get("passages", [])]
+        mesh, facts = site.build(local(shape), cells, job["level"], job["below"], surface(job["ground"], middle), job["use"],
+                                 [local(g) for g in job["near"]], *(local(g) if g else None for g in (job["road"], job["highway"])),
+                                 spec, LIBRARY, RULES, passages, job["wall"], areas, job["known"], on_top, job["outside"])
+        if spec.get("extras"):
+            extras.add(mesh, spec["extras"], middle, facts["ground"], LIBRARY)
+            facts["extras"] = [e["kind"] for e in spec["extras"]]
+    except Exception as e:
+        return e
+    return mesh, facts, spec
+
+
+def connected_walls(links, chosen, shapes, fitted, levels, classes, specs, library, rules, outside):
+    """Walls that buildings take from the ones they are connected to: {place in the list: (material, place of the source)}."""
+    place = {i: n for n, i in enumerate(chosen)}
+    links = [[place[i] for i in k] for k in links]
+    walls, own = [None] * len(links), set()
+    for n, spec in enumerate(specs):
+        if not links[n]:
+            continue
+        if "parts.0.wall" in spec.get("overrides", {}) or spec.get("style") not in (None, spec.get("suggested_style")):
+            own.add(n)
+        cells = [] if isinstance(fitted[n], Exception) else fitted[n]
+        trial = dict(spec)                                      # the real one is filled in when the building is made
+        _, rule = site.choose(shapes[n], cells, levels[n][0], classes[n], trial, rules, outside[n])
+        walls[n] = site.usual_wall(trial, library.resolve(trial), rule)
+    return site.shared_walls(links, walls, [g.area for g in shapes], own)
 
 
 def run(s):
@@ -384,6 +500,11 @@ def run(s):
     hidden = scans.covered(source.geometry.values, names, models)
     # the buildings of a scan share one file, so all of them are built, also those of other tiles
     chosen = sorted(set(chosen) | {i for i, m in hidden.items() if m in {hidden.get(k) for k in chosen}})
+    built = len(chosen)
+    # connected buildings share their wall, so those in other tiles are studied too, but not built
+    links = site.connected(source.geometry.values)
+    known = register(s, source)
+    chosen += sorted(set(site.spread(chosen, links)) - set(chosen))
     shapes, ids = [source.geometry[i] for i in chosen], [names[i] for i in chosen]
     if len(set(ids)) < len(ids):
         sys.exit("wallroofer: building ids are not unique; choose another --id-attribute")
@@ -397,18 +518,17 @@ def run(s):
         if halls[n] is not None:                                # drawn separately: the rest gets its roof without it
             rest = shapes[n].difference(halls[n])
             shapes[n] = clean(rest.buffer(-0.25, join_style="mitre").buffer(0.25, join_style="mitre"))      # no slivers beside it
-    log.info("%d buildings in %d tiles", len(chosen), len({keys[i] for i in chosen}))
+    log.info("%d buildings in %d tiles", built, len({keys[i] for i in chosen[:built]}))
 
     area = shapely.union_all([box(*g.bounds) for g in shapes + [models[m.name].shape for m in own]]).buffer(30).bounds
     if s.get("terrain"):
         area = shapely.union_all([box(*area)] + [box(*(grid.middle(k) - grid.size), *(grid.middle(k) + grid.size)) for k in wanted]).bounds
-    cloud = read_points(las_files(s["clouds"]), area, {s["bld_class"], s["grnd_class"]})
-    building, ground = cloud[s["bld_class"]], cloud[s["grnd_class"]]
-    log.info("%d building points, %d ground points", len(building), len(ground))
+    cloud = read_points(las_files(s["clouds"]), area, {s["bld_class"], s["grnd_class"]}, s["grnd_class"])
+    building, ground = Points(cloud.pop(s["bld_class"])), cloud.pop(s["grnd_class"])
+    log.info("%d building points, %d ground points", len(building.xyz), len(ground))
     if not len(ground):
         sys.exit("wallroofer: no ground points in the selected area; check --grnd-class")
     ground_tree = cKDTree(ground[:, :2])
-    building_tree = shapely.STRtree(shapely.points(building[:, :2]))
     classes = [""] * len(shapes)
     if s.get("use_source"):
         classes = use_classes(shapes, read_layer(s["use_source"], source.crs), s["use_attribute"])
@@ -423,8 +543,15 @@ def run(s):
     left = [shapely.MultiPolygon([p for p in shapely.get_parts(g.difference(shapely.union_all([shapely.Polygon(r["outline"]).buffer(0) for r in spec["roofs"]]))
                                                                .buffer(-0.25, join_style="mitre").buffer(0.25, join_style="mitre")) if p.area > 2])
             if spec.get("roofs") else g for g, spec in zip(shapes, specs)]
-    every = [building[building_tree.query(g, predicate="contains")] for g in shapes]
-    jobs = [(g, building[building_tree.query(g, predicate="contains")]) for g in left]
+    # a building that was demolished before the survey is made without the points, which belong to something else
+    inside = lambda g, spec: building.inside(g) if spec.get("use_points", True) else building.xyz[:0]
+    every = [inside(g, spec) for g, spec in zip(shapes, specs)]
+    jobs = [(g, inside(g, spec)) for g, spec in zip(left, specs)]
+    for n, spec in enumerate(specs):                            # a round hall or a canopy on the roof is not part of the roof
+        on_roof = extras.on_roof(spec.get("extras"))
+        if on_roof is not None:
+            g, points = jobs[n]
+            jobs[n] = g, points[~shapely.contains_xy(on_roof, points[:, 0], points[:, 1])]
     if s["jobs"] > 1 and len(jobs) > 8:
         with ProcessPoolExecutor(s["jobs"]) as pool:
             fitted = list(pool.map(fit_job, jobs, chunksize=4))
@@ -432,45 +559,52 @@ def run(s):
         fitted = [fit_job(j) for j in jobs]
     log.info("roofs fitted")
 
+    levels = [ground_level(g, ground, ground_tree) for g in shapes]
+    outside = [bool(source[ORIGIN][i] != OWN) if ORIGIN in source else False for i in chosen]
+    walls = connected_walls([links[i] for i in chosen], chosen, shapes, fitted, levels, classes, specs, library, rules, outside)
     footprint_tree = shapely.STRtree(source.geometry.values)
+    absent = {i for i, spec in zip(chosen, specs) if spec.get("leave_out")}
     tiles, covered, report, pieces = {}, {}, [], []
     (out / "buildings").mkdir(parents=True, exist_ok=True)
-    for n, (points, cells) in enumerate(zip(every, fitted)):
-        key, shape = keys[chosen[n]], shapes[n]
-        scan = models.get(hidden.get(chosen[n]))
-        middle = scan.middle if scan else grid.middle(key)
-        local = lambda g: shapely.transform(g, lambda c: c - middle)
-        level, below = ground_level(shape, ground, ground_tree)
-        file, spec = out / "buildings" / f"{ids[n]}.json", specs[n]
-        near = [local(source.geometry[i]) for i in footprint_tree.query(shape.buffer(1)) if i != chosen[n]]
-        if halls[n] is not None:
-            near.append(local(halls[n]))
-        road = nearby(roads, road_tree, shape)
-        highway = nearby(highways, highway_tree, shape)
-        terrain = surface(shape, ground, ground_tree, middle)
-        passages = [(local(shapely.Polygon(p["outline"])), p["height"]) for p in spec.get("passages", [])]
-        try:
-            if isinstance(cells, Exception):
-                raise cells
-            if spec.get("roofs"):
-                cells = cells + roofs.drawn(spec["roofs"], shape, points, level)
-            for c in cells:
-                c.polygon = local(c.polygon)
-                c.roof = c.roof.moved(*-middle)
-            mesh, facts = site.build(local(shape), cells, level, below, terrain, classes[n], near,
-                                     local(road) if road else None, local(highway) if highway else None,
-                                     spec, library, rules, passages)
-            if spec.get("extras"):
-                extras.add(mesh, spec["extras"], middle, facts["ground"], library)
-                facts["extras"] = [e["kind"] for e in spec["extras"]]
-        except Exception as e:
+    far = ground_tree.query([g.centroid.coords[0] for g in shapes[:built]])[0] > FAR_GROUND
+    if far.any():
+        log.warning("%d buildings have no ground points near them: their ground height is the nearest one there is", far.sum())
+    work = []
+    for n, (points, cells) in enumerate(zip(every[:built], fitted)):
+        if chosen[n] in absent:
+            log.info("building %s is left out, as its file says", ids[n])
+            continue
+        shape, scan = shapes[n], models.get(hidden.get(chosen[n]))
+        near = [source.geometry[i] for i in footprint_tree.query(shape.buffer(1)) if i != chosen[n] and i not in absent]
+        work.append((n, dict(
+            middle=scan.middle if scan else grid.middle(keys[chosen[n]]), spec=specs[n], shape=shape, cells=cells,
+            points=points if specs[n].get("roofs") else None, level=levels[n][0], below=levels[n][1],
+            ground=around(shape, ground, ground_tree), use=classes[n], near=near + ([halls[n]] if halls[n] is not None else []),
+            road=nearby(roads, road_tree, shape), highway=nearby(highways, highway_tree, shape), wall=walls.get(n, (None,))[0],
+            known=known[chosen[n]], outside=outside[n])))
+    if s["jobs"] > 1 and len(work) > 8:
+        with ProcessPoolExecutor(s["jobs"], initializer=start_worker, initargs=(library.dir,)) as pool:
+            made = list(pool.map(build_job, [job for _, job in work], chunksize=4))
+    else:
+        start_worker(library.dir)
+        made = [build_job(job) for _, job in work]
+    for (n, job), result in zip(work, made):
+        key, file, points = keys[chosen[n]], out / "buildings" / f"{ids[n]}.json", every[n]
+        scan, middle = models.get(hidden.get(chosen[n])), job["middle"]
+        if isinstance(result, Exception):
+            e = result
             log.warning("building %s was left out: %s: %s (its file: %s)", ids[n], type(e).__name__, e, file)
             report.append(dict(id=ids[n], failed=f"{type(e).__name__}: {e}", tile="{}_{}".format(*key)))
             continue
+        mesh, facts, spec = result
+        if far[n]:
+            facts["ground_from"] = "the nearest ground points, which are far away"
         save({file: json.dumps(spec, indent=1, ensure_ascii=False)})
         for k, p in enumerate(facts["parts"]):
             pieces.append((ids[n], k, shapely.transform(p.pop("shape"), lambda c: c + middle)))
-        facts["edited"] = bool(any(spec.get(k) for k in ("overrides", "outline", "extras", "roofs", "passages")) or spec["style"] != spec["suggested_style"])
+        facts["edited"] = site.by_hand(spec)
+        if n in walls:
+            facts["wall_from"] = ids[walls[n][1]]
         if scan:
             facts["scan"] = scan.name
         report.append(dict(facts, points=len(points), tile="{}_{}".format(*key)))
@@ -480,6 +614,7 @@ def run(s):
         total.f += [tuple(i + start for i in f) for f in mesh.f]
         total.uv += mesh.uv
         total.m += mesh.m
+        total.n += mesh.n
     manifest = grid.earlier_manifest(out / "tiles")
     for key in wanted:
         manifest["tiles"].pop("{}_{}".format(*key), None)

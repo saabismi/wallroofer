@@ -1,0 +1,20 @@
+# Run from the repository root:  wallroofer -c wallroofer/examples/otaniemi_dense.toml output_dense
+# Paths are relative to the folder you run the command in.
+
+[input]
+polygon-source = "testdata/tapio-ota_rakennukset_kantakartalta.gpkg"
+use-source = "testdata/tapio-ota_mtk_rakennukset_2009.gpkg"   # building use class, LUOKKA
+road-source = "testdata/tiet_otaniemi.gpkg"                   # entrances face a nearby road; highways are ignored
+scans = "../Godot_projects/tapio-ota-viewer/tiles/models.json" # buildings inside these scans go into files the viewer can hide
+
+[[input.pointclouds]]
+source = ["testdata/tapio-ota-2008-2013_merged_espoo_mmld.las"]   # MML 2008 and Espoo 2013, about 20 points per m2
+
+# Your own models and scans, placed with control points; see "Your own model" in docs/usage.md
+# [[input.own-model]]
+# file = "testdata/own_models/town_hall.glb"
+# points = "testdata/own_models/town_hall_gcp.csv"
+
+[output]
+manifest = "../Godot_projects/tapio-ota-viewer/tiles/manifest.json"   # the tile grid, and the terrain that own models are fitted to; not changed
+map-origin = [379373, 6673956]          # crs x and crs y of the Blender scene

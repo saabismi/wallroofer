@@ -1,4 +1,5 @@
 """Run with: python -m pytest wallroofer/tests"""
+import importlib.util
 import json
 import math
 import struct
@@ -12,7 +13,7 @@ import shapely
 from shapely import affinity
 from shapely.geometry import LineString, Point, Polygon, box
 
-from wallroofer import cli, extras, geometry, gltf, roofs, scans, site
+from wallroofer import cli, domes, doors, extras, geometry, gltf, roofs, scans, site
 
 SLOPE = math.tan(math.radians(20))
 
@@ -299,7 +300,7 @@ def test_red_planks_have_white_frames(area):
         run(area)
         (doc,) = (area / "out/tiles").glob("*_buildings.gltf")
         return {m["name"] for m in json.loads(doc.read_text(encoding="utf-8"))["materials"]}
-    white, brown = {"window_vent_white", "door_wood_white"}, {"window_vent_brown", "door_wood_brown"}
+    white, brown = {"window_vent_white", "door_white_planks"}, {"window_vent_brown", "door_oak_planks"}
     assert white <= textures("planks_vertical_red") and not brown & textures("planks_vertical_red")
     assert brown <= textures("planks_vertical_red", **{"parts.0.frames_by_wall": False})
     assert brown <= textures("brick_white")
@@ -673,6 +674,25 @@ def test_large_round_building_without_points_is_a_water_tower():
     assert make(ring(18), roofs.fit(ring(18), cloud(ring(18), RIDGE["flat"])))[1]["style"] != "17_vesitorni"
 
 
+def test_parking_garage_opens_where_the_ground_is_lower():
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    shape = box(0, 0, 27, 17)
+    slope = lambda x, y: 5.0 if y > 2 else 2.5                  # level with the deck behind, a storey lower in front
+    cells = roofs.fit(shape, cloud(shape, RIDGE["flat"]))
+    deck = float(cells[0].roof.z(13, 8))
+    mesh, facts = site.build(shape, cells, 5.0, 4.0, lambda x, y: slope(x, y) - 5.0 + deck, "", [], None, None,
+                             dict(id="p", style="18_pysakointitalo", overrides={}), library, [dict(style="08_kampus", when={}, why="", confidence=0.5)])
+    assert facts["style"] == "18_pysakointitalo" and facts["parts"][0]["eave"] == pytest.approx(deck - 5, abs=0.01)
+    bays = openings(facts, "opening")
+    assert len(bays) == 5 and len({f["side"] for f in bays}) == 1
+    gate, = openings(facts, "door")
+    assert gate["side"] != bays[0]["side"]
+    assert np.array(mesh.v)[:, 2].max() == pytest.approx(deck + 1.0, abs=0.01)
+    _, facts = site.build(shape, cells, deck - 3, 4.0, lambda x, y: deck - 3, "", [], None, None,
+                          dict(id="p", style="18_pysakointitalo", overrides={}), library, [dict(style="08_kampus", when={}, why="", confidence=0.5)])
+    assert not openings(facts, "door") and len({f["side"] for f in openings(facts, "opening")}) == 4      # nowhere level with the deck
+
+
 def test_two_halves_of_a_gable_meet_at_the_ridge():
     whole = box(0, 0, 50, 14)
     for other in (0.44, 0.3):                               # the same slope on both sides, or a gentler one behind the ridge
@@ -721,3 +741,401 @@ def test_one_failing_roof_does_not_stop_the_others(area, monkeypatch):
     monkeypatch.setattr(roofs, "fit", broken)
     report = run(area)
     assert "no such roof" in report["a"]["failed"] and "failed" not in report["b"]
+
+
+def test_connected_buildings_share_their_wall():
+    shapes = [box(0, 0, 40, 12), box(40, 0, 50, 12), box(50, 0, 60, 12), box(0, 20, 10, 30), box(60, 11.5, 70, 20)]
+    links = site.connected(shapes)
+    assert [sorted(k) for k in links] == [[1], [0, 2], [1], [], []]          # half a metre is not a shared wall
+    walls, areas = ["brick_red", "brick_white", "panel_white", "render_white", "render_white"], [g.area for g in shapes]
+    assert site.shared_walls(links, walls, areas, set()) == {1: ("brick_red", 0), 2: ("brick_red", 0)}
+    assert site.shared_walls(links, walls, areas, {2}) == {0: ("panel_white", 2), 1: ("panel_white", 2)}
+    assert site.shared_walls(links, walls, areas, {0, 1, 2}) == {}
+
+
+def test_neighbour_in_another_tile_gives_the_same_wall(area):
+    las = laspy.read(area / "points.las")
+    las.x, las.y = np.array(las.x) + 100, np.array(las.y)
+    las.write(area / "points.las")
+    shapes = [box(100, 0, 148, 16), box(148, 0, 170, 10)]                   # a shop and its outbuilding, one tile each
+    shapes.append(box(0, 0, 5, 5).buffer(0))                                # sets where the grid begins
+    gpd.GeoDataFrame(dict(name=["a", "b", "c"], LUOKKA=[42221.0, 42261.0, 42261.0]), geometry=shapes, crs=3067).to_file(area / "plan.gpkg")
+    (b,) = run(area, "--tile", "1_0").values()
+    assert (b["id"], b["wall"], b["wall_from"]) == ("b", "render_white", "a")
+    assert not (area / "out/buildings/a.json").exists()                     # only studied, not built
+    spec = json.loads((area / "out/buildings/b.json").read_text(encoding="utf-8"))
+    (area / "out/buildings/b.json").write_text(json.dumps(dict(spec, overrides={"parts.0.wall": "brick_red"})), encoding="utf-8")
+    both = run(area)
+    assert both["a"]["wall"] == both["b"]["wall"] == "brick_red"
+
+
+def test_building_without_its_points(area):
+    b = edit(area, "a", use_points=False)
+    assert (b["points"], b["roof_source"], b["edited"]) == (0, "assumed from the style", True)
+
+
+def test_year_of_a_building():
+    for value in (19641231, 19641231.0, "19641231", "31.12.1964", "1964-12-31", "1964", 1964.0):
+        assert doors.year_of(value) == 1964
+    for value in (None, float("nan"), "", "19000101", 1900, "unknown"):
+        assert doors.year_of(value) is None
+
+
+def test_missing_year_comes_from_the_nearest_building():
+    shapes = [box(0, 0, 10, 10), box(12, 0, 22, 10), box(300, 0, 310, 10)]
+    assert doors.register(shapes, ["1955", None, None], ["0121", None, "1911"]) == [
+        (1955, "register", "0121"), (1955, "nearest building", ""), (None, None, "1911")]
+
+
+def test_doors_fit_the_period():
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+
+    def door(style, year, purpose=""):
+        spec = dict(id="x", style=style, overrides={})
+        resolved = library.resolve(spec)
+        return doors.furnish(resolved, spec, (year, "register", purpose), library.door_rules)["door"]
+
+    assert door("07_kerrostalo_1990", 1955, "0121") == "oak_glass"
+    assert door("06_elementtitalo", 1972) == "metal_brown"
+    assert door("07_kerrostalo_1990", 1993, "0121") == "glass"
+    assert door("08_kampus", 1973, "0840") == "metal_brown_double"
+    assert door("04_rivitalo", 1964, "0112") == "oak_planks"
+    assert door("01_rintamamiestalo", 1950, "0110") == "white_planks"
+    assert door("12_talousrakennus", 1960, "1911") == "garage_planks"
+    assert door("12_talousrakennus", 1995, "1911") == "garage"
+    assert door("05_kerrostalo_1950", None) == "oak_glass"                      # the middle of the style's years
+    for rule in library.door_rules["rules"]:
+        assert {rule["door"], *rule["when"]["door"]} <= set(library.doors)
+    for texture, *_ in library.windows.values():
+        for colour in ("white", "brown", "dark", "red", "blue"):
+            assert library.opening_texture(texture, dict(frames=colour)) in library.materials
+    for texture, *_ in [*library.doors.values(), *library.windows.values()]:
+        assert texture in library.materials and library.texture(texture).exists()
+
+
+def test_register_frames_and_door_by_hand(area):
+    plan = gpd.read_file(area / "plan.gpkg")
+    plan["VALMISTUNUTYYYYMMDD"], plan["KAYTTOTARKOITUS_KOODI"] = ["19721231", None], ["0110", "1911"]
+    plan.to_file(area / "plan.gpkg")
+    report = run(area)
+    assert (report["a"]["year"], report["a"]["year_from"], report["a"]["door"]) == (1972, "register", "oak_planks")
+    assert (report["b"]["year"], report["b"]["year_from"]) == (1972, "nearest building")
+    b = edit(area, "a", year=1950, overrides={"parts.0.frames": "red", "site.entrance.type": "metal_brown"})
+    assert (b["year"], b["door"], b["edited"]) == (1950, "metal_brown", True)
+    (gltf_file,) = (area / "out/tiles").glob("*_buildings.gltf")
+    used = {m["name"] for m in json.loads(gltf_file.read_text(encoding="utf-8"))["materials"]}
+    assert "door_metal_brown" in used and any(m.startswith("window_") and m.endswith("_red") for m in used)
+    with pytest.raises(SystemExit, match="no attribute VUOSI"):
+        run(area, "--year-attribute", "VUOSI")
+
+
+def test_building_can_be_left_out(area):
+    run(area)
+    file = area / "out/buildings/b.json"
+    file.write_text(json.dumps(dict(json.loads(file.read_text(encoding="utf-8")), leave_out=True)), encoding="utf-8")
+    assert set(run(area)) == {"a"} and json.loads(file.read_text(encoding="utf-8"))["leave_out"]
+
+
+def tall_with_low_wing(area):
+    """A building of 20 x 12 m with a flat roof at 15 m, and a low wing in front of its long side."""
+    whole = box(0, 0, 20, 12).union(box(5, -8, 15, 0))
+    top = lambda x, y: np.where(np.asarray(y) > 0, 25.0, 14.0)
+    points = np.vstack((cloud(whole, top), cloud(box(-20, -20, 70, 40), lambda x, y: 10 + 0 * x, noise=0)))
+    las = laspy.create(point_format=1, file_version="1.2")
+    las.header.scales = [0.01] * 3
+    las.x, las.y, las.z = points.T
+    las.classification = np.where(points[:, 2] > 12, 6, 2).astype(np.uint8)
+    las.write(area / "points.las")
+    gpd.GeoDataFrame(dict(name=["a"], LUOKKA=[42221.0]), geometry=[whole], crs=3067).to_file(area / "plan.gpkg")
+
+
+def test_wall_above_a_low_wing_has_windows(area):
+    tall_with_low_wing(area)
+    b = run(area)["a"]
+    tall = max(b["parts"], key=lambda p: p["top"])
+    low = min(b["parts"], key=lambda p: p["top"])
+    assert low["top"] < 5 and tall["top"] > 14
+    longest = [f for f in tall["features"] if f["kind"] == "window"]
+    walls = {f["side"] for f in longest}
+    lowest = {w: min(f["z0"] for f in longest if f["side"] == w) for w in walls}
+    assert any(z > low["top"] + 0.6 for z in lowest.values())                  # clear of the low roof and its parapet
+
+
+def test_part_without_openings(area):
+    tall_with_low_wing(area)
+    before = run(area)["a"]
+    wing = lambda b: min(b["parts"], key=lambda p: p["top"])["features"]
+    assert any(f["kind"] in ("window", "door") for f in wing(before))
+    b = edit(area, "a", areas=[dict(outline=[[5, -9], [15, -9], [15, 0], [5, 0]], wall="granite_black", openings=False)])
+    assert not [f for f in wing(b) if f["kind"] not in ("drainpipe", "flashing")]
+    assert any(f["kind"] == "door" for p in b["parts"] for f in p["features"])  # the entrance moved
+
+
+def test_roof_does_not_shoot_up_beyond_its_points():
+    whole = box(0, 0, 30, 10)
+    corner = cloud(box(0, 0, 6, 10), lambda x, y: 4 + 0.45 * np.asarray(x))     # points only at one end
+    for c in roofs.fit(whole, corner):
+        assert c.roof.z(*np.asarray(c.polygon.exterior.coords).T).max() < corner[:, 2].max() + roofs.BEYOND + 0.01
+
+
+def test_thin_strip_joins_the_roof_beside_it():
+    points = cloud(box(0, 0, 40, 10), lambda x, y: np.where(np.asarray(x) < 20, 12.0, 8.0))
+    tall, low = roofs.Cell(shapely.union_all([box(0, 0, 20, 10), box(19, -0.45, 40, 0)]), np.flatnonzero(points[:, 0] < 20), roofs.Roof("flat", 12.0), 0.0), \
+        roofs.Cell(box(20, 0, 40, 10), np.flatnonzero(points[:, 0] >= 20), roofs.Roof("flat", 8.0), 0.0)
+    a, b = roofs.thin_strips([tall, low], points[:, :2], points[:, 2], 1.0)
+    assert b.polygon.bounds[1] == pytest.approx(-0.45, abs=0.03) and b.polygon.area == pytest.approx(200 + 9, abs=0.5)
+    assert a.polygon.area + b.polygon.area == pytest.approx(tall.polygon.area + low.polygon.area, abs=0.1)
+
+
+def test_no_windows_where_no_room_fits():
+    part = site.SitePart.__new__(site.SitePart)
+    part.polygon, part.building = box(0, 0, 20, 0.5), []
+    part.walls = {"w": dict(p=np.array((0.0, 0.0)), u=np.array((1.0, 0.0)), L=20.0)}
+    behind = site.SitePart.__new__(site.SitePart)
+    behind.polygon, behind.under = box(0, 0.5, 20, 10), lambda x, y: 6.0
+    part.building = [part, behind]
+    assert part.has_room("w", 4, 5, 5.0) and not part.has_room("w", 4, 5, 8.0)  # below and above the roof behind the thin part
+
+
+HALL = box(0, 0, 40, 30)
+SHELL = lambda x, y: 6 + 2.5 * np.maximum(0, 1 - ((np.asarray(x) - 18) / 12) ** 2 - ((np.asarray(y) - 14) / 7) ** 2)
+
+
+def test_dome_is_found_in_the_points():
+    points = cloud(HALL, SHELL, density=4)
+    (dome,) = domes.find(HALL, points)
+    assert dome.centre == pytest.approx((18, 14), abs=0.4) and sorted(dome.half) == pytest.approx([7, 12], abs=0.7)
+    assert dome.base == pytest.approx(6, abs=0.1) and dome.height == pytest.approx(2.5, abs=0.25)
+    grid = dome.grid()
+    assert np.abs(grid[..., 2] - SHELL(grid[..., 0], grid[..., 1])).max() < 0.35
+    cells = roofs.fit(HALL, domes.without(points, [dome]))
+    assert [c.roof.kind for c in cells] == ["flat"]                             # the roof goes on under it
+
+
+@pytest.mark.parametrize("kind", ["flat", "gable", "hip"])
+def test_other_roofs_are_not_domes(kind):
+    block = lambda x, y: np.where((np.abs(np.asarray(x) - 18) < 9) & (np.abs(np.asarray(y) - 14) < 5),
+                                  RIDGE[kind](np.asarray(x) - 10, np.asarray(y) - 9) + 2, 6.0)
+    assert domes.find(HALL, cloud(HALL, block, density=4)) == []
+
+
+def test_dome_in_a_whole_run(area):
+    building = cloud(HALL, lambda x, y: 10 + SHELL(x, y), density=4)
+    ground = cloud(box(-20, -20, 70, 50), lambda x, y: 10 + 0 * x, noise=0)
+    las = laspy.create(point_format=1, file_version="1.2")
+    las.header.scales = [0.01] * 3
+    las.x, las.y, las.z = np.vstack((building, ground)).T
+    las.classification = np.r_[np.full(len(building), 6), np.full(len(ground), 2)].astype(np.uint8)
+    las.write(area / "points.las")
+    gpd.GeoDataFrame(dict(name=["a"], LUOKKA=[42231.0]), geometry=[HALL], crs=3067).to_file(area / "plan.gpkg")
+    b = run(area)["a"]
+    assert len(b["domes"]) == 1 and b["domes"][0]["height"] == pytest.approx(2.5, abs=0.25)
+    assert [p["roof"] for p in b["parts"]] == ["flat"]
+
+
+def test_dome_is_drawn_smooth():
+    mesh = geometry.Mesh()
+    domes.draw(mesh, domes.Dome((0.0, 0.0), (1.0, 0.0), (8.0, 5.0), 6.0, 2.0, 2.0, 2.0), 5.0, "felt_black", 10.0)
+    z = np.array(mesh.v)[:, 2]
+    assert z.max() == pytest.approx(18) and z.min() == pytest.approx(15)        # above the ground at 10
+    top = [(f, n) for f, n in zip(mesh.f, mesh.n) if n]
+    assert all(np.cross(np.subtract(mesh.v[f[1]], mesh.v[f[0]]), np.subtract(mesh.v[f[2]], mesh.v[f[0]]))[2] > 0 for f, _ in top)
+    assert all(q[2] > 0 for _, n in top for q in n)
+
+
+def test_part_of_a_building_has_its_own_materials(area):
+    cut = [[8, -1], [17, -1], [17, 11], [8, 11]]
+    las = laspy.read(area / "points.las")
+    roof = np.asarray(las.classification) == 6
+    las.z = np.where(roof, 16.0, np.array(las.z))                           # one flat roof
+    las.write(area / "points.las")
+    b = edit(area, "a", areas=[dict(outline=cut, wall="render_white", roof="metal_red")])
+    assert len(b["parts"]) == 2 and b["edited"]
+    (gltf_file,) = (area / "out/tiles").glob("*_buildings.gltf")
+    used = {m["name"] for m in json.loads(gltf_file.read_text(encoding="utf-8"))["materials"]}
+    assert {"render_white", "metal_red", b["wall"]} <= used
+    edit(area, "a", areas=[dict(facing=[135, 225], wall="concrete_light")])  # only the south wall
+    used = {m["name"] for m in json.loads(gltf_file.read_text(encoding="utf-8"))["materials"]}
+    assert {"concrete_light", b["wall"]} <= used and "metal_red" not in used
+    flat = roofs.Cell(HOUSE, np.arange(9), roofs.Roof("flat", 6), 0.0)
+    strip = dict(outline=box(15, 0, 16, 10))
+    assert site.cut_areas(flat, [strip]) == [HOUSE]                             # too narrow for a part of its own
+
+
+def test_trees_over_a_small_building_do_not_lift_its_roof():
+    r = np.random.default_rng(4)
+    roof = np.c_[r.uniform(0, 7, 400), r.uniform(0, 5, 400), 13 + r.normal(0, 0.03, 400)]
+    tree = np.c_[r.uniform(0, 7, 700), r.uniform(0, 5, 700), r.uniform(20, 28, 700)]
+    kept = roofs.without_trees(shapely.box(0, 0, 7, 5), np.vstack([roof, tree]))
+    assert len(kept) > 350 and kept[:, 2].max() < 16
+    sparse = np.vstack([roof[:20], tree[:20]])
+    assert len(roofs.without_trees(shapely.box(0, 0, 7, 5), sparse)) == 40        # too few points to tell
+
+
+def test_a_dome_does_not_depend_on_the_order_of_the_points():
+    r = np.random.default_rng(5)
+    xy = r.uniform((0, 0), (50, 30), (20000, 2))
+    share = ((xy[:, 0] - 20) / 11) ** 2 + ((xy[:, 1] - 15) / 8) ** 2
+    points = np.c_[xy, 4 + 2.5 * np.maximum(0, 1 - share) + r.normal(0, 0.1, len(xy))]
+    for seed in range(3):
+        assert len(domes.find(shapely.box(0, 0, 50, 30), points[np.random.default_rng(seed).permutation(len(points))])) == 1
+
+
+def test_a_measured_tall_round_building_is_a_water_tower():
+    import json
+    from pathlib import Path
+    rules = json.loads((Path(site.__file__).parent / "data" / "style_rules.json").read_text(encoding="utf-8"))["rules"]
+    tank = shapely.Point(0, 0).buffer(17)
+    cells = roofs.fit(tank, np.c_[np.random.default_rng(1).uniform(-11, 11, (400, 2)), np.full(400, 42.0)])
+    for height, style in ((0.0, "17_vesitorni"), (37.0, None)):
+        spec = {}
+        site.choose(tank, cells, height, "", spec, rules)
+        assert (spec["style"] == "17_vesitorni") == (style is not None)
+
+
+def test_a_hip_roof_on_a_dense_cloud_is_not_a_dome():
+    r = np.random.default_rng(6)
+    xy = r.uniform((-8, -4), (8, 4), (1500, 2))
+    z = 6.5 + 0.29 * np.minimum(4 - np.abs(xy[:, 1]), 8 - np.abs(xy[:, 0])) + r.normal(0, 0.03, 1500)
+    assert domes.find(shapely.box(-8, -4, 8, 4), np.c_[xy, z]) == []
+
+
+def test_arched_roof_is_found_and_other_roofs_stay():
+    hall = box(0, 0, 60, 20)
+    arch = roofs.fit(hall, cloud(hall, lambda x, y: 11 - 5 * ((y - 10) / 10) ** 2))
+    assert [c.roof.kind for c in arch] == ["arch"]
+    assert arch[0].roof.z(30, 10) == pytest.approx(11, abs=0.1) and arch[0].roof.z(30, 0) == pytest.approx(6, abs=0.15)
+    gable = roofs.fit(hall, cloud(hall, lambda x, y: 11 - 0.5 * np.abs(y - 10)))
+    assert [c.roof.kind for c in gable] == ["gable"]
+    hip = roofs.fit(hall, cloud(hall, lambda x, y: 11 - 0.5 * np.maximum(np.abs(y - 10), np.abs(x - 30) - 20)))
+    assert "arch" not in {c.roof.kind for c in hip}
+
+
+def test_window_bands_are_joined():
+    row = [dict(kind="window", texture="t", s0=3.0 * i, s1=3.0 * i + 3, z0=1.0, z1=2.5) for i in range(4) if i != 2]
+    out = site.joined(row + [dict(kind="door", texture="d", s0=6.5, s1=8, z0=0, z1=2.1)])
+    windows = [o for o in out if o["kind"] == "window"]
+    assert [(o["s0"], o["s1"], o["repeat"]) for o in windows] == [(0, 6, 2), (9, 12, 1)] and len(out) == 3
+
+
+def test_arched_roof_from_the_style():
+    part = dict(plinth=0.3, storeys=1, storey_h=5.0, roof=dict(type="arch", pitch=30, thickness=0.2))
+    roof = site.default_roof(box(0, 0, 60, 20), part, (0, -1))
+    assert roof.z(30, 10) == pytest.approx(5.5 + 10 * math.tan(math.radians(30))) and roof.z(5, 0) == pytest.approx(5.5)
+    assert roof.pitch == pytest.approx(30)
+
+
+def test_tall_building_of_a_low_class_gets_all_its_storeys():
+    office, hall = dict(plinth=0.3, storey_h=3.4), dict(plinth=0.3, storey_h=6.6)
+    assert site.most_storeys("42221", office, 25.9) is None and site.storeys(office, 25.9, None)[0] >= 7
+    assert site.most_storeys("42221", office, 11.0) == 2                        # not clearly more than its class says
+    assert site.most_storeys("42241", hall, 30.0) == 2 and site.most_storeys("42222", office, 11.0) is None
+
+
+def test_arch_between_flat_strips_is_found():
+    hall = box(0, 0, 80, 36)
+    top = lambda x, y: np.where((np.abs(y - 18) < 14) & (x < 70), 11 + 3.7 * (1 - ((y - 18) / 14) ** 2), 11.0)
+    cells = roofs.fit(hall, cloud(hall, top, density=2, noise=0.02))
+    (arch,) = [c for c in cells if c.roof.kind == "arch"]
+    assert {c.roof.kind for c in cells} == {"arch", "flat"} and len(cells) <= 4
+    assert arch.polygon.bounds == pytest.approx((0, 4, 70, 32), abs=0.8) and arch.roof.a == pytest.approx(14.7, abs=0.05)
+    assert sum(c.polygon.area for c in cells) == pytest.approx(hall.area, abs=0.5)
+
+
+def test_windows_of_one_side_only(area):
+    glass = dict(pattern=["ribbon"], bay=3.0, band=True, sill=0.5)
+    b = edit(area, "a", overrides={"parts.0.windows": None, "site.entrance": None}, areas=[dict(facing=[135, 225], windows=glass)])
+    assert len({w["side"] for w in openings(b, "window")}) == 1
+    b = edit(area, "a", overrides={"parts.0.windows": glass}, areas=[dict(facing=[135, 225], windows=None)])
+    assert len({w["side"] for w in openings(b, "window")}) == 3
+
+
+def test_stripes_are_pieces_of_the_wall():
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    spec = dict(id="s", style="20_lasitalo", overrides={"parts.0.wall": "panel_white", "parts.0.stripes": dict(material="curtain_blue", width=2.0, gap=1.0, low=1.0)})
+    cells = roofs.fit(HOUSE, cloud(HOUSE, RIDGE["flat"]))
+    mesh, _ = site.build(HOUSE, cells, 0.0, 0.5, lambda x, y: 0.0, "42222", [], None, None, spec, library, [dict(style="08_kampus", when={}, why="", confidence=0.5)])
+    def size(material):
+        faces = [np.array([mesh.v[i] for i in f]) for f, m in zip(mesh.f, mesh.m) if m == material]
+        return sum(np.linalg.norm(np.cross(p[1] - p[0], p[2] - p[0])) / 2 for p in faces), min(p[:, 2].min() for p in faces)
+    stripes, foot = size("curtain_blue")
+    assert foot == pytest.approx(1.0) and stripes == pytest.approx(2 * (5 + 3) * 2.0 * (6.35 - 1.0), rel=0.03)      # 5 on the long walls, 3 on the short ones
+    assert size("panel_white")[0] > 0
+
+
+def test_things_on_the_roof_leave_the_roof_alone(area):
+    las = laspy.read(area / "points.las")
+    xy, roof = np.c_[np.array(las.x), np.array(las.y)], np.asarray(las.classification) == 6
+    las.z = np.where(roof, np.where(np.hypot(*(xy - (6, 5)).T) < 3, 22.0, 16.0), np.array(las.z))      # a round hall on a flat roof
+    las.write(area / "points.las")
+    drum = dict(kind="drum", at=[6, 5], radius=3, bottom=5.9, top=9, tilt=[90, 45], rise=1.0, material="render_white", roof="glass_roof", trim="trim_white",
+                slots=dict(material="glass_grid", width=0.5, count=8, low=6.5, high=8))
+    b = edit(area, "a", extras=[drum])
+    assert [(p["roof"], round(p["eave"])) for p in b["parts"]] == [("flat", 6)] and b["extras"] == ["drum"]
+    (doc,) = (area / "out/tiles").glob("*_buildings.gltf")
+    doc = json.loads(doc.read_text(encoding="utf-8"))
+    assert max(a["max"][1] for a in doc["accessors"] if "max" in a) == pytest.approx(10 + 9 + 3 + 0.3, abs=0.1)      # 45 degrees up to the east edge
+    assert {"glass_roof", "glass_grid"} <= {m["name"] for m in doc["materials"]}
+
+
+def canopy_mesh(**item):
+    library, mesh = geometry.Library(Path(cli.__file__).parent / "data"), geometry.Mesh()
+    extras.add(mesh, [dict(dict(kind="canopy", at=[100, 50], bearing=90, length=[6, 4], thickness=0.2, material="metal_white", trim="trim_white"), **item)],
+               np.array((100.0, 50.0)), 10.0, library)
+    return mesh, np.array(mesh.v)
+
+
+def test_canopy_is_an_arched_slab_on_the_roof():
+    mesh, v = canopy_mesh(span=10, height=20, rise=2)
+    assert v[:, 2].max() == pytest.approx(32) and v[:, 2].min() == pytest.approx(29.8)
+    assert np.ptp(v[:, 0]) == pytest.approx(10) and np.ptp(v[:, 1]) == pytest.approx(6)           # the span runs east
+    top = [(f, n) for f, n, m in zip(mesh.f, mesh.n, mesh.m) if m == "metal_white" and n and n[0][2] > 0]
+    assert all(np.cross(v[f[1]] - v[f[0]], v[f[2]] - v[f[0]])[2] > 0 for f, _ in top)
+    _, v = canopy_mesh(profile=[[-6, 21], [-4, 20], [0, 22], [4, 20], [6, 21]], walls=dict(material="glass_grid", bottom=18, inset=1, half=4))
+    assert v[:, 2].max() == pytest.approx(32) and v[:, 2].min() == pytest.approx(28)
+
+
+def test_parking_garage_with_several_levels():
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    shape = Polygon(box(0, 0, 40, 30).exterior.coords, [box(12, 10, 28, 20).exterior.coords])
+    cells = roofs.fit(shape, cloud(shape, lambda x, y: 9 + 0 * x))
+    mesh, facts = site.build(shape, cells, 0.0, 1.0, lambda x, y: 0.0, "", [], None, None,
+                             dict(id="p", style="18_pysakointitalo", overrides={"parts.0.parking.levels": 3}), library, [dict(style="08_kampus", when={}, why="", confidence=0.5)])
+    gaps = openings(facts, "opening")
+    assert len(gaps) == 3 * 8 and len({f["side"] for f in gaps}) == 8           # three storeys, also round the courtyard
+    assert {round(f["z0"]) for f in gaps} == {1, 4, 7} and np.array(mesh.v)[:, 2].max() == pytest.approx(10.0, abs=0.1)
+
+
+def test_buildings_outside_the_own_area_vary():
+    rules = json.loads((Path(cli.__file__).parent / "data/style_rules.json").read_text(encoding="utf-8"))["rules"]
+    library, office = geometry.Library(Path(cli.__file__).parent / "data"), box(0, 0, 40, 14)
+    cells, walls = roofs.fit(office, cloud(office, lambda x, y: 12 + 0 * x)), []
+    for i in range(40):
+        spec = dict(id=f"E{378000 + 7 * i}_N6673000", overrides={})
+        _, rule = site.choose(office, cells, 0.0, "42222", spec, rules, True)
+        walls.append(site.usual_wall(spec, library.resolve(spec), rule))
+        assert spec["style"] == "19_toimisto" and walls[-1] == site.usual_wall(spec, library.resolve(spec), rule)
+    assert len(set(walls)) == 4 and walls.count("brick_red") < 15
+    spec = dict(id="E1_N1", overrides={"parts.0.wall": "brick_grey"})
+    _, rule = site.choose(office, cells, 0.0, "42222", spec, rules, True)
+    assert site.usual_wall(spec, library.resolve(spec), rule) == "brick_grey"      # a choice by hand wins
+    spec = dict(id="E1_N1")
+    _, rule = site.choose(office, cells, 0.0, "42222", spec, rules)
+    assert spec["style"] == "08_kampus" and site.usual_wall(spec, library.resolve(spec), rule) == "brick_red"
+
+
+def test_roof_colours_from_a_photo():
+    spec = importlib.util.spec_from_file_location("roof_colours", Path(__file__).parents[1] / "tools/roof_colours.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    seen = {"white": (222, 244, 241), "red": (162, 125, 86), "brown": (126, 126, 101), "dark": (92, 102, 94), "grey": (139, 151, 131), "blue": (125, 150, 149), "hidden": (52, 64, 57)}
+    assert {name: tool.kind(rgb) for name, rgb in seen.items()} == {name: name for name in seen}         # medians of real roofs
+    away = tool.lean((1000.0, 0.0), np.array([50.0]), np.array([(0.0, 0.0, 2000.0), (9000.0, 0.0, 2000.0)]))
+    assert away[0] == pytest.approx((25.0, 0.0))                                # away from the nearest camera
+    points = np.array([(50.0, 50.0, 30.0), (0.0, 0.0, 0.0)])
+    assert tool.shadows(points, (90, 45))(np.array([(35.0, 50.0, 0.0), (65.0, 50.0, 0.0)])).tolist() == [True, False]
+    roof = (np.array((162.0, 125, 86)), 50, 0.9)
+    found = tool.classes([None, roof, roof, roof], np.array([(0, 0), (9, 0), (0, 9), (9, 9)]), ["42211"] * 4)
+    assert found[0] == ("red", "its neighbours") and found[1] == ("red", "its own roof")
+    read = dict(style="a", suggested_style="a", source="roof material: orthophoto", overrides={"parts.0.roof.material": "felt_grey"})
+    assert not site.by_hand(read) and site.by_hand(dict(read, overrides={"parts.0.wall": "brick_red"}))

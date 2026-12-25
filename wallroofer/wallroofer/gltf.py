@@ -61,21 +61,21 @@ class Gltf:
     def add_mesh(self, name, mesh):
         """One node with one primitive per material. Faces are planar and convex."""
         groups = {}
-        for f, uv, mat in zip(mesh.f, mesh.uv, mesh.m):
-            groups.setdefault(mat, []).append((f, uv))
+        for f, uv, mat, normals in zip(mesh.f, mesh.uv, mesh.m, mesh.n):
+            groups.setdefault(mat, []).append((f, uv, normals))
         prims = []
         vertices = np.asarray(mesh.v, float)
         for mat in sorted(groups):
             info = self.lib.materials[mat]
             size = (1, 1) if info["group"] == "opening" else (info["width_m"], info["height_m"])
             rows, index = [], []
-            for f, uv in groups[mat]:
+            for f, uv, normals in groups[mat]:
                 p = vertices[list(f)]
                 n = np.cross(p[1] - p[0], p[2] - p[0])
                 n = n / max(np.linalg.norm(n), 1e-12)
                 t = np.asarray(uv, float) / size
                 start = len(rows)
-                rows += [(*a, *n, u, 1 - v) for a, (u, v) in zip(p, t)]
+                rows += [(*a, *m, u, 1 - v) for a, m, (u, v) in zip(p, normals or [n] * len(f), t)]
                 index += [start + i for k in range(1, len(f) - 1) for i in (0, k, k + 1)]
             rows = np.round(np.asarray(rows), 5)
             unique, back = np.unique(rows, axis=0, return_inverse=True)

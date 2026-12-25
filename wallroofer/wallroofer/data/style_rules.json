@@ -1,5 +1,5 @@
 {
- "_help": "The first rule whose conditions all hold picks the style. class_starts: MTK LUOKKA; length and height in metres; area in square metres; pitch in degrees; storeys as estimated from the wall height; roundness is 1 for a circle; measured is 1 if the point cloud shows the roof, else 0.",
+ "_help": "The first rule whose conditions all hold picks the style. class_starts: MTK LUOKKA; length and height in metres; area in square metres; pitch in degrees; storeys as estimated from the wall height; roundness is 1 for a circle; measured is 1 if the point cloud shows the roof, else 0. outside is 1 where the footprint attribute \"origin\" is something else than \"own\", else 0. walls: the building gets one of these instead of the wall of the style, always the same one; a wall written twice is twice as common.",
  "rules": [
   {
    "when": {
@@ -10,6 +10,95 @@
    "style": "17_vesitorni",
    "why": "large round building with no roof points: too tall for the point cloud",
    "confidence": 0.3
+  },
+  {
+   "when": {
+    "min_roundness": 0.95,
+    "min_area": 500,
+    "min_height": 25
+   },
+   "style": "17_vesitorni",
+   "why": "large round building, very tall",
+   "confidence": 0.6
+  },
+  {
+   "when": {
+    "class_starts": [
+     "42222"
+    ],
+    "min_outside": 1,
+    "max_pitch": 8,
+    "min_storeys": 2
+   },
+   "style": "19_toimisto",
+   "walls": [
+    "panel_white",
+    "panel_white",
+    "tile_facade_white",
+    "tile_facade_white",
+    "panel_beige",
+    "brick_red"
+   ],
+   "why": "public or office building with three or more storeys, outside the area of the own footprints",
+   "confidence": 0.4
+  },
+  {
+   "when": {
+    "class_starts": [
+     "42212"
+    ],
+    "min_outside": 1,
+    "min_pitch": 22
+   },
+   "style": "05_kerrostalo_1950",
+   "walls": [
+    "render_white",
+    "render_white",
+    "render_white",
+    "render_light_brown",
+    "render_yellow"
+   ],
+   "why": "block of flats with a clearly sloping roof, outside the area of the own footprints",
+   "confidence": 0.4
+  },
+  {
+   "when": {
+    "class_starts": [
+     "42212"
+    ],
+    "min_outside": 1
+   },
+   "style": "06_elementtitalo",
+   "walls": [
+    "panel_white",
+    "panel_white",
+    "render_white",
+    "render_white",
+    "panel_beige",
+    "brick_white"
+   ],
+   "why": "block of flats, outside the area of the own footprints",
+   "confidence": 0.4
+  },
+  {
+   "when": {
+    "class_starts": [
+     "42211"
+    ],
+    "min_outside": 1,
+    "min_length": 24
+   },
+   "style": "04_rivitalo",
+   "walls": [
+    "brick_white",
+    "brick_white",
+    "render_white",
+    "render_white",
+    "panel_beige",
+    "brick_yellow"
+   ],
+   "why": "low residential building, 24 m or longer, outside the area of the own footprints",
+   "confidence": 0.5
   },
   {
    "when": {

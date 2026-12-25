@@ -1,0 +1,33 @@
+{
+ "id": "20_lasitalo",
+ "title": "Office building with glass facades",
+ "years": "1985-2004",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 42,
+   "d": 16,
+   "wall": "curtain_green",
+   "roof": {
+    "type": "flat",
+    "pitch": 0,
+    "overhang": 0.5,
+    "thickness": 0.2,
+    "material": "felt_grey",
+    "sloped_material": "metal_blue_grey",
+    "trim": "metal_blue_grey"
+   },
+   "storeys": 4,
+   "storey_h": 3.6,
+   "plinth": 0.3,
+   "ends": 0,
+   "canopy": 6
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "glass"
+  }
+ }
+}

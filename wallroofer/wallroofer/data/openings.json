@@ -76,6 +76,7 @@
    "sill": 0.15,
    "low": "window_low_dark"
   },
+  "stable": {"texture": "window_low_white", "width": 1.4, "height": 0.6, "sill": 1.9},
   "strip": {
    "texture": "window_ribbon_dark",
    "width": 3.0,
@@ -101,6 +102,14 @@
    "width": 1.8,
    "height": 2.3
   },
+  "oak_glass": {"texture": "door_oak_glass", "width": 1.1, "height": 2.1},
+  "oak_glass_double": {"texture": "door_oak_glass_double", "width": 1.8, "height": 2.3},
+  "oak_planks": {"texture": "door_oak_planks", "width": 1.0, "height": 2.1},
+  "white_planks": {"texture": "door_white_planks", "width": 1.0, "height": 2.1},
+  "metal_brown": {"texture": "door_metal_brown", "width": 1.1, "height": 2.1},
+  "metal_brown_double": {"texture": "door_metal_brown_double", "width": 1.8, "height": 2.3},
+  "garage_dark_wood": {"texture": "door_garage_dark_wood", "width": 2.5, "height": 2.1},
+  "garage_planks": {"texture": "door_garage_planks", "width": 2.5, "height": 2.1},
   "steel": {
    "texture": "door_steel_grey",
    "width": 1.0,
@@ -131,7 +140,12 @@
    "window_display_dark": "window_vent_white",
    "door_wood_brown": "door_wood_white",
    "door_steel_grey": "door_wood_white",
-   "door_glass_dark": "door_glass_white"
+   "door_glass_dark": "door_glass_white",
+   "door_oak_planks": "door_white_planks",
+   "door_oak_glass": "door_wood_white",
+   "door_oak_glass_double": "door_glass_white",
+   "door_metal_brown": "door_wood_white",
+   "door_metal_brown_double": "door_glass_white"
   },
   "planks_horizontal_red": {
    "window_vent_brown": "window_vent_white",
@@ -141,7 +155,12 @@
    "window_display_dark": "window_vent_white",
    "door_wood_brown": "door_wood_white",
    "door_steel_grey": "door_wood_white",
-   "door_glass_dark": "door_glass_white"
+   "door_glass_dark": "door_glass_white",
+   "door_oak_planks": "door_white_planks",
+   "door_oak_glass": "door_wood_white",
+   "door_oak_glass_double": "door_glass_white",
+   "door_metal_brown": "door_wood_white",
+   "door_metal_brown_double": "door_glass_white"
   }
  }
 }
