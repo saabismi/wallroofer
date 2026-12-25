@@ -235,10 +235,29 @@ def strips(cell, xy, z, weight):
             yield [LineString([n * s + u * (at - 1e3), n * s + u * (at + 1e3)]) for s in best[1]], 6.0
 
 
+def complete(parts, whole):
+    """True if the parts are single valid polygons that together have the area of the whole ones.
+
+    Overlays of outlines that touch themselves can lose a piece, and the last decimals differ between computers.
+    """
+    return all(p.geom_type == "Polygon" and p.is_valid and p.area > 0.05 for p in parts) \
+        and abs(sum(p.area for p in parts) - sum(w.area for w in whole)) < 0.1
+
+
 def divide(polygon, lines):
     pieces = [polygon]
     for line in lines:
-        pieces = [g for p in pieces for g in split(p, line).geoms]
+        cut = []
+        for p in pieces:
+            found = [g for g in split(p, line).geoms if g.area > 1e-6]
+            if not complete([g for g in found if g.area > 0.05], [p]):     # split lost a piece, for example beside a courtyard
+                a, b = np.asarray(line.coords)
+                n = np.array([a[1] - b[1], b[0] - a[0]])
+                side = Polygon([a, b, b + n, a + n])
+                found = [g for part in (shapely.intersection(p, side, grid_size=0.001), shapely.difference(p, side, grid_size=0.001))
+                         for g in shapely.get_parts(part) if g.geom_type == "Polygon"]
+            cut += found
+        pieces = cut
     return [g for g in pieces if g.area > 0.05]
 
 
@@ -307,7 +326,7 @@ def join_alike(cells, xy, z, weight):
                     tried[key] = None
                     if p.polygon.distance(q.polygon) < 0.01 and p.polygon.intersection(q.polygon.buffer(0.01)).area > 0.02:
                         joined = shapely.union(p.polygon, q.polygon, grid_size=0.001)
-                        if joined.geom_type == "Polygon":
+                        if complete([joined], [p.polygon, q.polygon]):
                             index = np.r_[p.index, q.index]
                             cost, roof = fit_one(xy[index], z[index], joined, weight)
                             tried[key] = p.cost + q.cost + PART_COST - cost, Cell(joined, index, roof, cost), (p, q)
@@ -347,8 +366,10 @@ def to_walls(polygon, cells, xy, z, weight):
                     if gain <= MOVE_GAIN and not (empty and length > 0.55 * piece.length / 2 and length > piece.boundary.intersection(line[0].buffer(0.01)).length):
                         continue
                     rest = shapely.difference(a.polygon, piece, grid_size=0.001)
-                    joined = shapely.union(b.polygon, piece, grid_size=0.001).buffer(0.02, join_style="mitre").buffer(-0.02, join_style="mitre")
-                    if rest.geom_type == joined.geom_type == "Polygon":
+                    joined = shapely.union(b.polygon, piece, grid_size=0.001)
+                    joined = next((g for g in (joined.buffer(0.02, join_style="mitre").buffer(-0.02, join_style="mitre"), joined)
+                                   if complete([rest, g], [a.polygon, b.polygon])), None)
+                    if joined is not None:
                         found.append((max(gain, MOVE_GAIN), a, b, rest, joined, index))
         return found
 
@@ -400,7 +421,7 @@ def join_ridges(cells, xy, z, weight):
                 or abs(p.roof.z(*middle) - q.roof.z(*middle)) > RIDGE_STEP:
             continue
         joined = shapely.union(p.polygon, q.polygon, grid_size=0.001)
-        if joined.geom_type != "Polygon":
+        if not complete([joined], [p.polygon, q.polygon]):
             continue
         index = np.r_[p.index, q.index]
         enough = close(p.index, p.roof) + close(q.index, q.roof) - 0.03 * len(index)
@@ -415,7 +436,7 @@ def join_ridges(cells, xy, z, weight):
             side = np.array((-across[1], across[0])) * far
             own = Polygon([at - side, at + side, at + side - across * far, at - side - across * far])
             halves = shapely.intersection(joined, own, grid_size=0.001), shapely.difference(joined, own, grid_size=0.001)
-            if any(h.geom_type != "Polygon" for h in halves):
+            if not complete(halves, [joined]):
                 continue
             inside = shapely.contains_xy(own, *xy[index].T)
             new = [replace(p, polygon=halves[0], index=index[inside]), replace(q, polygon=halves[1], index=index[~inside])]
@@ -432,7 +453,7 @@ def join_level(cells):
             if p.roof.kind == q.roof.kind == "flat" and abs(p.roof.a - q.roof.a) < 0.35 \
                     and p.polygon.intersection(q.polygon).length > 1:
                 joined = p.polygon.union(q.polygon)
-                if joined.geom_type != "Polygon":
+                if not complete([joined], [p.polygon, q.polygon]):
                     continue
                 n, m = len(p.index), len(q.index)
                 roof = Roof("flat", (p.roof.a * n + q.roof.a * m) / (n + m))

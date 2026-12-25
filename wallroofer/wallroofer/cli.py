@@ -338,10 +338,14 @@ def write_terrain(path, grid, key, ground, roads, highways):
 
 
 def fit_job(job):
+    """The roof parts of one building, or the error, so that one building cannot stop the others."""
     shape, points = job
     out = []
-    for g in shapely.get_parts(shape):
-        out += roofs.fit(g, points if g is shape else points[shapely.contains_xy(g, points[:, 0], points[:, 1])])
+    try:
+        for g in shapely.get_parts(shape):
+            out += roofs.fit(g, points if g is shape else points[shapely.contains_xy(g, points[:, 0], points[:, 1])])
+    except Exception as e:
+        return e
     return out
 
 
@@ -438,11 +442,6 @@ def run(s):
         local = lambda g: shapely.transform(g, lambda c: c - middle)
         level, below = ground_level(shape, ground, ground_tree)
         file, spec = out / "buildings" / f"{ids[n]}.json", specs[n]
-        if spec.get("roofs"):
-            cells = cells + roofs.drawn(spec["roofs"], shape, points, level)
-        for c in cells:
-            c.polygon = local(c.polygon)
-            c.roof = c.roof.moved(*-middle)
         near = [local(source.geometry[i]) for i in footprint_tree.query(shape.buffer(1)) if i != chosen[n]]
         if halls[n] is not None:
             near.append(local(halls[n]))
@@ -451,6 +450,13 @@ def run(s):
         terrain = surface(shape, ground, ground_tree, middle)
         passages = [(local(shapely.Polygon(p["outline"])), p["height"]) for p in spec.get("passages", [])]
         try:
+            if isinstance(cells, Exception):
+                raise cells
+            if spec.get("roofs"):
+                cells = cells + roofs.drawn(spec["roofs"], shape, points, level)
+            for c in cells:
+                c.polygon = local(c.polygon)
+                c.roof = c.roof.moved(*-middle)
             mesh, facts = site.build(local(shape), cells, level, below, terrain, classes[n], near,
                                      local(road) if road else None, local(highway) if highway else None,
                                      spec, library, rules, passages)
