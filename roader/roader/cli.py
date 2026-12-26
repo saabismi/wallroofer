@@ -21,6 +21,7 @@ from .photo import Photo
 
 log = logging.getLogger("roader")
 CELL = 1.2              # metres; see `thin`
+FILL = 6.0              # metres; a place of this size without points is filled from the next cloud
 DENSE = 1.5             # points per square metre from which a cloud is thinned
 NO_GROUND = 4.0         # metres without any ground point: a roof or a bridge, not a road on the ground
 USAGE = "roader [options] -c <config-file> <output-directory>\n       roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>"
@@ -122,28 +123,29 @@ class Grid:
 
 
 def read_points(paths, classes, bounds):
-    """Points of the wanted classes inside `bounds`. Where two clouds overlap, the one listed first is used alone."""
-    kept, taken = {c: [] for c in classes}, []
+    """Points of the wanted classes inside `bounds`. A cloud only fills the places where the ones listed before it have no points."""
+    kept, corner = {c: [] for c in classes}, np.array(bounds[:2])
+    size = tuple(int(np.ceil((bounds[k + 2] - bounds[k]) / FILL)) + 1 for k in (0, 1))
+    taken = {c: np.zeros(size, bool) for c in classes}
     for path in [paths] if isinstance(paths, (str, Path)) else paths:
         path = Path(path)
         files = sorted(f for f in path.rglob("*") if f.suffix.lower() in (".las", ".laz")) if path.is_dir() else [path]
-        mine, found = [], {c: [] for c in classes}
+        found = {c: [] for c in classes}
         for f in files:
             with laspy.open(f) as las:
-                mine.append((*las.header.mins[:2], *las.header.maxs[:2]))
                 for chunk in las.chunk_iterator(2_000_000):
                     kind = np.asarray(chunk.classification)
                     for c in classes:
                         m = kind == c
                         p = np.column_stack([np.asarray(v)[m] for v in (chunk.x, chunk.y, chunk.z)])
-                        ok = within(p, bounds)
-                        for box in taken:
-                            ok &= ~within(p, box)
-                        found[c].append(thin(p[ok]))
-        taken += mine
+                        p = p[within(p, bounds)]
+                        i, j = ((p[:, :2] - corner) // FILL).astype(int).T
+                        found[c].append(thin(p[~taken[c][i, j]]))
         for c in classes:
             p = np.vstack(found[c]) if found[c] else np.empty((0, 3))
             kept[c].append(thin(p))
+            i, j = ((p[:, :2] - corner) // FILL).astype(int).T
+            taken[c][i, j] = True
             log.info("%s: %d points of class %d", path.name, len(kept[c][-1]), c)
     return {c: np.vstack(v) if v else np.empty((0, 3)) for c, v in kept.items()}
 

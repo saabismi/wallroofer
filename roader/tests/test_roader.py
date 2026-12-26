@@ -174,3 +174,19 @@ def test_islands_and_slip_lanes_come_from_the_photo():
     islands, extra = refine.refine(Picture(grass, island), lanes, shapely.Polygon(), np.array([[30.0, 24.0]]))
     assert islands.symmetric_difference(island).area < 10
     assert extra.intersection(slip.difference(lanes)).area > 0.85 * slip.difference(lanes).area
+
+
+def test_a_second_cloud_fills_the_holes_of_the_first(tmp_path):
+    def cloud(name, z, keep):
+        x, y = (v.ravel() + 0.5 for v in np.meshgrid(np.arange(100.0), np.arange(100.0)))
+        ok = keep(x, y)
+        las = laspy.create(point_format=3, file_version="1.2")
+        las.header.scales = (0.01,) * 3
+        las.x, las.y, las.z = x[ok], y[ok], np.full(ok.sum(), z)
+        las.classification = np.full(ok.sum(), 2, "u1")
+        las.write(tmp_path / name)
+        return tmp_path / name
+    first = cloud("a.las", 1.0, lambda x, y: (y > 20 + x / 5) & ~((x > 60) & (y > 60)))         # a slanted edge and a corner missing
+    p = cli.read_points([first, cloud("b.las", 2.0, lambda x, y: x > -1)], {2}, (0, 0, 100, 100))[2]
+    assert set(p[(p[:, 0] > 66) & (p[:, 1] > 66), 2]) == {2.0} and (p[p[:, 1] < 15, 2] == 2).sum() == 1500
+    assert set(p[(p[:, 0] < 50) & (p[:, 1] > 40), 2]) == {1.0}
