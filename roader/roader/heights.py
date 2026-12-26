@@ -89,10 +89,14 @@ class Ground:
 
     def __init__(self, points, area, step=1.0, tree=None, sea=None):
         x0, y0, x1, y1 = area
-        near = points[np.all((points[:, :2] > (x0 - AROUND, y0 - AROUND)) & (points[:, :2] < (x1 + AROUND, y1 + AROUND)), 1)]
+        tree = tree or cKDTree(points[:, :2])
+        rough = np.stack(np.meshgrid(np.arange(x0 - 12, x1 + 17, 5), np.arange(y0 - 12, y1 + 17, 5)), -1).reshape(-1, 2)
+        holes = (tree.query(rough, distance_upper_bound=SPARSE)[0] > SPARSE - 4).any()
+        reach = AROUND * (1 if holes else 0.3)            # long triangles come only where points are far apart
+        near = points[np.all((points[:, :2] > (x0 - reach, y0 - reach)) & (points[:, :2] < (x1 + reach, y1 + reach)), 1)]
         self.zero = np.floor(points[:, :2].min(0))        # small numbers: triangles come out the same in every tile
         self.tin = LinearNDInterpolator(near[:, :2] - self.zero, near[:, 2]) if len(near) > 3 else lambda at: np.full(len(at), np.nan)
-        self.points, self.tree = points, tree or cKDTree(points[:, :2])
+        self.points, self.tree = points, tree
         self.sea = sea if sea is None else clip(sea, shapely.box(x0 - 40, y0 - 40, x1 + 40, y1 + 40))
         self.step, self.corner = step, np.floor((x0 - 12, y0 - 12))      # room for the smoothing, so that tiles agree
         nx, ny = int(np.ceil((x1 - x0 + 24) / step)) + 2, int(np.ceil((y1 - y0 + 24) / step)) + 2
