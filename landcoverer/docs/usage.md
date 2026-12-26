@@ -26,7 +26,7 @@ and landcoverer's. Only the tiles that landcoverer has made change.
 | `pointcloud` | Tree heights and places. Needs ground points (class 2) and vegetation (3, 4 or 5). |
 | `orthophoto` | Colours in summer. It wins over the point cloud when the two disagree. |
 | `infrared` | A false colour photo from before the leaves came out: what is bright then is evergreen. |
-| `building-source` | Footprints. Buildings missing from it are found from the point cloud. |
+| `building-source` | Footprints. Only they decide what is a building. Where the point cloud has a roof without a footprint, the cloud is ignored and the photo decides what grows there. |
 | `map-source` | MTK files: parks, meadows, fields, bare rock, sand, lakes. The class numbers decide, so any year works. |
 | `sea-source` | The sea as areas; use the same file as in roader. |
 | `terrain-tiles` | roader's tiles. Plants stand on this ground. Where a tile is missing, the point cloud is used. |
@@ -84,11 +84,12 @@ Open the features file (`examples/otaniemi_features.geojson`) in QGIS, or edit i
 | `pier` | line from the shore | `width` (2), `height` above water (0.8) |
 | `hedge` | line | `height` (1.2), `width` (1), `species` |
 | `bed` | area, or line with `width` | `plants`: plants on a square metre, for example `{"shrub_red": 2.6}`; `ground` (soil) |
-| `ground` | area | `ground`: a name from `ground.json`, for example rock, sand, meadow, lawn |
+| `ground` | area | `ground`: a name from `ground.json`, for example rock, sand, meadow, lawn; reeds also grow where it is `reeds` |
 | `stones` | area | `density` (0.8), `size` (0.6) |
 | `tree` | point | `species` (birch), `height` (10) |
 | `no_trees` | area | trees that are read from the point cloud are left out |
-| `playground`, `allotment` | area | |
+| `playground` | area | `angle`: turns the swing, slide and sandbox; what does not fit is left out |
+| `allotment` | area | |
 
 Tracks, courts and the surfaces that touch them get an even ground, because the bumps of the point cloud would show in
 the painted lines.

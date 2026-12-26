@@ -76,6 +76,9 @@ def main():
     save("mossy_rock", blend(im, moss, 0.5 + 1.6 * (noise(13, 3, 26, 1.0) + 0.45)))
     # sand
     save("sand", blend((186, 168, 134), (204, 188, 156), 0.5 + 0.25 * noise(14, 1, 24)) + grain(15, 5))
+    # gravel of squares and ball fields
+    im = blend((142, 134, 124), (166, 158, 146), 0.5 + 0.25 * noise(38, 1, 16)) + grain(39, 9)
+    save("gravel", dots(im, 500, [(118, 112, 104), (186, 178, 166), (150, 140, 126)], 40, (0.4, 0.9)))
     # the floor of a reed bed: mud, old straw and green shoots
     im = blend((74, 70, 48), (98, 92, 62), 0.5 + 0.3 * noise(16, 1, 12)) + grain(17, 5)
     im = strokes(im, 650, [(160, 146, 100), (134, 122, 80), (112, 104, 66)], 16, 1, 18)

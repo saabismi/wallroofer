@@ -21,6 +21,8 @@ FOREST = 1500.0         # square metres; smaller groups are single trees
 NARROW = 7.0            # metres; half the width of the narrowest forest, so that tree rows stay single trees
 EVERGREEN = 0.20        # infrared index of a crown in the leafless photo
 WATER = -0.06           # infrared index below which something in the sea is open water
+SITE = 40              # metres; so far around a newer building trees may have been felled for it
+NOT_ROOF = (2, 7, 9, 10)     # classes that are never a roof: ground, noise, water, bridge
 GROUND = dict(deciduous=1, conifer=2, worn=3, lawn=4, meadow=5, rock=6, moss=7, sand=8, reeds=9, soil=10)
 
 disk = lambda r: np.hypot(*np.mgrid[-r:r + 1, -r:r + 1]) <= r + 0.3
@@ -58,6 +60,36 @@ def smooth_line(p, r=2.0):
     return q if q.geom_type == "Polygon" and not q.is_empty else p
 
 
+def roofs(r, points):
+    """Where high points lie in even planes. Points in a tree never do, whatever class the cloud gives them."""
+    out = np.zeros(r.shape, bool)
+    if len(points) < 50:
+        return out
+    xy = points[:, :2] - points[:, :2].mean(0)
+    distance, near = cKDTree(xy).query(xy, k=14, distance_upper_bound=7, workers=-1)
+    whole = np.isfinite(distance).all(1)
+    near = near[whole]
+    if not len(near):
+        return out
+    side = xy[near] - xy[near].mean(1, keepdims=True)
+    z = points[:, 2][near]
+    z = z - z.mean(1, keepdims=True)
+    x = np.concatenate([side, np.ones((*z.shape, 1))], 2)
+    weight = np.ones_like(z)
+    for _ in range(4):                                  # points off the plane count less and less
+        m = np.einsum("nki,nk,nkj->nij", x, weight, x) + np.eye(3) * 1e-6
+        plane = np.linalg.solve(m, np.einsum("nki,nk,nk->ni", x, weight, z)[..., None])[..., 0]
+        off = np.abs(np.einsum("nki,ni->nk", x, plane) - z)
+        weight = 1 / (1 + (off / 0.15)**2)
+    even = np.zeros(len(points), bool)
+    even[whole] = ((off < 0.25).mean(1) >= 0.7) & (np.hypot(*plane[:, :2].T) < 1.2)
+    share = mean(r.count(points[even]) > 0, 3) / np.maximum(mean(r.count(points) > 0, 3), 1e-6)
+    out = opened(closed((r.count(points) > 0) & (share > 0.4), 2.5), 2)
+    parts, n = ndimage.label(out)
+    out = (np.bincount(parts.ravel(), minlength=n + 1) * r.cell**2 >= 60)[parts] & out
+    return grown(closed(out, 4), 1)
+
+
 class Survey:
     """All of it is made for the whole area at once, so that neighbouring tiles agree."""
 
@@ -86,32 +118,54 @@ class Survey:
         r = self.raster
         height = points[:, 2] - self.ground(points[:, :2])
         kind = points[:, 3]
-        # buildings that the footprints lack: wide groups of high points that are not plants
-        roof = r.count(points[~np.isin(kind, veg_classes) & (kind != 7) & (height > 2.5) & (height < 90), :2]) > 0
-        leafy = grown(r.count(points[np.isin(kind, veg_classes), :2]) > 0, 1)
-        roof = opened(closed(roof, 1.6), 2.5)
-        parts, n = ndimage.label(roof)
-        size, leaves, colour = (np.bincount(parts.ravel(), v.ravel(), n + 1) for v in (roof, leafy, self.green * roof))
-        self.built |= grown(((size >= 80) & (leaves < 0.35 * size) & (colour < 0.17 * size))[parts] & roof, 1)
+        # only the footprints say what is a building. Other roofs in the cloud, which may be newer than the model's year, are
+        # neither buildings nor trees: the cloud is not used there, and the photo shows what the place was like
+        up = ~np.isin(kind, NOT_ROOF) & (height > 2.5) & (height < 90) & ~r.at(self.built, points[:, :2], False)
+        self.ignored = roofs(r, points[up, :3]) & ~self.built
         high = np.isin(kind, veg_classes) & (height > TREE - 0.3) & (height < TALLEST)
         top = r.highest(points[high, :2], height[high])
-        top[self.built] = 0
+        walls = self.built | self.ignored
+        top[walls] = 0
         # the photo decides: no tree where it shows bright, colourless ground
         bare = (mean(self.green, 1) < 0.09) & (mean(self.light, 1) > 105) & self.seen
         top[bare] = 0
         # what stays within a few metres of a wall is the edge of a roof, not a tree
-        near = grown(self.built, 3.5)
+        near = grown(walls, 3.5)
         top[near & ~grown(closed(top > 0, 1) & ~near, 4)] = 0
         top[near & (mean(self.green, 1) < 0.10) & self.seen & (self.light > 70)] = 0
         self.top = top
         self.canopy = ndimage.grey_closing(top, footprint=disk(2))
-        self.canopy[self.built] = 0
+        self.canopy[walls] = 0
+        self.trees_before()
         smooth = ndimage.gaussian_filter(self.canopy, 0.8)
         self.smooth = np.where(self.canopy > 0, smooth, 0)
         low = np.isin(kind, low_classes) & (height > 0.5) & (height < TREE)
         self.low = r.highest(points[low, :2], height[low])
-        self.low[self.built | self.hard | grown(self.canopy > 0, 1)] = 0
+        self.low[walls | self.hard | grown(self.canopy > 0, 1)] = 0
         self.evergreen = ndimage.percentile_filter(ndimage.gaussian_filter(self.index.astype("f4"), 0.7), 80, footprint=disk(2))
+
+    def trees_before(self):
+        """Trees that the photo shows on and around the site of a newer building, where the cloud has them felled already.
+
+        They get the height of the trees around them.
+        """
+        green, light = mean(self.green, 2), mean(self.light, 2)
+        rough = np.sqrt(np.maximum(mean(self.light**2, 3) - mean(self.light, 3)**2, 0))
+        trees = self.seen & (green > 0.10) & (light < 72) & (rough > 7)
+        parts, n = ndimage.label(self.ignored)
+        size, wooded = (np.bincount(parts.ravel(), v.ravel(), n + 1) for v in (self.ignored, self.ignored & trees))
+        site = grown(((wooded > 0.15 * size) & (size > 0))[parts] & self.ignored, SITE)
+        trees &= site & ~self.built & ~self.hard & ~self.sea & ~grown(self.canopy > 0, 1)
+        trees = opened(trees, 2)
+        around = self.canopy > TREE
+        if not trees.any() or not around.any():
+            return
+        near = ndimage.gaussian_filter(around.astype("f4"), 15)
+        usual = np.where(near > 0.01, ndimage.gaussian_filter(np.where(around, self.canopy, 0).astype("f4"), 15) / np.maximum(near, 0.01), 0)
+        crowns = ndimage.gaussian_filter(self.light, 0.8) - ndimage.gaussian_filter(self.light, 5)        # the sunny side of a crown is bright
+        trees &= usual > TREE
+        self.canopy = np.where(trees, usual * (1 + np.clip(crowns / 100, -0.15, 0.15)), self.canopy)
+        self.top = np.where(trees, self.canopy, self.top)
 
     def water(self):
         """Reeds: plants that stand in the sea or right at its edge."""

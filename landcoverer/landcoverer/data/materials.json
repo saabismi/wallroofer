@@ -5,6 +5,7 @@
  "pitch_grass": {"picture": "pitch_grass", "width_m": 3},
  "concrete":    {"picture": "concrete", "width_m": 2},
  "planks":      {"picture": "planks", "width_m": 2},
+ "gravel":      {"picture": "gravel", "width_m": 3},
  "sand":        {"picture": "sand", "width_m": 3},
  "water":       {"picture": "water", "width_m": 8, "roughness": 0.25},
  "wire":        {"picture": "wire", "width_m": 1, "cutout": true, "both_sides": true},

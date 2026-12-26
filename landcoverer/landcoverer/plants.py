@@ -9,6 +9,7 @@ from scipy.spatial import cKDTree
 
 from .survey import EVERGREEN, GROUND, TREE, grown, mean
 
+BOATS = 60              # m2, smaller patches of reeds beside a pier are moored boats
 CONIFERS = {"pine", "spruce"}
 FILL = 2.9              # trees that stand between the tops one can tell apart
 UNDER = dict(deciduous_sapling=(1.5, 5.0), conifer_sapling=(1.0, 3.8), bush=(0.8, 1.9))     # lowest and highest, metres
@@ -215,7 +216,17 @@ class Planter:
     def reeds(self):
         s, r = self.s, self.s.raster
         rng = np.random.default_rng(5)
-        xy = spread(np.argwhere(s.reeds & self.free), r, 0.20 * self.amount["reeds"], rng, 0.6)
+        drawn = [f.shape for f in self.features.of("ground") if f.get("ground", "lawn") == "reeds"]
+        beds = (s.reeds | self.features.paint(r, drawn)) & self.free & (s.canopy < TREE)
+        piers = [f.area for f in self.features.of("pier")]
+        if piers:
+            # reeds lean over what is close to them, and boats at a pier look like small patches of reeds
+            patch, n = ndimage.label(s.reeds)
+            size = np.bincount(patch.ravel(), minlength=n + 1) * r.cell**2
+            near = np.zeros(n + 1, bool)
+            near[np.unique(patch[self.features.paint(r, [p.buffer(8) for p in piers])])] = True
+            beds &= ~(near & (size < BOATS))[patch] & ~self.features.paint(r, [p.buffer(1.0) for p in piers])
+        xy = spread(np.argwhere(beds), r, 0.20 * self.amount["reeds"], rng, 0.6)
         return Plants.make(xy, "reed", rng.uniform(1.7, 2.5, len(xy)), "undergrowth", "reed bed", base=self.level - 0.3, seed=6)
 
     def meadow(self):

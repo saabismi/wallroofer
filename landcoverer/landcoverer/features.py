@@ -15,7 +15,7 @@ log = logging.getLogger("landcoverer")
 
 KINDS = dict(track="lanes radius straight lane_width angle material", court="sport length width angle material margin goals net", surface="material radius lift angle",
              fence="height", terrace="steps depth rise", pier="width height", hedge="height width species", bed="plants height ground width", ground="ground",
-             stones="density size", tree="species height", no_trees="", playground="", allotment="")
+             stones="density size", tree="species height", no_trees="", playground="angle", allotment="")
 LINE = 0.05             # metres, half the width of a painted line is half of this
 
 
@@ -350,23 +350,40 @@ class Features:
                     mesh.tube("timber", (*(q + v * w * (half - 0.15)), top - 3.0), (*(q + v * w * (half - 0.15)), top + 0.12), 0.09)
 
     def _playground(self, f, mesh, box, ground, height, inside, _):
-        """A swing, a slide and a sandbox; which ones were there is not known."""
+        """A swing, a slide and a sandbox, as far as they fit; which ones were there is not known. `angle` turns them."""
         m = np.array(f.shape.representative_point().coords[0])
         if not inside(m):
             return
-        z = float(height(m[None])[0])
-        a = m + (-3.0, 0)
-        for x in (-1.6, 1.6):
-            for y in (-0.8, 0.8):
-                mesh.tube("painted_red", (a[0] + x, a[1] + y, z - 0.1), (a[0] + x, a[1], z + 2.2), 0.04)
-        mesh.tube("painted_red", (a[0] - 1.6, a[1], z + 2.2), (a[0] + 1.6, a[1], z + 2.2), 0.04)
-        for x in (-0.7, 0.7):
-            for d in (-0.22, 0.22):
-                mesh.tube("metal", (a[0] + x + d, a[1], z + 2.2), (a[0] + x + d, a[1], z + 0.5), 0.01, 4)
-            mesh.box("timber", a + (x, 0), (1, 0), (0.24, 0.1), z + 0.46, z + 0.5)
-        b = m + (2.5, 0)
-        mesh.box("timber", b, (1, 0), (0.45, 0.45), z + 1.45, z + 1.5)
-        for x in (-0.4, 0.4):
-            for y in (-0.4, 0.4):
-                mesh.tube("timber", (b[0] + x, b[1] + y, z - 0.1), (b[0] + x, b[1] + y, z + 2.2), 0.05)
-        mesh.quad("metal", (b[0] - 0.3, b[1] - 3.2, z + 0.25), (b[0] + 0.3, b[1] - 3.2, z + 0.25), (b[0] + 0.3, b[1] - 0.45, z + 1.5), (b[0] - 0.3, b[1] - 0.45, z + 1.5))
+        u = np.array((np.cos(f.turn), np.sin(f.turn)))
+        v = np.array((-u[1], u[0]))
+        at = lambda x, y: m + u * x + v * y
+
+        def fits(x0, y0, x1, y1):
+            return f.shape.contains(shapely.Polygon([at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)]))
+
+        def base(x, y):
+            return float(height(at(x, y)[None])[0])
+        if fits(-5.0, -1.2, -1.0, 1.2):
+            z, x0 = base(-3, 0), -3.0
+            for x in (x0 - 1.6, x0 + 1.6):
+                for y in (-0.8, 0.8):
+                    mesh.tube("painted_red", (*at(x, y), z - 0.2), (*at(x, 0), z + 2.2), 0.04)
+            mesh.tube("painted_red", (*at(x0 - 1.6, 0), z + 2.2), (*at(x0 + 1.6, 0), z + 2.2), 0.04)
+            for x in (x0 - 0.7, x0 + 0.7):
+                for d in (-0.22, 0.22):
+                    mesh.tube("metal", (*at(x + d, 0), z + 2.2), (*at(x + d, 0), z + 0.5), 0.01, 4)
+                mesh.box("timber", at(x, 0), u, (0.24, 0.1), z + 0.46, z + 0.5)
+        if fits(2.0, -3.4, 3.0, 0.5):
+            z = base(2.5, 0)
+            mesh.box("timber", at(2.5, 0), u, (0.45, 0.45), z + 1.45, z + 1.5)
+            for x in (2.1, 2.9):
+                for y in (-0.4, 0.4):
+                    mesh.tube("timber", (*at(x, y), z - 0.2), (*at(x, y), z + 2.2), 0.05)
+            mesh.quad("metal", (*at(2.2, -3.2), z + 0.25), (*at(2.8, -3.2), z + 0.25), (*at(2.8, -0.45), z + 1.5), (*at(2.2, -0.45), z + 1.5))
+        for x, y in ((0, 3.2), (0, -3.2), (5.5, 0), (0, 0)):
+            if fits(x - 1.6, y - 1.6, x + 1.6, y + 1.6):
+                z = base(x, y)
+                for d in (-1.4, 1.4):
+                    mesh.box("timber", at(x, y + d), u, (1.45, 0.07), z - 0.2, z + 0.25)
+                    mesh.box("timber", at(x + d, y), v, (1.45, 0.07), z - 0.2, z + 0.25)
+                break

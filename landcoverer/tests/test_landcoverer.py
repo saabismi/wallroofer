@@ -1,4 +1,5 @@
 """Run from the landcoverer folder:  python -m pytest"""
+import copy
 import json
 
 import numpy as np
@@ -45,10 +46,12 @@ def survey():
     trees = np.stack(np.meshgrid(np.arange(X + 3, X + 57, 6.0), np.arange(Y + 3, Y + 147, 6.0)), -1).reshape(-1, 2)
     for t in [*trees, (X + 90, Y + 30), (X + 90, Y + 60)]:
         d = rng.uniform(-3, 3, (40, 2))
-        add(np.array(t) + d, 18 - np.hypot(*d.T), 3)
+        add(np.array(t) + d, 18 - np.hypot(*d.T) + rng.normal(0, 0.7, 40), 3)
     i, j, _ = r.cells(np.array([(X + 90, Y + 30)]))
     infrared[0, i[0] - 4:i[0] + 5, j[0] - 4:j[0] + 5] = 200
     add(np.column_stack((np.arange(X + 100, X + 120), np.full(20, Y + 121.5))), np.full(20, 9.0), 3)          # a roof's edge
+    d = rng.uniform(0, 1, (300, 2)) * (20, 25) + (X + 65, Y + 120)
+    add(d, np.full(300, 14.0) + rng.normal(0, 0.05, 300), 3)                # an office newer than the photo, called plants in the cloud
     points = np.concatenate(points)
     maps = {k: [] for k in ("field", "meadow", "park", "sports", "rock", "sand", "mire", "lake", "wide_stream")}
     maps["rock"] = [shapely.box(X + 70, Y + 80, X + 80, Y + 100)]
@@ -87,6 +90,15 @@ def test_no_plant_in_a_building_or_open_water(survey, tmp_path):
     assert not (plants.xy[:, 0] > X + 134).any()
 
 
+def test_roof_without_footprint_is_no_tree_and_no_building(survey, tmp_path):
+    _, _, plants = plant(survey, tmp_path)
+    tall = plants.xy[np.isin(plants.kind, ("trees", "forest"))]
+    assert not shapely.contains_xy(shapely.box(X + 62, Y + 117, X + 88, Y + 148), *tall.T).any()
+    at = np.array([(X + 75, Y + 132)])
+    assert survey.raster.at(survey.ignored, at)[0] and not survey.raster.at(survey.built, at)[0]
+    assert not survey.ignored[:, :57].any(), "a forest was read as a roof"
+
+
 def test_ground(survey):
     kind = lambda e, n: survey.raster.at(survey.kind, np.array([(X + e, Y + n)]))[0]
     assert kind(75, 90) in (GROUND["rock"], GROUND["moss"])
@@ -119,6 +131,31 @@ def test_nothing_grows_on_a_court(survey, tmp_path):
     assert not shapely.contains_xy(f.all[0].area, *plants.xy.T).any()
     red = plants[plants.species == "shrub_red"]
     assert 60 < len(red.xy) <= 100 and shapely.contains_xy(f.all[1].area.buffer(0.2), *red.xy.T).all()
+
+
+def test_piers_stay_free_of_reeds(survey, tmp_path):
+    s = copy.copy(survey)
+    s.reeds = np.zeros(survey.raster.shape, bool)
+    s.reeds[10:60, 131:149] = True              # a bed that the pier goes through
+    s.reeds[100:104, 140:146] = True            # a boat beside the second pier
+    s.reeds[130:134, 140:146] = True            # as small, but far from a pier
+    row = lambda i: survey.raster.y1 - i - 0.5
+    pier = lambda i: (shapely.LineString([(X + 130, row(i)), (X + 149, row(i))]), dict(kind="pier", width=2))
+    f = Features(feature_file(tmp_path, pier(35), pier(108)))
+    _, _, plants = plant(s, tmp_path, f)
+    reeds = plants.xy[plants.species == "reed"]
+    assert not shapely.contains_xy(f.all[0].area.buffer(0.3), *reeds.T).any()
+    count = lambda a, b: ((reeds[:, 1] < row(a)) & (reeds[:, 1] > row(b))).sum()
+    assert count(9, 61) > 50 and count(99, 105) == 0 and count(129, 135) > 0
+
+
+@pytest.mark.parametrize("half, there", [(1.0, set()), (2.3, {"timber"}), (8.0, {"timber", "painted_red", "metal"})])
+def test_playground_only_holds_what_fits(library, tmp_path, half, there):
+    f = Features(feature_file(tmp_path, (shapely.box(X - half, Y - half, X + half, Y + half), dict(kind="playground", angle=30))))
+    made = []
+    mesh = type("M", (), {k: lambda self, material, *a: made.append(material) for k in ("tube", "box", "quad")})()
+    f._playground(f.all[0], mesh, None, None, lambda at: np.zeros(len(at)), lambda p: True, None)
+    assert set(made) == there
 
 
 def test_spread_keeps_distance():
