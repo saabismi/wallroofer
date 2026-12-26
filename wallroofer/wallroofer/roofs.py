@@ -10,6 +10,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 import shapely
+from scipy.spatial import cKDTree
 from shapely.geometry import LineString, Polygon
 from shapely.ops import split
 
@@ -22,23 +23,30 @@ PART_COST = 14.0          # evidence needed for one more roof part
 SLOPE_COST = 4.0          # evidence needed for a sloping roof instead of a flat one
 MIN_POINTS, MIN_AREA, MIN_WIDTH = 6, 10.0, 2.5
 MIN_SHARE = 0.3           # a part needs this share of the usual number of points for its area
+MOST_DENSE = 4.0          # of a denser cloud a random sample of this many points for every square metre is used
+SMOOTH = 5.0, 10, 0.12    # from this many points for every square metre, a point is on a roof if its so many nearest lie this flat
+UNDER_TREES = 100, 0.5, 3.0   # smaller than this, with fewer points than this share on a roof: its points are within so many metres
 ENOUGH_POINTS = 1200      # cuts of a larger part are compared with a random sample of this many
 MOVE_GAIN = 6.0         # how much better a strip beside a wall must fit the next part to be moved there
 RIDGE_STEP = 1.0         # two halves of a gable may be fitted this much apart at the ridge, metres
 SAME_LINE = 0.4           # cut lines closer than this are the same, metres
+ARCH_STRIPS = 16              # flat strips that an arched roof is drawn with
+ARCH = 8.0, 1.0, (0.06, 0.5), 10.0      # least span and rise in metres, rise as a share of the span, evidence needed for the shape
+THIN = 1.2               # a strip of a roof part narrower than this can belong to the part beside it
+BEYOND = 2.5              # how far above or below its highest and lowest point a sloping roof may continue
 SHED_SLOPE, GABLE_SLOPE = (5, 40), (5, 62)      # allowed slopes, degrees
 
 
 @dataclass
 class Roof:
     """Height z = a + b * f, where f depends on the distance t along `across`."""
-    kind: str                       # flat, shed, gable or hip
+    kind: str                       # flat, shed, gable, hip or arch (a barrel vault: f is t squared)
     a: float
     b: float = 0.0
     across: tuple = (0.0, 1.0)      # unit vector across the eaves
     ridge: float = 0.0              # position of the ridge along `across`
     middle: float = 0.0             # hip only: middle of the ridge, measured along it
-    half: float = 0.0               # hip only: half the length of the ridge
+    half: float = 0.0               # hip only: half the length of the ridge; arch only: half the span
 
     def t(self, x, y):
         return np.asarray(x) * self.across[0] + np.asarray(y) * self.across[1] - self.ridge
@@ -49,6 +57,8 @@ class Roof:
 
     def z(self, x, y):
         t = self.t(x, y)
+        if self.kind == "arch":
+            return self.a + self.b * t ** 2
         if self.kind in ("gable", "hip"):
             t = np.abs(t)
         if self.kind == "hip":
@@ -74,11 +84,22 @@ class Roof:
         if self.kind == "gable":
             return [(Polygon([at(-m, 0), at(m, 0), at(m, k * m), at(-m, k * m)]), -v * k) for k in (1, -1)]
         h = self.half
+        if self.kind == "arch":                             # flat strips side by side, the outermost ones without an end
+            stops = np.linspace(-h, h, ARCH_STRIPS + 1)
+            stops[[0, -1]] = -m, m
+            return [(Polygon([at(-m, p), at(m, p), at(m, q), at(-m, q)]), v) for p, q in zip(stops[:-1], stops[1:])]
         long_faces = [(Polygon([at(-h, 0), at(h, 0), at(h + m, k * m), at(-h - m, k * m)]), -v * k) for k in (1, -1)]
         return long_faces + [(Polygon([at(k * h, 0), at(k * (h + m), m), at(k * (h + m), -m)]), -u * k) for k in (1, -1)]
 
+    def length(self, t):
+        """Arch only: distance along the curve from its top, for the texture."""
+        k = 2 * self.b * np.asarray(t)
+        return np.asarray(t) / 2 * np.sqrt(1 + k ** 2) + np.arcsinh(k) / (4 * self.b)
+
     @property
     def pitch(self):
+        if self.kind == "arch":                             # from the eaves straight to the top
+            return math.degrees(math.atan(abs(self.b) * self.half))
         return math.degrees(math.atan(abs(self.b)))
 
 
@@ -91,6 +112,7 @@ class Cell:
     median: float = 0.0             # median height of the points
     fit: dict = field(default_factory=dict)
     points: np.ndarray = None       # the points: x and y from the centroid of the polygon, height as measured
+    domes: list = field(default_factory=list)       # domes on the building, kept with its first part
 
 
 def axes(polygon):
@@ -138,6 +160,10 @@ def fit_one(xy, z, polygon, weight, middle_gable=False, only=None):
             ridge = mid + share * span
             rows.append(np.abs(t - ridge))
             meta.append(("gable", tuple(v), ridge, 0.0 if abs(share) < 1e-9 else 3.0))
+        if span >= ARCH[0] and polygon.area >= 0.75 * span * np.ptp(corners @ np.array((-v[1], v[0]))):
+            shape[len(rows)] = dict(half=float(span / 2))
+            rows.append((t - mid) ** 2)
+            meta.append(("arch", tuple(v), mid, ARCH[3]))
         u = np.array((-v[1], v[0]))
         s, sc = xy @ u, corners @ u
         for (t0, t1), (s0, s1) in {(outline, outline_along) for outline, outline_along in (
@@ -169,9 +195,21 @@ def fit_one(xy, z, polygon, weight, middle_gable=False, only=None):
         slope = math.degrees(math.atan(b[i]))
         if kind == "shed" and not SHED_SLOPE[0] <= abs(slope) <= SHED_SLOPE[1]:
             continue
+        if kind == "arch":
+            half = shape[i]["half"]
+            rise = -b[i] * half ** 2
+            if rise < ARCH[1] or not ARCH[2][0] <= rise / (2 * half) <= ARCH[2][1]:
+                continue
+            near = np.abs(xy @ np.array(v) - ridge) < half / 3              # points on the top and on both sides
+            if min(near.sum(), (~near & (xy @ np.array(v) < ridge)).sum(), (~near & (xy @ np.array(v) > ridge)).sum()) < 5:
+                continue
         if kind in ("gable", "hip"):
             side = xy @ np.array(v) - ridge
             if not GABLE_SLOPE[0] <= -slope <= GABLE_SLOPE[1] or min((side < 0).sum(), (side > 0).sum()) < 3:
+                continue
+        if kind != "flat":                                  # points in one corner say little about the far end
+            ends = Roof(kind, float(a[i]), float(b[i]), tuple(map(float, v)), float(ridge), **shape.get(i, {})).z(*corners.T)
+            if max(max(ends.max(), a[i] if kind != "shed" else -np.inf) - z.max(), z.min() - ends.min()) > BEYOND:
                 continue
         total = cost[i] + extra + (0 if kind == "flat" else SLOPE_COST)
         if best is None or total < best[0]:
@@ -180,8 +218,26 @@ def fit_one(xy, z, polygon, weight, middle_gable=False, only=None):
     return best
 
 
+def without_trees(polygon, points):
+    """The points without the branches over the roof, when the cloud is dense enough to tell them apart."""
+    dense, count, flat = SMOOTH
+    if len(points) < max(dense * polygon.area, 5 * count):
+        return points
+    local = points - points.mean(0)
+    near = local[cKDTree(local).query(local, count)[1]]
+    near = near - near.mean(1, keepdims=True)
+    rough = np.sqrt(np.maximum(np.linalg.eigvalsh(np.einsum("nki,nkj->nij", near, near) / count)[:, 0], 0))
+    smooth = rough < flat
+    if polygon.area < UNDER_TREES[0] and smooth.mean() < UNDER_TREES[1]:     # mostly trees: the roof is the lowest layer
+        lowest = np.percentile(points[smooth, 2], 5) if smooth.any() else points[:, 2].min()
+        return points[smooth & (points[:, 2] < lowest + UNDER_TREES[2])]
+    return points[smooth] if smooth.sum() >= max(MIN_POINTS, 0.5 * polygon.area) else points
+
+
 def quality(xy, z, roof):
     """How well a roof fits its points, for the report."""
+    if not len(z):
+        return dict(points=0)
     r = np.abs(z - roof.z(*xy.T))
     return dict(points=len(z), median_error=round(float(np.median(r)), 3), within_30cm=round(float((r < 0.3).mean()), 3))
 
@@ -211,8 +267,18 @@ def cuts(polygon):
 
 
 def strips(cell, xy, z, weight):
-    """Pairs of cuts that isolate a raised or sunken block in the middle of a part."""
+    """Pairs of cuts that isolate a raised or sunken block, or an arch, in the middle of a part."""
     pts, h = xy[cell.index], z[cell.index]
+    if cell.roof.kind == "arch":                            # an arch on flat strips: one cut alone would move its middle
+        r, t = cell.roof, cell.roof.t(*pts.T)
+        def left(w):
+            """Squared misses when the arch ends at both sides w metres from its middle and a flat roof goes on."""
+            sides = [h[m] - np.median(h[m]) for m in (t < -w, t > w) if m.any()]
+            return sum((np.minimum(np.abs(q), CAP) ** 2).sum() for q in [*sides, (h - r.z(*pts.T))[np.abs(t) <= w]])
+        w = min(np.arange(ARCH[0] / 2, r.half - MIN_WIDTH + 0.01, 0.25), key=left, default=None)
+        if w is not None:
+            v, u = np.array(r.across), np.array(r.along)
+            yield [LineString([v * (r.ridge + k * w) - u * 1e3, v * (r.ridge + k * w) + u * 1e3]) for k in (1, -1)], 6.0
     now = np.minimum(np.abs(h - cell.roof.z(*pts.T)), CAP) ** 2
     c = np.asarray(cell.polygon.exterior.coords)
     for u in axes(cell.polygon):
@@ -396,6 +462,45 @@ def to_walls(polygon, cells, xy, z, weight):
     return cells
 
 
+def thin_strips(cells, xy, z, weight):
+    """Give long, thin strips of a part to the part beside them, unless their own points speak against it.
+
+    The outline often has a small step where two parts meet. The strip behind the step would stand up as a wall
+    without a room behind it, or cut a slot into the roof beside it.
+    """
+    misfit = lambda index, roof: weight * float((np.minimum(np.abs(z[index] - roof.z(*xy[index].T)), CAP) ** 2).sum()) / (2 * NOISE ** 2)
+    cells = list(cells)
+    density = len(z) / sum(c.polygon.area for c in cells)
+    for i, a in enumerate(cells):
+        half = THIN / 2
+        body = a.polygon.buffer(-half, join_style="mitre").buffer(half + 0.01, join_style="mitre")
+        if body.is_empty:
+            continue
+        for strip in shapely.get_parts(shapely.difference(a.polygon, body, grid_size=0.001)):
+            if strip.geom_type != "Polygon" or strip.length < 4 * THIN:
+                continue
+            strip = max(shapely.get_parts(shapely.intersection(cells[i].polygon, strip.buffer(0.02, join_style="mitre"), grid_size=0.001)),
+                        key=lambda g: g.area)
+            index = cells[i].index[shapely.contains_xy(strip, *xy[cells[i].index].T)]
+            usual = density * strip.area
+            if usual >= 6 and len(index) < MIN_SHARE * usual:   # without points it is lower than the roof beside it
+                continue
+            beside = [(strip.boundary.intersection(b.polygon.buffer(0.01)).length, j) for j, b in enumerate(cells) if j != i]
+            length, j = max(beside, default=(0, None))
+            if length < 0.7 * strip.length / 2 or misfit(index, cells[j].roof) - misfit(index, a.roof) > (0 if len(index) >= 3 else MOVE_GAIN) \
+                    or len(cells[i].index) - len(index) < MIN_POINTS:
+                continue
+            rest = shapely.difference(cells[i].polygon, strip, grid_size=0.001)
+            joined = shapely.union(cells[j].polygon, strip, grid_size=0.001)
+            joined = next((g for g in (joined.buffer(0.02, join_style="mitre").buffer(-0.02, join_style="mitre"), joined)
+                           if complete([rest, g], [cells[i].polygon, cells[j].polygon])), None)
+            if joined is not None:
+                b = cells[j]
+                cells[i] = Cell(rest, np.setdiff1d(cells[i].index, index), cells[i].roof, cells[i].cost)
+                cells[j] = Cell(joined, np.r_[b.index, index].astype(int), b.roof, b.cost)
+    return cells
+
+
 def join_ridges(cells, xy, z, weight):
     """Let two sheds that rise towards each other meet in one ridge.
 
@@ -446,6 +551,86 @@ def join_ridges(cells, xy, z, weight):
     return cells
 
 
+def join_arches(cells, xy, z, weight):
+    """Put an arched roof together again when it was cut into sloping strips.
+
+    Strips side by side with the same ends are one arch when its curve explains their points better. Pairs of them
+    never do, so join_alike cannot find it. The arch then takes over what it still covers of the flat roofs beside it.
+    """
+    found = True
+    while found:
+        found = None
+        for v in {tuple(np.round(c.roof.across, 3)): np.array(c.roof.across) for c in cells if c.roof.kind == "shed"}.values():
+            u = np.array((-v[1], v[0]))
+            spans = []
+            for c in cells:
+                corners = np.asarray(c.polygon.exterior.coords)
+                s, t = corners @ u, corners @ v
+                if c.polygon.area >= 0.9 * np.ptp(s) * np.ptp(t):
+                    spans.append((t.min(), t.max(), s.min(), s.max(), c))
+            spans.sort(key=lambda q: q[:4])
+            for i, first in enumerate(spans):
+                run = [first]
+                for q in spans[i + 1:]:
+                    if abs(q[0] - run[-1][1]) < 0.1 and abs(q[2] - first[2]) < 1 and abs(q[3] - first[3]) < 1:
+                        run.append(q)
+                        if len(run) < 3 or q[1] - first[0] < ARCH[0]:
+                            continue
+                        old = [r[4] for r in run]
+                        joined = shapely.union_all([c.polygon for c in old], grid_size=0.001)
+                        index = np.concatenate([c.index for c in old])
+                        arch = fit_one(xy[index], z[index], joined, weight, only="arch") if complete([joined], [c.polygon for c in old]) else None
+                        gain = sum(c.cost for c in old) + PART_COST * (len(old) - 1) - arch[0] if arch else 0
+                        if gain > (found[0] if found else 0):
+                            found = gain, old, Cell(joined, index, arch[1], arch[0])
+        if found:
+            cells = whole_arch(found[2], [c for c in cells if not any(c is q for q in found[1])], xy, z, weight)
+    return cells
+
+
+def whole_arch(arch, others, xy, z, weight):
+    """An arch with what its curve still covers of the flat roofs beside it, and the other parts.
+
+    The first cuts can miss its feet and its ends by a few metres.
+    """
+    others, most = list(others), 2 * MIN_WIDTH
+    for end in (False, True):
+        r = arch.roof                                           # both feet are measured from the same curve
+        v, u = np.array(r.across), np.array(r.along)
+        for k, side in [(k, side) for k in range(len(others)) for side in (1, -1)]:
+            b = others[k]
+            if b.roof.kind != "flat" or b.polygon.distance(arch.polygon) > 0.01 or b.roof.a >= r.a:
+                continue
+            s = np.asarray(arch.polygon.exterior.coords) @ u
+            if end:                                             # metre by metre, as long as the points follow the curve
+                own = b.index[np.abs(r.t(*xy[b.index].T)) < r.half]
+                past = side * (xy[own] @ u) - max(side * s)
+                near = np.abs(z[own] - r.z(*xy[own].T)) < 2 * NOISE
+                reach = 0.0
+                while reach < most and (now := (past >= reach) & (past < reach + 0.5)).sum() >= 3 and near[now].mean() > 0.7:
+                    reach += 0.5
+                edge = max(side * s) * side
+                spots = [(t, q) for t, q in ((-r.half, edge - 0.05 * side), (r.half, edge - 0.05 * side), (r.half, edge + reach * side), (-r.half, edge + reach * side))]
+                size = 2 * r.half * reach
+            else:                                               # to where the curve meets the flat roof
+                foot = math.sqrt((r.a - b.roof.a) / -r.b)
+                reach = foot - r.half if foot - r.half < most else 0.0
+                spots = [(side * t, q) for t, q in ((r.half - 0.05, s.min()), (r.half - 0.05, s.max()), (foot, s.max()), (foot, s.min()))]
+                size = reach * np.ptp(s)
+            piece = shapely.intersection(b.polygon, Polygon([v * (r.ridge + t) + u * q for t, q in spots]), grid_size=0.001) if reach > 0.2 else Polygon()
+            if piece.area < 0.8 * max(size, 1.0):
+                continue
+            rest, joined = shapely.difference(b.polygon, piece, grid_size=0.001), shapely.union(arch.polygon, piece, grid_size=0.001)
+            if not complete([rest, joined], [b.polygon, arch.polygon]):
+                continue
+            inside = shapely.contains_xy(piece, *xy[b.index].T)
+            index = np.r_[arch.index, b.index[inside]]
+            better = fit_one(xy[index], z[index], joined, weight, only="arch")
+            if better:
+                arch, others[k] = Cell(joined, index, better[1], better[0]), replace(b, polygon=rest, index=b.index[~inside])
+    return [*others, arch]
+
+
 def join_level(cells):
     """Join neighbouring flat parts whose heights are practically the same."""
     for i, p in enumerate(cells):
@@ -492,6 +677,8 @@ def fit(polygon, points, max_parts=None):
     """Roof parts for one footprint; an empty list when there are too few points."""
     if len(points) < MIN_POINTS:
         return []
+    if len(points) > max(EFFECTIVE_POINTS, MOST_DENSE * polygon.area):
+        points = points[np.random.default_rng(0).choice(len(points), int(max(EFFECTIVE_POINTS, MOST_DENSE * polygon.area)), replace=False)]
     origin = np.array(polygon.centroid.coords[0])         # small numbers keep the fit accurate
     poly = shapely.transform(polygon, lambda c: c - origin)
     xy, z = points[:, :2] - origin, points[:, 2]
@@ -507,10 +694,14 @@ def fit(polygon, points, max_parts=None):
             break
         parts[i:i + 1] = [(c, best_cut(c, xy, z, weight)) for c in found[1]]
     out = to_walls(poly, join_alike([c for c, _ in parts], xy, z, weight), xy, z, weight)
-    out = join_level(join_alike(out, xy, z, weight) if len(out) > 1 else out)
+    out = thin_strips(join_alike(out, xy, z, weight), xy, z, weight) if len(out) > 1 else out
+    arched = join_arches(out, xy, z, weight)
+    if len(arched) < len(out):
+        out = join_alike(arched, xy, z, weight)
+    out = join_level(out)
     out = join_ridges(out, xy, z, weight)
     for c in out:
-        c.median = float(np.median(z[c.index]))
+        c.median = float(np.median(z[c.index])) if len(c.index) else float(c.roof.z(*c.polygon.centroid.coords[0]))
         c.fit = quality(xy[c.index], z[c.index], c.roof)
         c.points = np.c_[xy[c.index] - c.polygon.centroid.coords[0], z[c.index]]
         c.polygon = shapely.transform(c.polygon, lambda p: p + origin)

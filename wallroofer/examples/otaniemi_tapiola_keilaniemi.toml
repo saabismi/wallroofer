@@ -1,0 +1,15 @@
+# Run from the repository root:  wallroofer -c wallroofer/examples/otaniemi_tapiola_keilaniemi.toml output_large
+# The whole area as it was in 2004. The prepared files come from wallroofer/tools/footprints_2004.py and points_2004.py.
+
+[input]
+polygon-source = "previews/2026-12-25_larger_area/footprints_2004.gpkg"
+use-source = "previews/2026-12-25_larger_area/use_2004.gpkg"        # MTK 2009 in Otaniemi, MTK 2005 elsewhere
+road-source = "previews/2026-12-25_larger_area/mtk_roads.gpkg"
+scans = "../Godot_projects/tapio-ota-viewer/tiles/models.json" # buildings inside these scans go into files the viewer can hide
+
+[[input.pointclouds]]
+source = ["previews/2026-12-25_larger_area/points_2004.laz"]
+
+[output]
+manifest = "../Godot_projects/tapio-ota-viewer/tiles/manifest.json"   # the tile grid; not changed
+map-origin = [379373, 6673956]          # crs x and crs y of the Blender scene

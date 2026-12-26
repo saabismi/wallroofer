@@ -1,0 +1,33 @@
+{
+ "_help": "The first rule whose conditions all hold picks the door. door: what the style asks for; group: what the building is used for; before and from: year of completion. If no rule holds, the style's own door is used. Door types are in openings.json. groups: starts of the purpose codes of the Finnish building classification 2018; every other code is public. groups_by_style and groups_by_door are used when the purpose is not known.",
+ "groups": {
+  "home": ["011"],
+  "flats": ["012", "013", "014"],
+  "outbuilding": ["12", "14", "19"]
+ },
+ "groups_by_style": {
+  "05_kerrostalo_1950": "flats",
+  "06_elementtitalo": "flats",
+  "07_kerrostalo_1990": "flats",
+  "12_talousrakennus": "outbuilding"
+ },
+ "groups_by_door": {"wood": "home", "glass": "public", "steel": "public", "garage": "outbuilding"},
+ "rules": [
+  {"when": {"door": ["wood", "glass"], "group": ["home"], "before": 1955}, "door": "white_planks"},
+  {"when": {"door": ["wood", "glass"], "group": ["home"], "before": 1985}, "door": "oak_planks"},
+  {"when": {"door": ["wood", "glass"], "group": ["home"]}, "door": "white_planks"},
+
+  {"when": {"door": ["wood", "glass"], "group": ["flats"], "before": 1966}, "door": "oak_glass"},
+  {"when": {"door": ["wood", "glass"], "group": ["flats"], "before": 1985}, "door": "metal_brown"},
+  {"when": {"door": ["wood", "glass"], "group": ["flats"]}, "door": "glass"},
+
+  {"when": {"door": ["wood", "glass"], "group": ["public"], "before": 1966}, "door": "oak_glass_double"},
+  {"when": {"door": ["wood", "glass"], "group": ["public"], "before": 1985}, "door": "metal_brown_double"},
+  {"when": {"door": ["wood", "glass"], "group": ["public"]}, "door": "glass"},
+
+  {"when": {"door": ["wood", "glass", "steel"], "group": ["outbuilding"], "before": 1975}, "door": "white_planks"},
+  {"when": {"door": ["wood", "glass"], "group": ["outbuilding"]}, "door": "steel"},
+  {"when": {"door": ["steel"], "before": 1966}, "door": "oak_planks"},
+  {"when": {"door": ["garage"], "before": 1975}, "door": "garage_planks"}
+ ]
+}

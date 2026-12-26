@@ -6,6 +6,7 @@ a style; `site.SitePart` reuses it for real footprints and fitted roofs.
 import json
 import math
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 import shapely
@@ -27,6 +28,8 @@ class Library:
         self.windows = {k: (v["texture"], v["width"], v["height"], v["sill"], v.get("low")) for k, v in kinds["windows"].items()}
         self.doors = {k: (v["texture"], v["width"], v["height"]) for k, v in kinds["doors"].items()}
         self.by_wall = kinds["textures_by_wall"]
+        rules = folder / "door_rules.json"                  # an older library of your own may not have them
+        self.door_rules = json.loads((rules if rules.exists() else Path(__file__).parent / "data" / rules.name).read_text(encoding="utf-8"))
         self.materials = json.loads((folder / "textures" / "materials.json").read_text(encoding="utf-8"))
         self.styles = {f.stem: json.loads(f.read_text(encoding="utf-8")) for f in sorted((folder / "styles").glob("*.json"))}
 
@@ -36,7 +39,12 @@ class Library:
         return p if p.exists() else self.dir / "textures" / "generated" / f"{name}.png"
 
     def opening_texture(self, name, part):
-        """Window and door texture for a part: some walls, such as red planks, always have white frames."""
+        """Window and door texture for a part: some walls, such as red planks, always have white frames.
+
+        The part's own frames (white, brown, dark, red or blue) win over that for windows.
+        """
+        if part.get("frames") and name.startswith("window_"):
+            return f"{name.rsplit('_', 1)[0]}_{part['frames']}"
         if not part.get("frames_by_wall", True):
             return name
         return self.by_wall.get(part["wall"], {}).get(name, name)
@@ -50,7 +58,7 @@ class Library:
             for k in keys:
                 node = node[k]
             node[last] = value
-        return dict(style, id=spec["id"])
+        return dict(style, id=spec["id"], id_of_style=spec["style"])
 
 
 def triangles(polygon):
@@ -64,17 +72,18 @@ def unit(v):
 
 
 class Mesh:
-    """Faces grouped by material name; UVs are given in metres."""
+    """Faces grouped by material name; UVs are given in metres. n: normals at the corners of a curved surface, or None."""
 
     def __init__(self):
-        self.v, self.f, self.uv, self.m = [], [], [], []
+        self.v, self.f, self.uv, self.m, self.n = [], [], [], [], []
 
-    def face(self, pts, uvs, mat):
+    def face(self, pts, uvs, mat, normals=None):
         i = len(self.v)
         self.v += [tuple(p) for p in pts]
         self.f.append(tuple(range(i, i + len(pts))))
         self.uv.append(uvs)
         self.m.append(mat)
+        self.n.append(normals)
 
 
 class Part:
@@ -209,16 +218,42 @@ class Part:
         """The plinth as a shape on the wall, and how many storeys the wall goes down below the lowest usual one."""
         return box(-1, -99, self.side(name)[2] + 1, self.s["plinth"]), 0
 
-    def bands(self, lower=0):
+    def facade(self, name):
+        """Material of one wall."""
+        return self.s["wall"]
+
+    def stripes(self, name):
+        """Upright stripes of another material on one wall, or None."""
+        return self.s.get("stripes")
+
+    def striped(self, name, layers):
+        """The wall with its stripes as pieces of their own: (shape, material, left end of a stripe or 0)."""
+        s, L = self.stripes(name), self.side(name)[2]
+        n = round((L - s["gap"]) / (s["width"] + s["gap"])) if s else 0
+        if n < 1 or n * s["width"] > L - 0.4:                   # no room for a whole stripe
+            return [(*q, 0.0) for q in layers]
+        gap = (L - n * s["width"]) / (n + 1)                    # as many as fit, the same distance from each other and the corners
+        lefts = [gap + i * (s["width"] + gap) for i in range(n)]
+        boxes = [box(a, s.get("low", -99), a + s["width"], s.get("high", 999)) for a in lefts]
+        out = []
+        for piece, mat in layers:
+            if mat != self.facade(name):                        # not the plinth
+                out.append((piece, mat, 0.0))
+                continue
+            out.append((piece.difference(unary_union(boxes)), mat, 0.0))
+            out += [(piece.intersection(b), s["material"], a) for a, b in zip(lefts, boxes)]
+        return out
+
+    def bands(self, wall, lower=0):
         """Wall materials by height, bottom up."""
         s, z = self.s, self.s["plinth"] - lower * self.s["storey_h"]
         out, band = [], s.get("band")
         for k in range(-lower, s["storeys"] if band else -lower):
             f = s["plinth"] + k * s["storey_h"]
-            out += [(z, f + band["low"], s["wall"]), (max(z, f + band["low"]), f + band["high"], band["material"])]
+            out += [(z, f + band["low"], wall), (max(z, f + band["low"]), f + band["high"], band["material"])]
             z = f + band["high"]
         eave = self.H if "gable_wall" in s else 999
-        out += [(z, eave, s["wall"]), (eave, 999, s.get("gable_wall"))]
+        out += [(z, eave, wall), (eave, 999, s.get("gable_wall"))]
         return [b for b in out if b[1] - b[0] > 1e-6]
 
     def profile(self, name):
@@ -242,19 +277,19 @@ class Part:
         flashing = self.flashing(name)
         layers = [(shape.intersection(plinth), "plinth_concrete")] if not flashing else [(shape, flashing)]
         if not flashing:
-            layers += [(shape.intersection(box(-1, z0, L + 1, z1)).difference(plinth), mat) for z0, z1, mat in self.bands(lower)]
+            layers += [(shape.intersection(box(-1, z0, L + 1, z1)).difference(plinth), mat) for z0, z1, mat in self.bands(self.facade(name), lower)]
         if self.s.get("under_window"):                          # coloured panel from the sill to the floor
             s = self.s
             floor = lambda z: s["plinth"] + math.floor((z - s["plinth"]) / s["storey_h"]) * s["storey_h"]
             panels = unary_union([box(o["s0"], floor(o["z0"]), o["s1"], o["z0"]) for o in ops if o["kind"] == "window"])
             layers = [(p.difference(panels), mat) for p, mat in layers] + [(panels, s["under_window"])]
-        for piece, mat in layers:
+        for piece, mat, left in self.striped(name, layers):
             for poly in getattr(piece, "geoms", [piece]):
                 if poly.geom_type != "Polygon" or poly.is_empty:
                     continue
                 for t in triangles(poly):
                     self.mesh.face([self.world(*self.at(name, x, z)) for x, z in t],
-                                   [(x, z - self.s["plinth"]) for x, z in t], mat)
+                                   [(x - left, z - self.s["plinth"]) for x, z in t], mat)
         for o in ops:
             self.opening(name, o)
         self.log += ops
@@ -268,9 +303,10 @@ class Part:
         s0, s1, z0, z1, r = o["s0"], o["s1"], o["z0"], o["z1"], RECESS
         if o["kind"] == "loggia":
             return self.loggia(name, o)
-        full = [(0, 0), (1, 0), (1, 1), (0, 1)]
+        n = o.get("repeat", 1)                                  # a long strip of windows
+        full = [(0, 0), (n, 0), (n, 1), (0, 1)]
         self.quad([P(s0, z0, r), P(s1, z0, r), P(s1, z1, r), P(s0, z1, r)], o["texture"], full)
-        lining = "trim_white" if "dark" not in o["texture"] else "trim_dark"
+        lining = next((f"trim_{c}" for c in ("dark", "red", "blue") if o["texture"].endswith(f"_{c}") or c == "dark" and c in o["texture"]), "trim_white")
         self.quad([P(s0, z0, 0), P(s1, z0, 0), P(s1, z0, r), P(s0, z0, r)], lining)
         self.quad([P(s0, z1, r), P(s1, z1, r), P(s1, z1, 0), P(s0, z1, 0)], lining)
         self.quad([P(s0, z0, 0), P(s0, z0, r), P(s0, z1, r), P(s0, z1, 0)], lining)
@@ -285,7 +321,7 @@ class Part:
     def loggia(self, name, o):
         """Recessed balcony: an open room in the wall with a door at the back and a parapet."""
         P = lambda s, z, d: self.at(name, s, z, -d)
-        s0, s1, z0, z1, r, wall = o["s0"], o["s1"], o["z0"], o["z1"], LOGGIA_D, self.s["wall"]
+        s0, s1, z0, z1, r, wall = o["s0"], o["s1"], o["z0"], o["z1"], LOGGIA_D, self.facade(name)
         tex, w, h = self.lib.doors["balcony"]
         a, b, c = (s0 + s1 - w) / 2, (s0 + s1 + w) / 2, z0 + h
         self.quad([P(a, z0, r), P(b, z0, r), P(b, c, r), P(a, c, r)], tex, [(0, 0), (1, 0), (1, 1), (0, 1)])

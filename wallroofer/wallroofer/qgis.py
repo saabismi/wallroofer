@@ -54,6 +54,8 @@ def row(b, titles):
         edited="yes" if b["edited"] else "",
         style=b["style"], style_name=titles.get(b["style"], ""), style_reason=b["style_reason"],
         style_confidence=b["style_confidence"], use_class=b["use_class"],
+        wall=b["wall"], wall_from=b.get("wall_from", ""),
+        year=b["year"], year_from=b["year_from"] or "", purpose=b["purpose"] or "", door=b["door"] or "",
         roof=main["roof"], roof_source=b["roof_source"], roof_parts=len(b["parts"]), points=b["points"],
         points_per_m2=round(b["points"] / b["area"], 2), fit_percent=None if fit is None else round(100 * fit),
         median_error=round(sum(p["points"] * p["median_error"] for p in parts) / n, 3) if n else None,
@@ -82,7 +84,8 @@ def categories(attribute, classes, alpha):
             + "</symbols></renderer-v2><blendMode>0</blendMode><layerGeometryType>2</layerGeometryType></qgis>")
 
 
-ROOFS = {"flat": ("#969696", "Flat"), "shed": ("#fdd049", "Shed"), "gable": ("#e6843c", "Gable"), "hip": ("#8c6bb1", "Hip")}
+ROOFS = {"flat": ("#969696", "Flat"), "shed": ("#fdd049", "Shed"), "gable": ("#e6843c", "Gable"), "hip": ("#8c6bb1", "Hip"),
+         "arch": ("#41b6c4", "Arch")}
 
 
 def write(path, report, shapes, parts, titles, crs):

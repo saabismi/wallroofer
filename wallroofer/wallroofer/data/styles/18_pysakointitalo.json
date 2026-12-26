@@ -1,0 +1,41 @@
+{
+ "id": "18_pysakointitalo",
+ "title": "Parking garage with an open top deck",
+ "years": "1970-1999",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 28,
+   "d": 17,
+   "wall": "concrete_light",
+   "roof": {
+    "type": "flat",
+    "material": "concrete_smooth",
+    "pitch": 0,
+    "overhang": 0,
+    "thickness": 0.3,
+    "trim": "concrete_light"
+   },
+   "storeys": 2,
+   "storey_h": 2.8,
+   "plinth": 0.1,
+   "windows": null,
+   "parking": {
+    "deck": 2.8,
+    "slab": 0.3,
+    "parapet": 1.0,
+    "bay": 5.5,
+    "pillar": 0.4,
+    "headroom": 1.5,
+    "sill": 0.6,
+    "depth": 1.2,
+    "gate": 6.0,
+    "inside": "concrete_boards"
+   }
+  }
+ ],
+ "site": {
+  "entrance": null
+ }
+}

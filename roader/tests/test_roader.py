@@ -8,7 +8,7 @@ import pytest
 import rasterio
 import shapely
 
-from roader import cli, gltf, shapes
+from roader import cli, gltf, refine, shapes
 
 SIZE, X0, Y0 = 300, 1000.0, 2000.0
 
@@ -136,3 +136,57 @@ def test_wrong_settings_are_explained(place, capsys):
 def test_a_parked_car_does_not_dent_a_lot():
     lot = shapely.box(0, 0, 40, 20).difference(shapely.box(10, 18.5, 12, 20))
     assert abs(shapes.squared(lot).area - 800) < 25
+
+
+def test_the_sea_is_flat(place, tmp_path):
+    sea = shapely.box(1000, 2200, 1060, 2300)
+    gpd.GeoDataFrame(geometry=[sea], crs="EPSG:3067").to_file(tmp_path / "sea.gpkg")
+    go(place, tmp_path / "out", "--sea-source", str(tmp_path / "sea.gpkg"), "--tile", "0_1")
+    ground = vertices(tmp_path / "out" / "tiles", "t00_01_terrain")
+    inside = shapely.contains_xy(sea.buffer(-4.5), *ground[:, :2].T)
+    assert inside.any()
+    assert np.ptp(ground[inside, 2]) < 1e-3
+
+
+class Picture:
+    """A photo of 60 x 60 m: asphalt everywhere except in the given shapes."""
+
+    def __init__(self, *grass):
+        n = int(60 / refine.STEP)
+        self.transform = rasterio.transform.from_origin(0, 60, refine.STEP, refine.STEP)
+        soft = self.paint(shapely.union_all(grass), n)
+        self.hard, self.green = np.where(soft, -0.8, 0.8).astype("f4"), np.where(soft, 0.17, 0.05).astype("f4")
+        self.dark = self.covered = np.zeros((n, n), bool)
+
+    def paint(self, g, n=None):
+        n = n or len(self.hard)
+        return np.zeros((n, n), bool) if g.is_empty else rasterio.features.rasterize([g], (n, n), transform=self.transform).astype(bool)
+
+    def pixels(self, at):
+        return (60 - at[:, 1]) / refine.STEP - 0.5, at[:, 0] / refine.STEP - 0.5
+
+
+def test_islands_and_slip_lanes_come_from_the_photo():
+    island = shapely.Point(30, 30).buffer(4)
+    slip = shapely.LineString([(12, 26), (12, 14), (24, 8), (48, 8), (48, 26)]).buffer(2)
+    lanes = shapely.box(0, 24, 60, 36)
+    grass = shapely.box(0, 0, 60, 24).union(shapely.box(0, 36, 60, 60)).difference(slip)
+    islands, extra = refine.refine(Picture(grass, island), lanes, shapely.Polygon(), np.array([[30.0, 24.0]]))
+    assert islands.symmetric_difference(island).area < 10
+    assert extra.intersection(slip.difference(lanes)).area > 0.85 * slip.difference(lanes).area
+
+
+def test_a_second_cloud_fills_the_holes_of_the_first(tmp_path):
+    def cloud(name, z, keep):
+        x, y = (v.ravel() + 0.5 for v in np.meshgrid(np.arange(100.0), np.arange(100.0)))
+        ok = keep(x, y)
+        las = laspy.create(point_format=3, file_version="1.2")
+        las.header.scales = (0.01,) * 3
+        las.x, las.y, las.z = x[ok], y[ok], np.full(ok.sum(), z)
+        las.classification = np.full(ok.sum(), 2, "u1")
+        las.write(tmp_path / name)
+        return tmp_path / name
+    first = cloud("a.las", 1.0, lambda x, y: (y > 20 + x / 5) & ~((x > 60) & (y > 60)))         # a slanted edge and a corner missing
+    p = cli.read_points([first, cloud("b.las", 2.0, lambda x, y: x > -1)], {2}, (0, 0, 100, 100))[2]
+    assert set(p[(p[:, 0] > 66) & (p[:, 1] > 66), 2]) == {2.0} and (p[p[:, 1] < 15, 2] == 2).sum() == 1500
+    assert set(p[(p[:, 0] < 50) & (p[:, 1] > 40), 2]) == {1.0}

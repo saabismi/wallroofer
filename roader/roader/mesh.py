@@ -94,10 +94,11 @@ class Surface:
         x0, y0, x1, y1 = box.bounds
         for name, g in self.areas.items():
             s = (step or {}).get(name, usual)
-            grid = [shapely.linestrings([[(x, y0), (x, y1)] for x in np.arange(np.ceil(x0 / s) * s, x1, s)]),
-                    shapely.linestrings([[(x0, y), (x1, y)] for y in np.arange(np.ceil(y0 / s) * s, y1, s)])]
-            shapely.prepare(g)
-            lines.append(shapely.intersection(shapely.multilinestrings(np.concatenate(grid)), g))
+            grid = ([[(x, y0), (x, y1)] for x in np.arange(np.ceil(x0 / s) * s, x1, s)]
+                    + [[(x0, y), (x1, y)] for y in np.arange(np.ceil(y0 / s) * s, y1, s)])
+            if grid:
+                shapely.prepare(g)
+                lines.append(shapely.intersection(shapely.multilinestrings(grid), g))
         flat = [p for g in lines for p in shapely.get_parts(g) if p.geom_type in ("LineString", "LinearRing", "MultiLineString")]
         net = shapely.union_all(np.array(flat), grid_size=GRID)
         faces = shapely.get_parts(shapely.polygonize(shapely.get_parts(net)))

@@ -2,6 +2,7 @@
 import argparse
 import json
 import logging
+import multiprocessing
 import sys
 import time
 import tomllib
@@ -12,12 +13,16 @@ import laspy
 import numpy as np
 import pandas as pd
 import shapely
+from scipy.spatial import cKDTree
 
 from . import __version__, gltf, heights, qgis, roads, shapes, tiles
 from .library import Library
 from .photo import Photo
 
 log = logging.getLogger("roader")
+CELL = 1.2              # metres; see `thin`
+FILL = 6.0              # metres; a place of this size without points is filled from the next cloud
+DENSE = 1.5             # points per square metre from which a cloud is thinned
 NO_GROUND = 4.0         # metres without any ground point: a roof or a bridge, not a road on the ground
 USAGE = "roader [options] -c <config-file> <output-directory>\n       roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>"
 
@@ -32,13 +37,19 @@ def parser():
     g.add_argument("--level", help="attribute for the level at crossings: -1 below, 0 ground, 1 above; default VERSUH")
     g.add_argument("--parking-source", help="map areas for parking; they say where to look, the photo gives the shape")
     g.add_argument("--polygon-source", help="building footprints, so that roofs are not taken for paved yards")
+    g.add_argument("--tree-source", help="point cloud with trees, so that a treetop over a road is not taken for grass")
+    g.add_argument("--tree-class", type=int, action="append", help="LAS class of trees; default 3, 4 and 5")
+    g.add_argument("--sea-source", help="sea areas; the ground under them is made flat")
     g.add_argument("--grnd-class", type=int, help="LAS class of ground points; default 2")
     g.add_argument("--bld-class", type=int, help="LAS class of building points; default 6")
     g = p.add_argument_group("output")
-    g.add_argument("--tile", action="append", metavar="I_J", help="build only this tile, for example 4_5; can be repeated")
+    g.add_argument("--tile", action="append", metavar="I_J", help="build only this tile, for example 4_5, or --tile=-5_3; can be repeated")
+    g.add_argument("--jobs", type=int, help="tiles built at the same time; default 1. Has no effect on Windows")
     g.add_argument("--tilesize", type=float, help="tile size in metres; default 150, or the manifest's")
     g.add_argument("--manifest", help="manifest.json of the viewer's tiles; the grid is read from it, the file is not changed")
     g.add_argument("--map-origin", nargs=2, type=float, metavar=("E", "N"), help="map coordinates of the scene origin")
+    g.add_argument("--texture-area", nargs=4, type=float, metavar=("W", "S", "E", "N"),
+                   help="map area that the viewer's ground texture map covers; default: the area of the orthophoto")
     g.add_argument("--library", help="folder with styles and textures; default: the ones in roader")
     return p
 
@@ -48,7 +59,7 @@ def settings(argv):
     p = parser()
     a = vars(p.parse_args(argv))
     paths = a.pop("paths")
-    s = dict(road_class="LUOKKA", level="VERSUH", grnd_class=2, bld_class=6)
+    s = dict(road_class="LUOKKA", level="VERSUH", grnd_class=2, bld_class=6, tree_class=[3, 4, 5])
     inputs = ("pointcloud", "orthophoto", "road_source")
     if a["config"]:
         try:
@@ -72,9 +83,10 @@ def settings(argv):
     for key in (*inputs, "output_directory"):
         if not s.get(key):
             p.error(f"no {key.replace('_', ' ')} given")
-    for key in (*inputs, "parking_source", "polygon_source", "manifest", "library"):
-        if s.get(key) and not Path(s[key]).exists():
-            p.error(f"{key.replace('_', '-')}: {s[key]} does not exist")
+    for key in (*inputs, "parking_source", "polygon_source", "sea_source", "tree_source", "manifest", "library"):
+        for path in s[key] if isinstance(s.get(key), list) else [s.get(key)]:
+            if path and not Path(path).exists():
+                p.error(f"{key.replace('_', '-')}: {path} does not exist")
     if s.get("manifest") and not s.get("map_origin"):
         p.error("--manifest also needs --map-origin: the scene's crs x and crs y in Blender")
     return s
@@ -110,17 +122,45 @@ class Grid:
         return [float(x), 0.0, -float(y)]
 
 
-def read_points(path, classes):
-    kept = {c: [] for c in classes}
-    files = sorted(f for f in Path(path).rglob("*") if f.suffix.lower() in (".las", ".laz")) if Path(path).is_dir() else [Path(path)]
-    for f in files:
-        with laspy.open(f) as las:
-            for chunk in las.chunk_iterator(2_000_000):
-                kind = np.asarray(chunk.classification)
-                for c in classes:
-                    m = kind == c
-                    kept[c].append(np.column_stack([np.asarray(v)[m] for v in (chunk.x, chunk.y, chunk.z)]))
+def read_points(paths, classes, bounds):
+    """Points of the wanted classes inside `bounds`. A cloud only fills the places where the ones listed before it have no points."""
+    kept, corner = {c: [] for c in classes}, np.array(bounds[:2])
+    size = tuple(int(np.ceil((bounds[k + 2] - bounds[k]) / FILL)) + 1 for k in (0, 1))
+    taken = {c: np.zeros(size, bool) for c in classes}
+    for path in [paths] if isinstance(paths, (str, Path)) else paths:
+        path = Path(path)
+        files = sorted(f for f in path.rglob("*") if f.suffix.lower() in (".las", ".laz")) if path.is_dir() else [path]
+        found = {c: [] for c in classes}
+        for f in files:
+            with laspy.open(f) as las:
+                for chunk in las.chunk_iterator(2_000_000):
+                    kind = np.asarray(chunk.classification)
+                    for c in classes:
+                        m = kind == c
+                        p = np.column_stack([np.asarray(v)[m] for v in (chunk.x, chunk.y, chunk.z)])
+                        p = p[within(p, bounds)]
+                        i, j = ((p[:, :2] - corner) // FILL).astype(int).T
+                        found[c].append(thin(p[~taken[c][i, j]]))
+        for c in classes:
+            p = np.vstack(found[c]) if found[c] else np.empty((0, 3))
+            kept[c].append(thin(p))
+            i, j = ((p[:, :2] - corner) // FILL).astype(int).T
+            taken[c][i, j] = True
+            log.info("%s: %d points of class %d", path.name, len(kept[c][-1]), c)
     return {c: np.vstack(v) if v else np.empty((0, 3)) for c, v in kept.items()}
+
+
+def within(p, box):
+    return (p[:, 0] >= box[0]) & (p[:, 0] <= box[2]) & (p[:, 1] >= box[1]) & (p[:, 1] <= box[3])
+
+
+def thin(p):
+    """A dense cloud cut down to one point per CELL. A sparse one stays as it is."""
+    if len(p) < 2:
+        return p
+    cell = np.floor(p[:, :2] / CELL).astype(np.int64)
+    one = np.unique(cell[:, 0] * 10_000_000 + cell[:, 1], return_index=True)[1]
+    return p[np.sort(one)] if len(p) / (len(one) * CELL**2) > DENSE else p
 
 
 def read_lines(s, crs):
@@ -167,6 +207,25 @@ def find_lots(s, photo, network, library, built, specs, crs):
     return out
 
 
+def side_by_side(make, keys, jobs):
+    """Results of make(key) for all keys. Several processes only where they can share the memory (not on Windows)."""
+    if (jobs or 1) < 2 or len(keys) < 4 or "fork" not in multiprocessing.get_all_start_methods():
+        yield from map(make, keys)
+        return
+    yield make(keys[0])                                           # writes the shared textures
+    _work.append(make)
+    with multiprocessing.get_context("fork").Pool(jobs) as pool:
+        yield from pool.imap(_do, keys[1:], chunksize=2)
+    _work.pop()
+
+
+_work = []                # a function can't be sent to another process, but a copied process already has it
+
+
+def _do(key):
+    return _work[-1](key)
+
+
 def run(s):
     started = time.time()
     out = Path(s["output_directory"])
@@ -178,7 +237,8 @@ def run(s):
         log.warning("no style lists road class %s; these roads are left out", ", ".join(unknown))
         keep = np.array([str(c) in library.by_class for c in classes])
         lines, classes, levels, names = lines[keep], classes[keep], levels[keep], [n for n, k in zip(names, keep) if k]
-    cloud = read_points(s["pointcloud"], {s["grnd_class"], s["bld_class"]})
+    x0, y0, x1, y1 = photo.bounds
+    cloud = read_points(s["pointcloud"], {s["grnd_class"], s["bld_class"]}, (x0 - 60, y0 - 60, x1 + 60, y1 + 60))
     points = cloud[s["grnd_class"]]
     if not len(points):
         sys.exit("roader: the point cloud has no ground points; check --grnd-class")
@@ -214,17 +274,27 @@ def run(s):
     network.fields()
     lots = find_lots(s, photo, network, library, built, specs, crs)
     log.info("%d parking areas and yards, %d bridges (%.0f s)", len(lots), len(network.bridges), time.time() - started)
+    if s.get("tree_source"):
+        trees = read_points(s["tree_source"], set(np.atleast_1d(s["tree_class"]).tolist()), photo.bounds)
+        r, c = (np.round(v).astype(int) for v in photo.pixels(np.vstack(list(trees.values()))[:, :2]))
+        photo.covered[np.clip(r, 0, built.shape[0] - 1), np.clip(c, 0, built.shape[1] - 1)] = True
+        photo.covered = shapes.grown(photo.covered, 1.4)
     plan = tiles.Plan(network, lots)
 
     grid = Grid(s, photo.bounds)
     try:
         keys = [tuple(int(v) for v in t.split("_")) for t in s.get("tile") or ()] or grid.keys(area.bounds)
     except ValueError:
-        sys.exit("roader: write a tile as column_row, for example --tile 4_5")
+        sys.exit("roader: write a tile as column_row, for example --tile 4_5 or --tile=-5_3")
     keys = [k for k in keys if grid.box(k).intersection(area).area > 1]
+    x, y = grid.middle((0, 0)) - grid.size / 2
+    seen = set(map(tuple, np.unique(np.floor((points[:, :2] - (x, y)) / grid.size).astype(int), axis=0).tolist()))
+    sea = shapes.polygons(shapely.force_2d(gpd.read_file(s["sea_source"]).to_crs(crs).union_all())) if s.get("sea_source") else None
+    if sea is None:
+        keys = [k for k in keys if k in seen]                     # nothing is built on the open sea
     if not keys:
         sys.exit("roader: no data in the selected area")
-    x0, y0, x1, y1 = photo.bounds
+    x0, y0, x1, y1 = s.get("texture_area") or photo.bounds
     over = lambda at: np.column_stack(((at[:, 0] - x0) / (x1 - x0), (y1 - at[:, 1]) / (y1 - y0)))
     folder = out / "tiles"
     folder.mkdir(parents=True, exist_ok=True)
@@ -233,12 +303,12 @@ def run(s):
     if (folder / "manifest.json").exists():                       # keep the tiles of earlier runs on the same grid
         old = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
         manifest = old if all(np.allclose(old.get(k, np.nan), empty[k]) for k in empty if k != "tiles") else empty
-    checks = {}
-    for key in keys:
+    checks, tree = {}, cKDTree(points[:, :2])
+
+    def make(key):
         box = grid.box(key).intersection(area)
-        ground = heights.Ground(points, box.bounds)
+        ground = heights.Ground(points, box.bounds, tree=tree, sea=sea)
         files, land, result = tiles.build(plan, ground, box)
-        checks["{}_{}".format(*key)] = result
         name, middle = "t{:02d}_{:02d}".format(*key), grid.middle(key)
         entry = dict(pos=grid.position(key), files={}, bounds={})
         for kind, mesh in {**files, "terrain": land}.items():
@@ -251,10 +321,14 @@ def run(s):
                 library.materials.setdefault("ground", dict(width_m=1, height_m=1))
             entry["bounds"][kind] = gltf.write(path, f"{name}_{kind}-col", mesh, library, middle, over if kind == "terrain" else None)
             entry["files"][kind] = path.name
+        return key, entry, result, ", ".join(f"{k} {m.triangles()}" for k, m in {**files, "terrain": land}.items())
+
+    for key, entry, result, size in side_by_side(make, keys, s.get("jobs")):
+        checks["{}_{}".format(*key)] = result
         manifest["tiles"]["{}_{}".format(*key)] = entry
         if result["above"]:
             log.warning("tile %s_%s: terrain is above the road at %d of %d places, at most %.2f m", *key, result["above"], result["points"], result["worst"])
-        log.info("tile %s_%s: %s (%.0f s)", *key, ", ".join(f"{k} {m.triangles()}" for k, m in {**files, "terrain": land}.items()), time.time() - started)
+        log.info("tile %s_%s: %s (%.0f s)", *key, size, time.time() - started)
     where = shapely.union_all([grid.box(k) for k in keys])
     (out / "roads").mkdir(exist_ok=True)
     chosen = {names[i] for i in np.flatnonzero(shapely.intersects(lines, where))} | {f["id"] for g, f in lots if g.intersects(where)}

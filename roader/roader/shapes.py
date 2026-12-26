@@ -18,6 +18,15 @@ def polygons(g):
     return shapely.union_all(parts) if parts else shapely.Polygon()
 
 
+def around(g, place):
+    """The part of a large geometry near a small one: quick, and the same as before for everything done inside `place`."""
+    x0, y0, x1, y1 = place.bounds
+    try:
+        return shapely.make_valid(shapely.clip_by_rect(g, x0 - 2, y0 - 2, x1 + 2, y1 + 2))
+    except shapely.errors.GEOSException:                 # the quick way fails when a corner is only just inside
+        return g.intersection(shapely.box(x0 - 2, y0 - 2, x1 + 2, y1 + 2))
+
+
 def opened(g, r=SLIVER):
     """Without the parts narrower than 2 r."""
     return polygons(g.buffer(-r, join_style="mitre").buffer(r, join_style="mitre"))
@@ -119,7 +128,8 @@ def parking(photo, roads, lanes, built, known):
                 continue
         p = squared(p.simplify(STEP))
         # close the narrow gap that is left between the area and the road
-        p = polygons(p.union(roads.intersection(p.buffer(4))).buffer(1.5).buffer(-1.5).intersection(p.buffer(3)).difference(roads))
+        near = around(roads, p.buffer(5))
+        p = polygons(p.union(near.intersection(p.buffer(4))).buffer(1.5).buffer(-1.5).intersection(p.buffer(3)).difference(near))
         r0, r1, c0, c1 = window(photo, traced)
         block = (label[r0:r1, c0:c1] == k)
         visible = float(seen[r0:r1, c0:c1][block].mean())
