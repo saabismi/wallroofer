@@ -15,7 +15,7 @@ import pandas as pd
 import shapely
 from scipy.spatial import cKDTree
 
-from . import __version__, gltf, heights, qgis, roads, shapes, tiles
+from . import __version__, gltf, heights, marks, qgis, roads, shapes, tiles
 from .library import Library
 from .photo import Photo
 
@@ -39,6 +39,9 @@ def parser():
     g.add_argument("--polygon-source", help="building footprints, so that roofs are not taken for paved yards")
     g.add_argument("--tree-source", help="point cloud with trees, so that a treetop over a road is not taken for grass")
     g.add_argument("--tree-class", type=int, action="append", help="LAS class of trees; default 3, 4 and 5")
+    g.add_argument("--detail-source", action="append", help="sharp photo (pixels of 0.3 m or less) for crossings and lane markings; can be repeated, the best first; "
+                   "default: the orthophoto, if it is sharp enough")
+    g.add_argument("--no-marks", action="store_true", default=None, help="leave out zebra crossings and lane markings")
     g.add_argument("--sea-source", help="sea areas; the ground under them is made flat")
     g.add_argument("--grnd-class", type=int, help="LAS class of ground points; default 2")
     g.add_argument("--bld-class", type=int, help="LAS class of building points; default 6")
@@ -83,7 +86,7 @@ def settings(argv):
     for key in (*inputs, "output_directory"):
         if not s.get(key):
             p.error(f"no {key.replace('_', ' ')} given")
-    for key in (*inputs, "parking_source", "polygon_source", "sea_source", "tree_source", "manifest", "library"):
+    for key in (*inputs, "parking_source", "polygon_source", "sea_source", "tree_source", "detail_source", "manifest", "library"):
         for path in s[key] if isinstance(s.get(key), list) else [s.get(key)]:
             if path and not Path(path).exists():
                 p.error(f"{key.replace('_', '-')}: {path} does not exist")
@@ -279,7 +282,12 @@ def run(s):
         r, c = (np.round(v).astype(int) for v in photo.pixels(np.vstack(list(trees.values()))[:, :2]))
         photo.covered[np.clip(r, 0, built.shape[0] - 1), np.clip(c, 0, built.shape[1] - 1)] = True
         photo.covered = shapes.grown(photo.covered, 1.4)
-    plan = tiles.Plan(network, lots)
+    detail = None if s.get("no_marks") else marks.Detail(np.atleast_1d(s.get("detail_source") or s["orthophoto"]).tolist())
+    if detail and not detail.sharp():
+        log.warning("the photo is too coarse for crossings and lane markings: give one with pixels of %.1f m or less as --detail-source", marks.PIXEL)
+        detail = None
+    plan = tiles.Plan(network, lots, detail)
+    log.info("%d islands, %d zebra crossings (%.0f s)", len(plan.island_rows), sum(r[0] == "zebra crossing" for r in plan.mark_rows), time.time() - started)
 
     grid = Grid(s, photo.bounds)
     try:

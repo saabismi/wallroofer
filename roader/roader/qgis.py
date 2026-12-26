@@ -136,8 +136,27 @@ def area_rows(plan, where):
     return rows, areas
 
 
+def island_rows(plan, where):
+    rows, areas = [], []
+    for g, f in plan.island_rows:
+        if g.intersects(where):
+            rows.append(dict(status=status([], f["confidence"], False), confidence=f["confidence"], source=f["source"], surface=f["surface"], kerb="granite" if f["kerb"] else "", area=round(g.area, 1)))
+            areas.append(g)
+    return rows, areas
+
+
+def mark_rows(plan, where):
+    rows, areas = [], []
+    for kind, source, sure, g in plan.mark_rows:
+        if g.intersects(where):
+            rows.append(dict(kind=kind, status=status([], sure, False), confidence=sure, source=source))
+            areas.append(shapes.polygons(g))
+    return rows, areas
+
+
 def write(path, roads, lots, plan, chosen, where, crs):
-    layers = dict(roads=road_rows(roads, chosen), parking=lot_rows(lots, chosen), bridges=bridge_rows(roads, plan, chosen), surfaces=area_rows(plan, where))
+    layers = dict(roads=road_rows(roads, chosen), parking=lot_rows(lots, chosen), bridges=bridge_rows(roads, plan, chosen), islands=island_rows(plan, where),
+                  markings=mark_rows(plan, where), surfaces=area_rows(plan, where))
     layers = {k: v for k, v in layers.items() if v[0]}
     new = path.with_name(f"new_{path.name}")
     new.unlink(missing_ok=True)
