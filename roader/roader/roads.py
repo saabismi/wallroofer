@@ -13,8 +13,10 @@ GRAVEL = 0.060          # warmth of the photo's colour from which a surface is g
 DOUBT = 0.008           # closer to the limit than this is a weak guess
 CLEARANCE = 3.6         # metres between two roads where the height of the lower one can't be measured
 SHORT = 20              # metres; shorter lines get their surface from the road they join
+LINKED = 6.0            # metres from a footpath within which a sidewalk must come somewhere
 INSIDE = 0.3            # share of a sidewalk that may lie inside other roads
 APPROACH = 25           # metres; how far beyond an underpass the lower road is kept apart from the road above it
+CROSSED = 30            # metres around a crossing where the lower road has no say in the height of the bridge
 
 
 def surface_of(photo, points, style):
@@ -80,21 +82,50 @@ class Roads:
             self.by_hand(c)
 
     def false_sidewalks(self):
-        """A pale strip that runs for long inside another road is part of a junction, not a sidewalk."""
+        """A pale strip that runs for long inside another road is part of a junction, and one that leads to no path is a worn shoulder."""
         cars = [c for c in self.chains if c.kind == "car"]
-        lanes = [self.outline(c, self.pieces(c), "lane") for c in cars]
+        lanes = np.array([self.outline(c, self.pieces(c), "lane") for c in cars])
+        shapely.prepare(lanes)
         tree = shapely.STRtree(lanes)
+        stations, sides = cKDTree(np.vstack([c.xy for c in cars])), np.vstack([c.side for c in cars])
+        number = np.repeat(np.arange(len(cars)), [len(c) for c in cars])
+        paths = [c.xy for c in self.chains if c.kind == "foot"]
+        paths = cKDTree(np.vstack(paths)) if paths else None
         for n, c in enumerate(cars):
             e = c.edges
             for s, sign in ((0, 1), (1, -1)):
-                middle = c.xy + c.side * (e.shift + sign * (e.lane[s] + e.outer[s]) / 2)[:, None]
-                i, other = tree.query(shapely.points(middle), predicate="within")
-                covered = np.zeros(len(c), bool)
-                covered[i[other != n]] = True
+                facing = self.other_lanes(c, s, sign, stations, sides, number, n)
                 for a, b in edges.runs(e.walk_source[s] != ""):
-                    if covered[a:b].mean() > INSIDE and not (e.walk_source[s][a:b] == "map line").any():
+                    if facing[a:b].mean() > 0.4 and not (e.walk_source[s][a:b] == "map line").any():
+                        e.outer[s][a:b] = e.lane[s][a:b]                    # the strip between two lanes of the same road
+                        e.walk_source[s][a:b] = ""
+                middle = c.xy + c.side * (e.shift + sign * (e.lane[s] + e.outer[s]) / 2)[:, None]
+                i, other = tree.query(shapely.points(middle))
+                covered = np.zeros(len(c), bool)
+                covered[i[(other != n) & shapely.contains_xy(lanes[other], *middle[i].T)]] = True
+                for a, b in edges.runs(e.walk_source[s] != ""):
+                    if (e.walk_source[s][a:b] == "map line").any():
+                        continue
+                    alone = paths is None or paths.query(middle[a:b])[0].min() > LINKED
+                    if alone or covered[a:b].mean() > INSIDE:
                         e.lane[s][a:b] = e.outer[s][a:b]
                         e.walk_source[s][a:b] = ""
+                        continue
+                    free = np.flatnonzero(~covered[a:b])                    # an end that runs into a junction stops at its edge
+                    for i, j in ((a, a + free[0]), (a + free[-1] + 1, b)):
+                        e.lane[s][i:j] = e.outer[s][i:j]
+                        e.walk_source[s][i:j] = ""
+
+    @staticmethod
+    def other_lanes(c, s, sign, stations, sides, number, n):
+        """Where another road runs in the same direction close to this side: the strip between them is a median."""
+        e, out = c.edges, np.zeros(len(c), bool)
+        for more in (4, 7, 10, 13):
+            d, i = stations.query(c.xy + c.side * (e.shift + sign * (e.outer[s] + more))[:, None], distance_upper_bound=2.5)
+            ok = np.isfinite(d)
+            i = np.where(ok, i, 0)
+            out |= ok & (number[i] != n) & (np.abs(np.einsum("ij,ij->i", sides[i], c.side)) > 0.95)
+        return out
 
     def by_hand(self, c):
         """Widths that were set in the file of a road."""
@@ -180,7 +211,11 @@ class Roads:
                             over[m].add(id(c))
                 self.bridges.append(dict(chain=n, first=lo, last=hi, under=under))
 
-        self.zones(lowered, over)
+        beside = [set() for _ in self.chains]                               # roads that go under the same bridge
+        for b in self.bridges:
+            for m, *_ in b["under"]:
+                beside[m] |= {id(self.chains[k]) for k, *_ in b["under"]}
+        self.zones(lowered, [a | b for a, b in zip(over, beside)])
 
     def zones(self, lowered, over):
         """Zone of each station: -1 lower road of a crossing and its approaches, 0 the rest of the ground, 1 bridge."""
@@ -209,7 +244,9 @@ class Roads:
         """Heights of all stations. A lower road without points of its own gets the usual clearance."""
         half = [c.edges.outer.max(0) for c in self.chains]
         z, used = heights.solve(self.chains, half, self.level, points)
-        fixed = []
+        fixed = self.shared_decks(z)
+        if fixed:
+            z, used = heights.solve(self.chains, half, self.level, points, fixed)
         for b in self.bridges:
             for m, at, top in b["under"]:
                 near = slice(max(0, at - 12), at + 13)
@@ -218,28 +255,52 @@ class Roads:
                 if gap < 2.4 or (used[m][near] > 0).sum() < 3 and gap < 3:
                     fixed.append((m, at, z[b["chain"]][top] - CLEARANCE))
                     b["assumed"] = True
-        if fixed:
+        if any(b.get("assumed") for b in self.bridges):
             z, used = heights.solve(self.chains, half, self.level, points, fixed)
         for c, h, n in zip(self.chains, z, used):
             c.z, c.used = h, n
             c.grade = np.gradient(h) if len(h) > 1 else np.zeros(1)
         self.points = points
 
+    def shared_decks(self, z):
+        """A footpath on the same bridge as a road is at the height of that road."""
+        decks = [(n, on) for n, c in enumerate(self.chains) if c.kind == "car" and (on := np.flatnonzero(self.level[n] == 1)).size]
+        if not decks:
+            return []
+        xy, h = np.vstack([self.chains[n].xy[on] for n, on in decks]), np.concatenate([z[n][on] for n, on in decks])
+        side, half = np.vstack([self.chains[n].side[on] for n, on in decks]), np.concatenate([self.chains[n].edges.outer[:, on].max(0) for n, on in decks])
+        tree, fixed = cKDTree(xy), []
+        for n, c in enumerate(self.chains):
+            on = np.flatnonzero(self.level[n] == 1)
+            if c.kind != "foot" or not len(on):
+                continue
+            d, i = tree.query(c.xy[on])
+            ok = (d < half[i] + c.edges.outer[:, on].max(0) + 1) & (np.abs(np.einsum("ij,ij->i", c.side[on], side[i])) > 0.9)
+            fixed += [(n, int(k), float(h[j])) for k, j in zip(on[ok][::4], i[ok][::4])]
+        return fixed
+
     def fields(self):
-        """Road heights for the lower roads of crossings, and for everything else."""
-        low, main = [], []
+        """Road heights for the lower roads of crossings (low), for everything else (main), and for bridges (high)."""
+        low, main, high = [], [], []
+        spots = [self.chains[b["chain"]].xy[top] for b in self.bridges for *_, top in b["under"]]
+        spots = cKDTree(np.array(spots)) if spots else None
+        lower = {m for b in self.bridges for m, *_ in b["under"]}
         for n, c in enumerate(self.chains):
             under = c.zone == -1
             near = np.zeros(len(c), bool)
             for a, b in edges.runs(under):
                 near[max(0, a - APPROACH):b + APPROACH] = True
             low.append(near & (self.level[n] < 1))
-            main.append(~under)
+            deck = np.zeros(len(c), bool)
+            for a, b in edges.runs(self.level[n] == 1):
+                deck[a + 3:max(a + 3, b - 3)] = True                         # only the ends of a bridge meet the ground
+            main.append(~under & ~deck)
+            high.append(~under & ((self.level[n] == 1) | (spots.query(c.xy)[0] > CROSSED)) if n in lower else ~under)
         def field(masks):
             pick = lambda f: np.concatenate([f(c)[m] for c, m in zip(self.chains, masks)])
             ahead = lambda c: np.column_stack((c.side[:, 1], -c.side[:, 0]))
             return heights.Field(pick(lambda c: c.xy + c.side * c.edges.shift[:, None]), pick(ahead), pick(lambda c: c.z), pick(lambda c: c.grade))
-        self.low, self.main = field(low), field(main)
+        self.low, self.main, self.high = field(low), field(main), field(high)
 
 
 def read_specs(folder):
