@@ -6,7 +6,19 @@ For an example see wallroofer/examples/otaniemi.toml
 Usage e.g.
 ````shell
 wallroofer -c wallroofer/examples/otaniemi.toml wallroofer_output_v1
+roader -c roader/examples/otaniemi.toml roader_output_v1
+landcoverer -c landcoverer/examples/otaniemi.toml landcoverer_output_v1
 ````
+
+| Command | Makes |
+|---|---|
+| `wallroofer` | Buildings |
+| `roader` | Roads, sidewalks, parking areas, bridges and the terrain |
+| `landcoverer` | Trees and other plants, ground textures, water, sports fields |
+
+Run the commands in the repository's root folder. Each one builds the whole area; add for example `--tile 4_5` to build only one tile.
+
+Run `roader` before `landcoverer`, because the plants stand on roader's terrain. `landcoverer` reads it from the folder that `terrain-tiles` names in its config file, so copy roader's new tiles there first.
 
 ## Install
 
