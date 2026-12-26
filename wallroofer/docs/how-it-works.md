@@ -1,6 +1,8 @@
-# How wallroofer works, and how it differs from roofer
+# How wallroofer, roader and landcoverer work
 
-## Why use it instead of roofer?
+wallroofer makes buildings, roader makes roads and terrain, and landcoverer makes plants, ground and water. All three write tiles on the same grid. For running them, see [usage](usage.md).
+
+## Why use wallroofer instead of roofer?
 
 Roofer makes accurate, plain building models for mapping. It works best with a dense point cloud. If you have tried it with sparse data, you may have seen missing buildings, ragged roof parts, or towers where a tree reaches over a roof. And its models have no windows, doors or textures.
 
@@ -20,7 +22,7 @@ wallroofer aims at something else: buildings that look right when you walk or fl
 
 **Use roofer when** you need measured geometry: volumes, solar analysis, city models with standard levels of detail, or complex roofs from dense lidar. wallroofer simplifies small roof details away and invents its walls.
 
-## Step by step
+## wallroofer step by step
 
 1. **Collect the points of each building.** Building points inside the footprint give the roof. Ground points around it give the ground height. On a slope the uphill side counts, so doors and windows are not buried, and the plinth reaches down to the lowest ground.
 
@@ -63,7 +65,7 @@ wallroofer aims at something else: buildings that look right when you walk or fl
 
 8. **Write the tiles.** A building goes whole into the tile that contains its centre.
 
-## What is measured and what is guessed
+### What wallroofer measures and guesses
 
 | Comes from data | Assumed |
 |---|---|
@@ -73,7 +75,7 @@ wallroofer aims at something else: buildings that look right when you walk or fl
 
 In five 150 m test tiles in Otaniemi (47 buildings), 94% of the building points were within 0.3 m of the fitted roof. Four of the buildings had too few points and got an assumed roof.
 
-## Known limits
+### wallroofer's known limits
 
 - Building age is not known, so a style can be from the wrong decade. Neighbouring buildings of the same type look alike.
 - Small roof details such as dormers and ventilation rooms are often left out.
@@ -81,7 +83,88 @@ In five 150 m test tiles in Otaniemi (47 buildings), 94% of the building points 
 - A roof measured less than 2.2 m above the ground is lifted to that height. The report counts these as `roofs_lifted`.
 - Courtyards are kept, but a footprint made of several separate polygons keeps only its largest one.
 
+## roader step by step
+
+roader makes roads, sidewalks, kerbs, parking areas, bridges and the terrain. The map lines say where a road is, the orthophoto how wide it is and what it is made of, and the point cloud how high it lies.
+
+1. **Edges.** The photo is compared with the colours along the map lines, and each side of a road is followed as one smooth line. Where trees, shadows or cars hide the edge, the visible part continues. Where nothing is visible, the map class gives the width.
+
+2. **Sidewalks.** A sidewalk is made where the photo shows a paler strip along the road, or where a footpath line touches the road. The strip must lead to a footpath somewhere, and there must be no separate footpath next to it. Otherwise it is a worn road edge. On collector roads only the map lines count. If there is grass between them, the footpath stays separate and is not raised.
+
+3. **Islands and slip lanes.** Grass inside a road area is cut out as an island or a median. Near junctions, asphalt that the map lines leave out is added to the road.
+
+4. **Parking areas and yards.** Open hard surfaces beside a road become parking areas or paved yards. The map says where a parking area is, and the photo gives its shape.
+
+5. **Surface.** The highest road classes are always asphalt. For the others the warmth of the colour in the photo decides between asphalt and gravel.
+
+6. **Heights.** All roads are solved together from the ground points, so that they are smooth along their length and meet at junctions. A road under a bridge that has no points of its own gets the usual clearance.
+
+7. **Bridges.** A bridge is made where a map line is marked as running above another road. The deck, side walls, railings and columns are assumed from the style of the road.
+
+8. **Terrain.** The road areas are cut out of the terrain, and the terrain shares its edge points with them. It can't come through the road, and there is no gap. With sea areas, the ground under the sea is flat, 1.5 m below zero.
+
+9. **Write the tiles.** The photo is studied for the whole area on every run, so a road looks the same on both sides of a tile border.
+
+### What roader measures and guesses
+
+| Comes from data | Assumed |
+|---|---|
+| Where roads run, visible edges, heights where there are ground points, visible sidewalks and grass islands, asphalt or gravel | Hidden edges, height and width of kerbs, the structure of bridges |
+
+`roads_report.gpkg` gives the source and a confidence from 0 to 1 for each fact.
+
+### roader's known limits
+
+- The photo can't show kerbs. Their height and width come from the styles.
+- A pale strip on asphalt can be mistaken for a sidewalk, and a sidewalk as dark as the road is not found.
+- Paved traffic islands look like the road and are not found, only grass ones.
+- Parking areas under trees or in deep shadow come out too small.
+- The photo and the point cloud can be from different years. Something that was demolished in between can come out as a paved yard.
+- There are no road markings or zebra crossings yet.
+
+## landcoverer step by step
+
+landcoverer makes everything on the ground that is not a building or a road: trees, forests, bushes, reeds, flowers, the ground itself, water and sports fields. The photos are only read. No photo ends up as a texture.
+
+1. **Read the whole area.** Photos, points and maps are put on a grid of 1 m cells. This is done for the whole area on every run, so that neighbouring tiles agree.
+
+2. **Leave out what is built.** Only the footprints decide what is a building. Where high points lie in an even plane without a footprint, the point cloud shows a roof that does not belong to the model, often a newer building. The cloud is ignored there, and the summer photo decides what grew on the site.
+
+3. **Find the canopy.** Vegetation points 3 to 38 m above the ground are trees. Where the photo shows bright, colourless ground, the photo wins and there is no tree.
+
+4. **Tell forests from single trees.** A closed canopy of at least 1,500 m² that is wider than about 14 m is a forest. Everything else is single trees, each at its own top with its own height and crown. Forests are cut into areas where the species or the undergrowth change.
+
+5. **Fill the forests.** Each area has a density, a height and shares of species, and the trees are spread inside it. The point cloud shows only some of the tree tops, so the number of tops is multiplied by 2.9.
+
+6. **Choose species.** A crown that is bright in the infrared photo before the leaves come out is evergreen. The rest is a guess from the size, the crown and the place: alders by the shore, pines on rock, fruit trees near houses.
+
+7. **Add low plants.** Saplings and bushes go in wild forests: the more closed the trees and the less is built or paved nearby, the more there are. Parks and yards get bushes where the point cloud has something low that is green in the photo. Reeds grow where the sea areas of the map look green, and tall grass and flowers in meadows.
+
+8. **Choose the ground.** Each place gets one of ten kinds of ground, such as lawn, worn grass, forest floor, meadow, rock or sand, from the map, the photo and the trees.
+
+9. **Add what is drawn by hand** in the features file: sports fields, piers, hedges, flower beds and so on.
+
+10. **Write the tiles.** Plants stand on roader's terrain. Where roader has no tile, the ground points give the height.
+
+### What landcoverer measures and guesses
+
+| Comes from data | Assumed |
+|---|---|
+| Places and heights of single trees, density and height of forests, evergreen or not, kinds of ground, water | Species apart from evergreen or not, places of trees inside a forest, undergrowth |
+
+`species_confidence` in the report says how sure the species of a single tree is.
+
+### landcoverer's known limits
+
+- In the Otaniemi data the infrared photo is from 2009, the point cloud from 2008 and the summer photo from 2005. A tree that was cut in between is missing, and one planted after 2005 is left out only where the photo shows open ground.
+- With about one vegetation point on 4 square metres, small trees can be missing and crowns are rough.
+- Without an infrared photo every tree becomes deciduous.
+- The features file covers only what has been drawn into it.
+- In roader tiles made without `sea-source`, spots of ground can show through the water.
+
 ## How the code is organised
+
+### wallroofer
 
 wallroofer is a separate Python program in the [wallroofer](..) folder. It does not use roofer's C++ code, which is still in this repository unchanged. The roof fitting is a new method that builds on the simple roof shapes of [historical_city_model](https://github.com/saabismi/historical_city_model).
 
@@ -92,6 +175,9 @@ wallroofer is a separate Python program in the [wallroofer](..) folder. It does 
 | `site.py` | Style choice, front, walls and roof of a real building |
 | `tower.py` | Water towers |
 | `parking.py` | Parking garages with an open top deck |
+| `domes.py` | Domes |
+| `doors.py` | Doors of the right period |
+| `extras.py` | Chimneys, canopies and other things added by hand |
 | `geometry.py` | Geometry of windows, balconies and other details |
 | `georef.py` | Placing your own models with control points, and fitting them to the terrain |
 | `scans.py` | Which buildings are under a scan or an own model |
@@ -99,3 +185,41 @@ wallroofer is a separate Python program in the [wallroofer](..) folder. It does 
 | `data/` | Styles, rules and textures |
 
 To run the tests: `python -m pytest wallroofer/tests`
+
+### roader
+
+roader is in the [roader](../../roader) folder.
+
+| File | Task |
+|---|---|
+| `cli.py` | The `roader` command: reads the data, runs the steps, writes the results |
+| `photo.py` | What the orthophoto shows: asphalt, gravel, trees and shadow |
+| `network.py` | Road lines joined into long, smooth chains |
+| `edges.py` | Edges of roads and sidewalks |
+| `refine.py` | Islands, medians and slip lanes |
+| `roads.py` | Widths, surfaces, sidewalks, heights and crossings of all roads |
+| `shapes.py` | Areas of lanes, sidewalks, kerbs and parking |
+| `heights.py` | Heights of roads and ground |
+| `tiles.py`, `mesh.py`, `gltf.py` | Building and writing a tile |
+| `qgis.py` | The report |
+| `data/` | Styles and textures |
+
+To run the tests: `python -m pytest roader/tests`
+
+### landcoverer
+
+landcoverer is in the [landcoverer](../../landcoverer) folder.
+
+| File | Task |
+|---|---|
+| `cli.py` | The `landcoverer` command: reads the data, runs the steps, writes the results |
+| `sources.py` | Reading photos, point clouds, maps and roader's tiles |
+| `survey.py` | What grows and lies where |
+| `plants.py` | The place of every plant |
+| `features.py` | Things drawn on the map |
+| `library.py` | Plant models and textures |
+| `tiles.py`, `mesh.py`, `gltf.py`, `grid.py` | Building and writing a tile |
+| `qgis.py` | The report |
+| `data/` | Species, kinds of ground, models and textures |
+
+To run the tests: `python -m pytest landcoverer/tests`

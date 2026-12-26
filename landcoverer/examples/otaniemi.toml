@@ -16,7 +16,7 @@ viewer-species = "../Godot_projects/tapio-ota-viewer/tiles/species"            #
 [output]
 manifest = "../Godot_projects/tapio-ota-viewer/tiles/manifest.json"            # the tile grid; not changed
 map-origin = [379373, 6673956]                                                 # crs x and crs y of the Blender scene
-plants = "instanced"                                                           # or "linked" or "realized", see docs/usage.md
+plants = "instanced"                                                           # or "linked" or "realized", see wallroofer/docs/usage.md
 format = "gltf"                                                                # or "glb"
 
 [amounts]                                                                      # 1 = as read, 0 = none, 2 = twice as many
