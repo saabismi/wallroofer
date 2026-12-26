@@ -12,7 +12,8 @@ STIFF = 3000.0          # how evenly a road rises and falls; larger is smoother
 NOISE = 0.12            # metres, usual scatter of ground points on a road
 SHORE = 8.0             # metres from the nearest ground point, where low ground is taken for sea
 SEA = 1.2               # metres above sea level, highest ground that can turn into sea
-LOST = 55.0             # metres from any point where the next tile would guess another height; less than the 60 m read around a tile
+AROUND = 200.0          # metres of ground read around a tile, so that neighbours see the same triangles
+SPARSE, LOST = 15.0, 30.0           # metres to the nearest point: up to the first the ground is measured, from the second it is a guess
 SEABED = -1.5           # metres; height of the flat ground under the sea
 BANK = 4.0              # metres from the shoreline to the flat bottom
 BLEND = 2.0             # metres; how far neighbouring stations influence a point
@@ -88,7 +89,7 @@ class Ground:
 
     def __init__(self, points, area, step=1.0, tree=None, sea=None):
         x0, y0, x1, y1 = area
-        near = points[(points[:, 0] > x0 - 60) & (points[:, 0] < x1 + 60) & (points[:, 1] > y0 - 60) & (points[:, 1] < y1 + 60)]
+        near = points[np.all((points[:, :2] > (x0 - AROUND, y0 - AROUND)) & (points[:, :2] < (x1 + AROUND, y1 + AROUND)), 1)]
         self.zero = np.floor(points[:, :2].min(0))        # small numbers: triangles come out the same in every tile
         self.tin = LinearNDInterpolator(near[:, :2] - self.zero, near[:, 2]) if len(near) > 3 else lambda at: np.full(len(at), np.nan)
         self.points, self.tree = points, tree or cKDTree(points[:, :2])
@@ -101,9 +102,14 @@ class Ground:
 
     def __call__(self, at):
         z = self.tin(at - self.zero)
-        gap = np.isnan(z) | (self.tree.query(at, distance_upper_bound=LOST)[0] > LOST)
-        if gap.any():
-            z[gap] = self.points[self.tree.query(at[gap])[1], 2]
+        far = self.tree.query(at, distance_upper_bound=60)[0]
+        trust = np.where(np.isnan(z), 0, np.clip((LOST - far) / (LOST - SPARSE), 0, 1))       # long triangles differ from tile to tile
+        gap = trust < 1
+        if gap.any():                                      # what the nearest points say, wherever they are
+            d, i = self.tree.query(at[gap], k=min(16, len(self.points)))
+            w = 1 / np.maximum(d.reshape(gap.sum(), -1), 0.1) ** 2
+            guess = (w * self.points[i, 2].reshape(w.shape)).sum(1) / w.sum(1)
+            z[gap] = guess + trust[gap] * (np.nan_to_num(z[gap]) - guess)
         if self.sea is not None:                           # the shoreline is known
             shapely.prepare(self.sea)
             wet = shapely.contains_xy(self.sea, *at.T)
