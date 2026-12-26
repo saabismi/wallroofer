@@ -26,3 +26,12 @@ save("granite_red", (166, 98, 78), [speckle()], joint)
 save("granite_grey", (150, 148, 144), [speckle()], joint)
 save("concrete", (156, 154, 148), [3 * noise(0.7) + 5 * noise(12)])
 save("railing_steel", (118, 124, 126), [2 * noise(1.0)])
+brick = np.zeros((N, N), bool)                           # paving stones of 10 x 20 cm, the texture covers 1.2 m
+for row in range(12):
+    y = int(round(row * N / 12))
+    brick[y:y + 1] = True
+    for k in range(6):
+        brick[y:int(round((row + 1) * N / 12)), int(round(((k + 0.5 * (row % 2)) * N / 6) % N))] = True
+save("paving_grey", (158, 153, 143), [4 * noise(0.8) + 4 * noise(6)], brick)
+save("marking_white", (222, 222, 214), [5 * noise(0.8) + 5 * noise(5)])
+save("marking_yellow", (214, 170, 58), [5 * noise(0.8) + 5 * noise(5)])

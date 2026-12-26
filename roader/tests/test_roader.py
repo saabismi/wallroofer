@@ -8,7 +8,7 @@ import pytest
 import rasterio
 import shapely
 
-from roader import cli, gltf, refine, shapes
+from roader import cli, gltf, islands, marks, network, refine, shapes
 
 SIZE, X0, Y0 = 300, 1000.0, 2000.0
 
@@ -42,6 +42,9 @@ def place(tmp_path_factory):
     side, yard = (np.abs(gx - 1200) < 3) & (gy > 2075), (np.abs(gx - 1225) < 22) & (np.abs(gy - 2180) < 15)
     for where in (path, side, yard, street):
         photo[:, where] = np.array((118, 120, 122))[:, None]
+    zebra = (np.abs(gx - 1150) < 1.5) & street & ((gy - 2075.25) % 1 < 0.5)
+    centre = (np.abs(gy - 2075) < 0.1) & (gx > 1155) & ((gx % 4) < 1)
+    photo[:, zebra | centre] = 215
     photo = np.clip(photo + rng.normal(0, 4, photo.shape), 0, 255).astype("uint8")
     with rasterio.open(folder / "photo.tif", "w", driver="GTiff", width=n, height=n, count=3, dtype="uint8", crs="EPSG:3067",
                        transform=rasterio.transform.from_origin(X0, Y0 + SIZE, 0.2, 0.2)) as f:
@@ -190,3 +193,30 @@ def test_a_second_cloud_fills_the_holes_of_the_first(tmp_path):
     p = cli.read_points([first, cloud("b.las", 2.0, lambda x, y: x > -1)], {2}, (0, 0, 100, 100))[2]
     assert set(p[(p[:, 0] > 66) & (p[:, 1] > 66), 2]) == {2.0} and (p[p[:, 1] < 15, 2] == 2).sum() == 1500
     assert set(p[(p[:, 0] < 50) & (p[:, 1] > 40), 2]) == {1.0}
+
+
+def test_crossing_and_centre_line_are_painted(result):
+    paint = layer(result[0], "markings")
+    zebra = paint[paint.kind == "zebra crossing"]
+    assert len(zebra) == 1 and zebra.source.iloc[0] == "photo"
+    assert abs(zebra.geometry.iloc[0].centroid.x - 1150) < 0.6 and 2 < zebra.geometry.iloc[0].bounds[2] - zebra.geometry.iloc[0].bounds[0] < 5
+    names = [m["name"] for m in json.loads((result[0] / "tiles" / "t01_00_structures.gltf").read_text(encoding="utf-8"))["materials"]]
+    assert "marking_white" in names
+    lines = paint[paint.kind == "lines"].union_all()
+    assert abs(lines.intersection(shapely.box(1160, 2000, 1190, 2100)).centroid.y - 2075) < 0.3
+    assert lines.distance(shapely.Point(1150, 2075)) > 1.4                             # kept clear of the crossing
+
+
+def test_marks_can_be_left_out(place, tmp_path):
+    go(place, tmp_path / "out", "--no-marks", "--tile", "1_0")
+    assert not list((tmp_path / "out" / "tiles").glob("*structures*")) or "marking_white" not in (tmp_path / "out" / "tiles" / "t01_00_structures.gltf").read_text(encoding="utf-8")
+
+
+def test_a_median_is_opened_at_a_crossing():
+    line = np.column_stack((np.arange(101.0), np.zeros(101)))
+    road = network.Chain.__new__(network.Chain)
+    road.xy, road.side = line, np.tile((0.0, 1.0), (101, 1))
+    type(road).__len__ = getattr(type(road), "__len__", lambda self: len(self.xy))
+    crossing = marks.Crossing(0, 50.0, 0.0, 3.0, [(-3.0, 3.0, 0.0)], 9.0, "photo")
+    left = shapely.get_parts(islands.opened(shapely.box(10, 4, 90, 7), [road], [crossing]))
+    assert len(left) == 2 and abs(left[0].distance(left[1]) - 3) < 0.01

@@ -5,6 +5,7 @@ from rasterio import features
 from rasterio.enums import Resampling
 from rasterio.transform import from_origin
 from scipy.ndimage import gaussian_filter, map_coordinates, uniform_filter
+from shapely import union_all
 
 STEP = 0.4              # metres; two pixels of a 0.2 m photo, which removes most of its noise
 BINS = (48, 48)         # brightness, greenness
@@ -48,6 +49,16 @@ class Photo:
         if g.is_empty:
             return np.zeros(self.light.shape, bool)
         return features.rasterize([g], self.light.shape, transform=self.transform).astype(bool)
+
+    def cut(self, *shapes):
+        """The part of the layers around some geometries, and a mask in it for each of them."""
+        rows, cols = self.light.shape
+        x0, y0, x1, y1 = union_all(shapes).bounds
+        r0, c0 = max(0, int((self.origin[1] - y1) / self.pixel[1])), max(0, int((x0 - self.origin[0]) / self.pixel[0]))
+        r1, c1 = min(rows, int((self.origin[1] - y0) / self.pixel[1]) + 2), min(cols, int((x1 - self.origin[0]) / self.pixel[0]) + 2)
+        where = np.s_[min(r0, rows - 1):max(r1, r0 + 1), min(c0, cols - 1):max(c1, c0 + 1)]
+        size, move = self.light[where].shape, self.transform * self.transform.translation(where[1].start, where[0].start)
+        return where, [features.rasterize([g], size, transform=move).astype(bool) if not g.is_empty else np.zeros(size, bool) for g in shapes]
 
     def learn(self, road_points, other_points):
         """Learn from this photo what roads look like: points on road lines against points far from any road.

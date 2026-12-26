@@ -31,5 +31,13 @@
  "underpass": {
   "shape": "U",
   "surface": "concrete"
+ },
+ "lines": {
+  "centre": "always"
+ },
+ "crossings": true,
+ "island": {
+  "kerb": true,
+  "surface": "paving_grey"
  }
 }
