@@ -248,3 +248,32 @@ def test_triangles_keep_holes():
     t, _ = triangles_of(np.array([shapely.box(0, 0, 10, 10).difference(shapely.box(4, 4, 6, 6))]))
     a, b = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
     assert np.isclose((a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum() / 2, 96)
+
+
+def test_pool_is_level_and_has_a_rim(tmp_path):
+    ring = [(X, Y), (X + 20, Y), (X + 20, Y + 10), (X, Y + 10), (X, Y)]
+    f = tmp_path / "f.geojson"
+    f.write_text(json.dumps(dict(type="FeatureCollection", features=[dict(type="Feature", properties=dict(kind="pool", rim=1.0), geometry=dict(type="Polygon", coordinates=[ring]))])))
+    features = Features([f])
+    features.level(lambda xy: 5 + (np.asarray(xy)[:, 0] - X) * 0.05)              # sloping ground
+    level = features.flats[0]
+    z = level(np.array(ring, float))
+    assert np.ptp(z) == 0 and z[0] >= 5.9                                          # one height, not under the ground inside
+    assert np.isclose(level.area.area, 22 * 12) and features.no_plants
+
+
+def test_autumn_photo_tells_reeds_from_water():
+    r = Raster((X, Y, X + 150, Y + 150), 1.0)
+    maps = {k: [] for k in ("field", "meadow", "park", "sports", "rock", "sand", "mire", "lake", "wide_stream")}
+    summer, infrared, autumn = (np.zeros((3, *r.shape), "f4") for _ in range(3))
+    summer[:] = np.array((60, 80, 55))[:, None, None]                              # the summer photo shows green everywhere
+    infrared[:] = np.array((90, 60, 60))[:, None, None]
+    autumn[:] = np.array((40, 48, 70))[:, None, None]                              # dark blue: open water
+    autumn[:, :, 60:80] = np.array((150, 125, 90))[:, None, None]                  # dead reeds
+    seen = np.ones(r.shape, bool)
+    points = np.column_stack((np.random.default_rng(0).uniform((X, Y), (X + 150, Y + 150), (500, 2)), np.zeros(500), np.full(500, 2)))
+    sea = np.array([shapely.box(X, Y, X + 150, Y + 150)])
+    make = lambda **k: Survey(r.bounds, points, (summer, seen), (infrared, seen), [], np.zeros(r.shape, bool), maps, sea, lambda xy: np.zeros(len(xy)), (3,), (1,), **k)
+    before, after = make(), make(autumn=(autumn, seen))
+    assert before.reeds[40:60, 20:50].mean() > 0.9
+    assert after.reeds[40:60, 63:77].all() and not after.reeds[40:60, 20:50].any() and after.open_water[40:60, 20:50].all()

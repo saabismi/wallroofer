@@ -15,7 +15,7 @@ log = logging.getLogger("landcoverer")
 
 KINDS = dict(track="lanes radius straight lane_width angle material", court="sport length width angle material margin goals net", surface="material radius lift angle",
              fence="height", terrace="steps depth rise", pier="width height", hedge="height width species", bed="plants height ground width", ground="ground",
-             stones="density size", tree="species height", no_trees="", playground="angle", allotment="")
+             stones="density size", tree="species height", no_trees="", playground="angle", allotment="", pool="rim", cleared="ground")
 LINE = 0.05             # metres, half the width of a painted line is half of this
 
 
@@ -103,6 +103,8 @@ class Feature:
             return self.shape.buffer(self.get("width", 2.0) / 2, cap_style="flat")
         if k in ("hedge", "bed") and self.shape.geom_type == "LineString":
             return self.shape.buffer(self.get("width", 1.0) / 2, cap_style="flat")
+        if k == "pool":
+            return self.shape.buffer(self.get("rim", 0.6), join_style="mitre")
         if k == "terrace":
             return self.shape.buffer(self.get("steps", 5) * self.get("depth", 0.8), single_sided=True)
         return self.shape if self.shape.area else shapely.Polygon()
@@ -129,16 +131,27 @@ class Flat:
         return self.row(xy) @ self.plane
 
 
+class Level:
+    """A pool: one height for all of it."""
+
+    def __init__(self, area, height):
+        self.area, self.height = area, height
+
+    def __call__(self, xy):
+        return np.full(len(xy), self.height)
+
+
 class Features:
-    def __init__(self, path=None):
+    def __init__(self, paths=None):
         self.all, self.flats = [], []
-        if path:
+        for path in [paths] if isinstance(paths, (str, Path)) else paths or ():
             d = json.loads(Path(path).read_text(encoding="utf-8"))
             for i, f in enumerate(d["features"]):
                 p = {k: json.loads(v) if isinstance(v, str) and v[:1] in "{[" else v for k, v in f["properties"].items() if v is not None}
                 kind, name = p.pop("kind", None), p.pop("name", None) or f"feature {i + 1}"
                 for g in shapely.get_parts(shapely.from_geojson(json.dumps(f["geometry"]))):
                     self.all.append(Feature(kind, shapely.force_2d(g), p, name))
+        if self.all:
             log.info("%d features", len(self.all))
 
     def level(self, base):
@@ -148,13 +161,17 @@ class Features:
             mine = [f for f in parts if area.contains(f.area.representative_point())]
             if any(f.kind != "surface" for f in mine):
                 self.flats.append(Flat(shapely.union_all([f.area for f in mine]), base))
+        for f in self.of("pool"):
+            # as high as the lowest part of its edge, but never under the ground that the sparse cloud has there
+            edge, inside = (base(shapely.get_coordinates(shapely.segmentize(g, 1.0))) for g in (f.area.exterior, f.shape.buffer(-1.5).union(f.shape.representative_point())))
+            self.flats.append(Level(f.area, float(max(np.percentile(edge, 20), inside.max())) + 0.02))
 
     def of(self, *kinds):
         return [f for f in self.all if f.kind in kinds]
 
     @property
     def no_plants(self):
-        return [f.area for f in self.of("track", "court", "surface", "terrace", "pier", "hedge", "bed", "playground", "allotment", "stones")]
+        return [f.area for f in self.of("track", "court", "surface", "terrace", "pier", "hedge", "bed", "playground", "allotment", "stones", "pool", "cleared")]
 
     @property
     def no_trees(self):
@@ -168,7 +185,8 @@ class Features:
         """[(area, kind of ground)] that replaces what was read from the photos."""
         out = [(f.shape, f.get("ground", "lawn")) for f in self.of("ground")]
         out += [(f.area, f.get("ground", "soil")) for f in self.of("bed")] + [(f.area, "soil") for f in self.of("allotment", "hedge")]
-        return out + [(f.area, "sand") for f in self.of("playground")]
+        out += [(f.shape, f.get("ground", "worn")) for f in self.of("cleared")]
+        return out + [(f.area, "sand") for f in self.of("playground", "pool")]
 
     # ---- plants
     def plants(self, raster, spread):
@@ -216,9 +234,9 @@ class Features:
         self.now = None
         inside = lambda p: box.contains(shapely.Point(p[:2]))
         for f in self.all:
-            if f.kind in ("bed", "ground", "tree", "no_trees", "stones", "allotment", "hedge") or not f.area.union(f.shape).intersects(near):
+            if f.kind in ("bed", "ground", "tree", "no_trees", "stones", "allotment", "hedge", "cleared") or not f.area.union(f.shape).intersects(near):
                 continue
-            self.now = next((v for v in self.flats if f.kind in ("track", "court", "surface") and v.area.buffer(0.1).contains(f.area.representative_point())), None)
+            self.now = next((v for v in self.flats if f.kind in ("track", "court", "surface", "pool") and v.area.buffer(0.1).contains(f.area.representative_point())), None)
             getattr(self, "_" + f.kind)(f, mesh, box, ground, height, inside, water_level)
 
         for flat in self.flats:
@@ -241,6 +259,10 @@ class Features:
 
     def _surface(self, f, mesh, box, ground, *_):
         mesh.drape(f.get("material", "concrete"), f.area.intersection(box), ground, f.get("lift", 0.03), f.turn, self.now)
+
+    def _pool(self, f, mesh, box, ground, *_):
+        mesh.drape("water", f.shape.intersection(box), ground, 0.0, f.turn, self.now)
+        mesh.drape("concrete", f.area.difference(f.shape).intersection(box), ground, 0.045, f.turn, self.now)
 
     def _track(self, f, mesh, box, ground, *_):
         r, n, w = f.get("radius", 36.5), f.get("lanes", 6), f.get("lane_width", 1.22)

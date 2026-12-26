@@ -20,9 +20,9 @@ from .tiles import Tiles, ground_map, save_picture
 
 log = logging.getLogger("landcoverer")
 USAGE = "landcoverer [options] -c <config-file> <output-directory>"
-FILES = ("pointcloud", "orthophoto", "infrared", "building_source", "sea_source", "terrain_tiles", "features", "scans", "viewer_species", "manifest", "library")
+FILES = ("pointcloud", "orthophoto", "infrared", "autumn", "building_source", "sea_source", "terrain_tiles", "scans", "viewer_species", "manifest", "library")
 DEFAULTS = dict(grnd_class=2, veg_class=[3, 4, 5], low_class=[1], plants="instanced", format="gltf", water_level=0.5, forest_density=1.0, undergrowth=1.0, reeds=1.0, meadow=1.0,
-                viewer_path="res://tiles/species/")
+                viewer_path="res://tiles/species/", autumn_sun=[164, 12.5])
 NEEDED = ("pointcloud", "orthophoto", "terrain_tiles", "manifest", "map_origin", "output_directory")
 
 
@@ -35,11 +35,13 @@ def parser():
     g.add_argument("--pointcloud", help="LAS or LAZ file or folder with ground and vegetation points")
     g.add_argument("--orthophoto", help="colour photo, or a folder of them")
     g.add_argument("--infrared", help="false colour photo without leaves: infrared, red, green")
+    g.add_argument("--autumn", help="colour photo map from late autumn, without leaves; tells evergreens, reeds and uncut grass apart")
+    g.add_argument("--autumn-sun", nargs=2, type=float, metavar=("AZIMUTH", "HEIGHT"), help="where the sun was in the autumn photo, degrees; default 164 12.5")
     g.add_argument("--building-source", help="building footprints")
     g.add_argument("--map-source", nargs="+", help="MTK files: parks, meadows, rock, fields")
     g.add_argument("--sea-source", help="the sea as areas")
     g.add_argument("--terrain-tiles", help="roader's tiles folder; plants stand on its ground")
-    g.add_argument("--features", help="GeoJSON with sports fields, flower beds, piers and so on")
+    g.add_argument("--features", nargs="+", help="GeoJSON files with sports fields, flower beds, piers and so on")
     g.add_argument("--scans", help="the viewer's models.json; plants under a scan are kept apart so that the viewer can hide them")
     g.add_argument("--viewer-species", help="the viewer's tiles/species folder with its own plant models")
     g.add_argument("--grnd-class", type=int)
@@ -53,8 +55,8 @@ def parser():
     return p
 
 
-def settings(argv):
-    """Command line on top of the config file on top of the defaults."""
+def settings(argv, check=None):
+    """Command line on top of the config file on top of the defaults. `check` names the files that must exist, if not all."""
     p = parser()
     a = vars(p.parse_args(argv))
     s = dict(DEFAULTS)
@@ -75,8 +77,9 @@ def settings(argv):
         if not s.get(key):
             p.error(f"no {key.replace('_', '-')} given")
     s["map_source"] = [s["map_source"]] if isinstance(s.get("map_source"), str) else s.get("map_source") or []
-    for key, path in [(k, s[k]) for k in FILES if s.get(k)] + [("map_source", v) for v in s["map_source"]]:
-        if not Path(path).exists():
+    s["features"] = [s["features"]] if isinstance(s.get("features"), str) else s.get("features") or []
+    for key, path in [(k, s[k]) for k in FILES if s.get(k)] + [(k, v) for k in ("map_source", "features") for v in s[k]]:
+        if (check is None or key in check) and not Path(path).exists():
             p.error(f"{key.replace('_', '-')}: {path} does not exist")
     for key, allowed in (("plants", ("instanced", "linked", "realized")), ("format", ("gltf", "glb"))):
         if s[key] not in allowed:
@@ -114,13 +117,14 @@ def run(s):
     infrared = sources.photo(s["infrared"], raster) if s.get("infrared") else (np.zeros((3, *raster.shape), "f4"), np.zeros(raster.shape, bool))
     if not s.get("infrared"):
         log.warning("no infrared photo: evergreen trees can't be told apart, all trees become deciduous")
+    autumn = sources.photo(s["autumn"], raster) if s.get("autumn") else None
     terrain = sources.Terrain(s["terrain_tiles"], grid)
     buildings = sources.shapes(s.get("building_source"), raster.bounds)
     maps = sources.terrain_map(s["map_source"], raster.bounds)
     sea = sources.shapes(s.get("sea_source"), raster.bounds)
     log.info("photos and maps read %s", clock())
 
-    survey = Survey(raster.bounds, points, photo, infrared, buildings, terrain.paved(raster), maps, sea, base, s["veg_class"], s["low_class"])
+    survey = Survey(raster.bounds, points, photo, infrared, buildings, terrain.paved(raster), maps, sea, base, s["veg_class"], s["low_class"], autumn, s["autumn_sun"])
     del points
     areas = Areas(survey, out / "areas")
     planter = Planter(survey, areas, features, s["water_level"], s)

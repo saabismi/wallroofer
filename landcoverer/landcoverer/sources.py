@@ -151,12 +151,8 @@ class Terrain:
 
     def paved(self, raster):
         """Cells with a road, a path, a parking area or a kerb, from the tiles that exist."""
-        out = np.zeros(raster.shape, bool)
-        for name in self.tiles:
-            t = self.flat(self.triangles(tuple(map(int, name.split("_"))), ("paved", "unpaved", "structures")))
-            if len(t):
-                out |= raster.paint(shapely.polygons(t[..., :2]), touched=False)
-        return out
+        many = [self.flat(self.triangles(tuple(map(int, name.split("_"))), ("paved", "unpaved", "structures"))) for name in self.tiles]
+        return raster.paint(shapely.polygons(np.concatenate([t[..., :2] for t in many]))) if any(map(len, many)) else np.zeros(raster.shape, bool)
 
     def height(self, key, points, base):
         """Heights at points from the surface that is drawn there. `base` answers where the tile has no triangle."""

@@ -7,7 +7,7 @@ import logging
 
 import numpy as np
 import shapely
-from rasterio.features import shapes as outlines
+from rasterio.features import rasterize, shapes as outlines
 from scipy import ndimage
 from scipy.spatial import cKDTree
 
@@ -22,6 +22,8 @@ NARROW = 7.0            # metres; half the width of the narrowest forest, so tha
 EVERGREEN = 0.20        # infrared index of a crown in the leafless photo
 WATER = -0.06           # infrared index below which something in the sea is open water
 SITE = 40              # metres; so far around a newer building trees may have been felled for it
+DRY = 0.08              # warmth of dead reeds and uncut grass in the autumn photo
+SMALL_BED = 30          # square metres; smaller patches in the sea are boats and buoys
 NOT_ROOF = (2, 7, 9, 10)     # classes that are never a roof: ground, noise, water, bridge
 GROUND = dict(deciduous=1, conifer=2, worn=3, lawn=4, meadow=5, rock=6, moss=7, sand=8, reeds=9, soil=10)
 
@@ -93,7 +95,7 @@ def roofs(r, points):
 class Survey:
     """All of it is made for the whole area at once, so that neighbouring tiles agree."""
 
-    def __init__(self, bounds, points, photo, infrared, buildings, paved, maps, sea, ground, veg_classes, low_classes):
+    def __init__(self, bounds, points, photo, infrared, buildings, paved, maps, sea, ground, veg_classes, low_classes, autumn=None, sun=(164, 12.5)):
         self.raster = r = Raster(bounds, 1.0)
         self.maps, self.ground = maps, ground
         self.built = r.paint(shapely.buffer(buildings, 1.0)) if len(buildings) else np.zeros(r.shape, bool)
@@ -108,6 +110,7 @@ class Survey:
         n, red = self.infrared[:2]
         self.index = np.where(self.infrared_seen, (n - red) / (n + red + 1), 0)
         self.measure(points, veg_classes, low_classes)
+        self.autumn(autumn, sun)
         self.coast = ndimage.distance_transform_edt(~self.sea) < 35 if self.sea.any() else np.zeros(r.shape, bool)
         self.water()
         self.forests()
@@ -144,6 +147,36 @@ class Survey:
         self.low[walls | self.hard | grown(self.canopy > 0, 1)] = 0
         self.evergreen = ndimage.percentile_filter(ndimage.gaussian_filter(self.index.astype("f4"), 0.7), 80, footprint=disk(2))
 
+    def autumn(self, photo, sun):
+        """What a photo from late autumn tells: leafless trees, dead reeds and cut grass look different there.
+
+        The sun is low, so only what is not in the shade of trees and houses counts.
+        """
+        r = self.raster
+        self.clear = np.zeros(r.shape, bool)
+        self.leafy = self.dry = self.late_light = np.zeros(r.shape, "f4")
+        if photo is None or not photo[1].any():
+            return
+        colours, seen = photo
+        share = ndimage.gaussian_filter(seen.astype("f4"), 1.2)
+        red, green, blue = (ndimage.gaussian_filter(np.where(seen, c, 0), 1.2) / np.maximum(share, 0.05) for c in colours)
+        total = red + green + blue + 1
+        self.leafy, self.dry, self.late_light = (2 * green - red - blue) / total, (red - blue) / total, total / 3
+        high = np.maximum(self.canopy, self.built * 9.0)
+        east, north = np.sin(np.radians(sun[0])), np.cos(np.radians(sun[0]))
+        shade = np.zeros(r.shape, bool)
+        for d in np.arange(4, 70, 3):
+            i, j = int(round(-d * north / r.cell)), int(round(d * east / r.cell))
+            toward = np.zeros_like(high)                                 # the height of what stands d metres towards the sun
+            a, b = (slice(max(0, -k), min(n, n - k)) for k, n in zip((i, j), r.shape))
+            c, e = (slice(max(0, k), min(n, n + k)) for k, n in zip((i, j), r.shape))
+            toward[a, b] = high[c, e]
+            shade |= toward > high + d * np.tan(np.radians(sun[1])) + 2
+        self.clear = (share > 0.3) & ~shade
+        sure = self.clear & (self.late_light > 30)
+        read = 0.15 + 2.5 * self.leafy                                   # on the scale of the infrared index
+        self.evergreen = np.where(sure, np.where(self.infrared_seen, 0.35 * self.evergreen + 0.65 * read, read), self.evergreen).astype("f4")
+
     def trees_before(self):
         """Trees that the photo shows on and around the site of a newer building, where the cloud has them felled already.
 
@@ -173,7 +206,13 @@ class Survey:
         wet = self.index < WATER if self.infrared_seen.any() else np.zeros(self.raster.shape, bool)
         plain = np.sqrt(np.maximum(mean(self.light**2, 2) - mean(self.light, 2)**2, 0)) < 3.5
         self.open_water = self.sea & (mean(wet, 1) > 0.5 if self.infrared_seen.any() else plain)
-        self.reeds = opened(near & self.sea & ~self.open_water & (mean(self.green, 1) > 0.10), 1.5)
+        reeds = ~self.open_water & (mean(self.green, 1) > 0.10)
+        dead = self.clear & (self.dry > DRY) & (self.late_light > 45)
+        blue = self.clear & (self.dry < -0.13) & (self.late_light < 75)          # open water in November
+        self.open_water |= self.sea & blue
+        reeds = (reeds & ~blue) | dead
+        self.reeds = large(opened(near & self.sea & reeds, 1.5), SMALL_BED)
+        self.open_water &= ~self.reeds
         self.reeds &= ~grown(self.canopy > TREE, 1)
 
     # ---- trees
@@ -200,16 +239,14 @@ class Survey:
         species = np.digitize(ndimage.gaussian_filter(self.share, 6), (0.25, 0.65))
         under = np.digitize(ndimage.gaussian_filter(self.wild, 6), (0.25, 0.7))
         self.areas = []
-        rest = self.forest.copy()
         for code in range(9):
             part = opened(self.forest & (species * 3 + under == code), 4)
             for p in regions(part, r, 700):
                 self.areas.append(smooth_line(p))
-                rest &= ~r.paint([p])
-        done = r.paint(self.areas) if self.areas else np.zeros(r.shape, bool)
-        self.label = np.zeros(r.shape, "i4")
-        for n, p in enumerate(self.areas, 1):
-            self.label[r.paint([p]) & (self.label == 0)] = n
+        # painted from the last to the first, so that the first one wins where two overlap
+        numbered = [(p, n) for n, p in enumerate(self.areas, 1) if not p.is_empty][::-1]
+        self.label = rasterize(numbered, r.shape, transform=r.transform, dtype="int32") if numbered else np.zeros(r.shape, "i4")
+        done = self.label > 0
         # the slivers between them go to the nearest area
         if done.any():
             distance, near = ndimage.distance_transform_edt(self.label == 0, return_indices=True)
@@ -250,6 +287,9 @@ class Survey:
         meadow = r.paint(self.maps["meadow"] + self.maps["field"] + self.maps["mire"])
         far = ndimage.distance_transform_edt(~self.built) > 18
         tall_grass = open_ground & ~shade & far & (rough > 9) & (green > 0.13) & (mean(open_ground, 9) > 0.55) & ~self.park
+        cut = self.clear & (self.leafy > 0.035) & (self.dry < DRY)                 # lawn is still green in November
+        uncut = self.clear & ~self.park & (self.dry > DRY) & (self.late_light > 45) & (green > 0.10)
+        tall_grass = (tall_grass & ~cut) | (open_ground & uncut & ~self.sea & (ndimage.distance_transform_edt(~self.built) > 6))
         meadow |= large(opened(closed(tall_grass, 2), 4), 500)
         out[meadow] = g["meadow"]
         worn = open_ground & (green < 0.135) & (light > 82) & self.seen

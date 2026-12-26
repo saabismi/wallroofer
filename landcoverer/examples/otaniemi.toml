@@ -5,6 +5,7 @@
 pointcloud = "previews/2026-12-25_larger_area/points_2008.laz"                 # needs ground and vegetation points
 orthophoto = "testdata/tapio-ota-orto-2005_pieni.tif"                          # its area is the area that is read
 infrared = "testdata/infrared_2009.tif"                                        # false colour, before the leaves came out
+autumn = "testdata/leafless_2008.tif"                                           # the oblique photos of 6 November 2008 as a map; tells reeds and evergreens
 building-source = "testdata/tapio-ota_rakennukset_kantakartalta.gpkg"
 map-source = ["../../Aineistoa/Paikkatietoa/mtk_maasto_2026_tapiola.gpkg", "../../Aineistoa/Paikkatietoa/mtk_hydrografia.gpkg"]
 sea-source = "testdata/meri_2009.gpkg"                                         # the same outline as roader's
