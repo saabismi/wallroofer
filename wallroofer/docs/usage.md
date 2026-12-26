@@ -139,6 +139,7 @@ landcoverer [options] -c <config-file> <output-directory>
 | `manifest` and `map-origin` | yes | The tile grid |
 | `building-source` | recommended | Footprints. Only they decide what is a building. Where the point cloud has a roof without a footprint, the cloud is ignored and the photo decides what grows there |
 | `infrared` | recommended | A false colour photo from before the leaves came out: what is bright then is evergreen |
+| `autumn` | optional | A colour map made from photos taken after the leaves fell. It tells dead reeds from open water, and evergreen trees better than `infrared` alone. `autumn-sun` is the direction and height of the sun in those photos, in degrees; it is used to find shadows |
 | `map-source` | recommended | MTK files: parks, meadows, fields, bare rock, sand, lakes. The class numbers decide, so any year works |
 | `sea-source` | optional | The sea as areas. Use the same file as in roader |
 | `features` | optional | Sports fields, flower beds and other things [drawn on the map](#draw-things-on-the-map) |
@@ -153,6 +154,12 @@ The whole area is always read first, about half a minute to a minute for Otaniem
 - `realized`: every plant as real geometry in one mesh. The files are large: a tile with 200 trees takes about 60 MB.
 
 `format = "glb"` packs textures and geometry into one file for each tile and class.
+
+[larger_area.toml](../../landcoverer/examples/larger_area.toml) is an example with all of these inputs. If your autumn photos are oblique, `landcoverer/tools/make_leafless_map.py` joins them into one map for `autumn`. It needs a file that says where each photo was taken, like [oblique_2008_cameras.json](../../landcoverer/examples/oblique_2008_cameras.json):
+
+```shell
+python landcoverer/tools/make_leafless_map.py landcoverer/examples/larger_area.toml landcoverer/examples/oblique_2008_cameras.json PHOTO_FOLDER testdata/leafless_2008.tif
+```
 
 ## Make your own config file
 
@@ -181,6 +188,7 @@ The finished examples for Otaniemi are [wallroofer/examples/otaniemi.toml](../ex
 | Sea areas (MTK meri) | | `sea-source` | `sea-source` |
 | Parks, meadows, rock, lakes (MTK) | | | `map-source` |
 | False colour photo without leaves | | | `infrared` |
+| Colour photo from late autumn, as a map | | | `autumn` |
 | roader's finished tiles | | | **`terrain-tiles`** |
 | The tile grid | `manifest`, `map-origin` | `manifest`, `map-origin` | **`manifest`**, **`map-origin`** |
 
@@ -274,10 +282,12 @@ pointcloud = "my_area/points.laz"                   # required: needs ground and
 orthophoto = "my_area/orthophoto.tif"               # required: its area is the area that is built
 terrain-tiles = "my_output_roads/tiles"             # required: roader's result; plants stand on this ground
 building-source = "my_area/footprints.gpkg"         # nothing grows inside these
-# infrared = "my_area/infrared.tif"                 # false colour, before the leaves come out; without it every tree is deciduous
+# infrared = "my_area/infrared.tif"                 # false colour, before the leaves come out; without it or autumn every tree is deciduous
+# autumn = "my_area/leafless.tif"                   # colour, after the leaves fell; helps with reeds and evergreens
+# autumn-sun = [164, 12.5]                          # direction and height of the sun in the autumn photo, degrees
 # map-source = ["my_area/mtk_terrain.gpkg", "my_area/mtk_water.gpkg"]   # parks, meadows, fields, rock, sand, lakes
 # sea-source = "my_area/mtk_sea.gpkg"               # the same file as in roader.toml
-# features = "my_area/features.geojson"             # sports fields, flower beds, piers; see "Draw things on the map"
+# features = "my_area/features.geojson"             # sports fields, flower beds, piers; one file or a list; see "Draw things on the map"
 # scans = "../viewer/tiles/models.json"             # plants under these are hidden with the scan
 # viewer-species = "../viewer/tiles/species"        # the viewer's own plant models
 # grnd-class = 2                                    # point class of the ground
@@ -597,7 +607,7 @@ To change all areas at once, use `[amounts]` in the config file.
 
 ### Draw things on the map
 
-landcoverer models sports fields, piers, flower beds and other things from a GeoJSON file, the one that `features` names in the config file. Open it in QGIS or edit it as text; [otaniemi_features.geojson](../../landcoverer/examples/otaniemi_features.geojson) is an example. Coordinates are EPSG:3067. `kind` says what a feature is. Angles are compass bearings of the long side.
+landcoverer models sports fields, piers, flower beds and other things from GeoJSON files, the ones that `features` names in the config file. It can be one file or a list. Open a file in QGIS or edit it as text; [otaniemi_features.geojson](../../landcoverer/examples/otaniemi_features.geojson) is an example. Coordinates are EPSG:3067. `kind` says what a feature is. Angles are compass bearings of the long side.
 
 | `kind` | Shape | Settings (default) |
 |---|---|---|
@@ -615,6 +625,8 @@ landcoverer models sports fields, piers, flower beds and other things from a Geo
 | `no_trees` | area | Trees that are read from the point cloud are left out |
 | `playground` | area | `angle`: turns the swing, slide and sandbox; what does not fit is left out |
 | `allotment` | area | |
+| `pool` | area | `rim` (0.6): width of the concrete rim in metres. The water is level with the ground |
+| `cleared` | area | Nothing grows there by itself, whatever the photo shows. `ground` (worn): a name from `ground.json` |
 
 Tracks, courts and the surfaces that touch them get an even ground, because the bumps of the point cloud would show in the painted lines.
 

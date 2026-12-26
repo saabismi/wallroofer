@@ -136,9 +136,9 @@ landcoverer makes everything on the ground that is not a building or a road: tre
 
 5. **Fill the forests.** Each area has a density, a height and shares of species, and the trees are spread inside it. The point cloud shows only some of the tree tops, so the number of tops is multiplied by 2.9.
 
-6. **Choose species.** A crown that is bright in the infrared photo before the leaves come out is evergreen. The rest is a guess from the size, the crown and the place: alders by the shore, pines on rock, fruit trees near houses.
+6. **Choose species.** A crown that is bright in the infrared photo before the leaves come out is evergreen. A colour photo from late autumn makes this more certain, if there is one. The rest is a guess from the size, the crown and the place: alders by the shore, pines on rock, fruit trees near houses.
 
-7. **Add low plants.** Saplings and bushes go in wild forests: the more closed the trees and the less is built or paved nearby, the more there are. Parks and yards get bushes where the point cloud has something low that is green in the photo. Reeds grow where the sea areas of the map look green, and tall grass and flowers in meadows.
+7. **Add low plants.** Saplings and bushes go in wild forests: the more closed the trees and the less is built or paved nearby, the more there are. Parks and yards get bushes where the point cloud has something low that is green in the photo. Reeds grow where the sea areas of the map look green, or where the late autumn photo shows dead reeds instead of open water, and tall grass and flowers in meadows.
 
 8. **Choose the ground.** Each place gets one of ten kinds of ground, such as lawn, worn grass, forest floor, meadow, rock or sand, from the map, the photo and the trees.
 
@@ -158,7 +158,8 @@ landcoverer makes everything on the ground that is not a building or a road: tre
 
 - In the Otaniemi data the infrared photo is from 2009, the point cloud from 2008 and the summer photo from 2005. A tree that was cut in between is missing, and one planted after 2005 is left out only where the photo shows open ground.
 - With about one vegetation point on 4 square metres, small trees can be missing and crowns are rough.
-- Without an infrared photo every tree becomes deciduous.
+- Without an infrared or late autumn photo every tree becomes deciduous.
+- For Otaniemi, Tapiola and Keilaniemi the late autumn photo is a map made from oblique aerial photos of 6 November 2008 (© Lentokuva Vallas Oy). They were fitted to the map with a typical error of about 4 m, so small details can be in the wrong place. They are only read and never used as a texture. Birch can't be told from other deciduous trees in them, nor pine from spruce.
 - The features file covers only what has been drawn into it.
 - In roader tiles made without `sea-source`, spots of ground can show through the water.
 
