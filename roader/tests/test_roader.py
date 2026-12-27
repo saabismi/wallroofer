@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import rasterio
 import shapely
+from scipy.spatial import cKDTree
 
 from roader import bays, cli, gltf, islands, marks, network, paths, photo, refine, second, shapes, stairs
 from roader.mesh import Mesh
@@ -423,3 +424,47 @@ def test_the_ground_fits_the_stairs_of_the_list(place, tmp_path):
         slope = low + 1.6 * (under[:, 1] - y) / 4
         assert len(near(land, a)) > 3 and (under[:, 2] < slope + 0.01).all()
     assert len(drawn[(np.abs(drawn[:, 0] - x + 15) < 6) & (np.abs(drawn[:, 1] - y) < 0.2) & (np.abs(drawn[:, 2] - low - 1.2) < 0.01)])
+
+
+def finished(high=6.6, houses=(), ground=lambda x, y: np.full(np.shape(x), 5.0), **kw):
+    """A flight from y = 20 to y = 23, 2 m wide, after `finish` on the given ground."""
+    s = stairs.Stairs("a", [np.array(flight(10, 20, 5.0, high, 3.0))], ground="leave", **kw)
+    x, y = (v.ravel() for v in np.meshgrid(np.arange(0, 30, 0.5), np.arange(10, 40, 0.5)))
+    points = np.column_stack((x, y, ground(x, y)))
+    return stairs.finish([s], points, cKDTree(points[:, :2]), houses)[0]
+
+
+def test_no_staircase_ends_in_the_air():
+    top = lambda s: s.flights[0][-1, :, :2]
+    s = finished()
+    assert len(s.platforms) == 1 and s.platforms[0].z == pytest.approx(6.6) and s.platforms[0].area.area == pytest.approx(2 * stairs.DEPTH, abs=0.1)
+    ahead_of = shapely.box(0, 25, 30, 35)                      # a wall 2 m from the top, and one beside it
+    p = finished(houses=[ahead_of]).platforms[0]
+    assert p.area.distance(ahead_of) < 0.01 and p.area.intersection(ahead_of).area < 0.01 and p.area.area == pytest.approx(4, abs=0.1)
+    x = top(s)[:, 0].max()
+    beside = shapely.box(x + 1, 10, 30, 35)
+    p = finished(houses=[beside]).platforms[0]
+    assert p.area.distance(beside) < 0.01 and p.area.bounds[3] == pytest.approx(23 + stairs.DEPTH, abs=0.05)
+    assert not finished(platform="none").platforms
+    assert finished(platform="3").platforms[0].area.area == pytest.approx(6, abs=0.1)
+    # where the ground goes on at the top there is no platform
+    assert not finished(ground=lambda x, y: np.where(y > 22.8, 6.6, 5.0)).platforms
+
+
+def test_steps_are_added_down_to_the_ground():
+    s = finished(ground=lambda x, y: np.full(np.shape(x), 4.5))
+    foot = s.flights[0][0, :, 2].mean()
+    assert 4.45 < foot < 4.62 and len(s.flights[0]) == 3
+    assert len(finished().flights[0]) == 2
+
+
+def test_an_open_platform_has_a_railing_but_not_at_the_wall():
+    wall, tubes = shapely.box(0, 25, 30, 35), {}
+    for name, houses in (("open", ()), ("wall", [wall])):
+        s = finished(houses=houses)
+        stairs.Builder(lambda m, xyz, *_: tubes.setdefault((name, m), []).append(xyz), lambda at: np.full(len(at), 5.0)).deck(s, s.platforms[0])
+    middle = s.platforms[0].area.centroid.x
+    for name, crossing in (("open", True), ("wall", False)):        # the railing across the end is missing where the wall is
+        rail = np.concatenate(tubes[name, stairs.RAIL])
+        assert rail[..., 2].max() == pytest.approx(6.6 + stairs.SAFE + stairs.RADIUS, abs=0.01)
+        assert ((rail[..., 0].min(1) < middle) & (rail[..., 0].max(1) > middle)).any() == crossing

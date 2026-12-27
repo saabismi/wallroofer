@@ -492,12 +492,16 @@ def append(total, mesh):
     total.n += mesh.n
 
 
-def outdoor_stairs(s, grid, wanted, ground, tree, library, crs):
-    """Stairs and retaining walls of the list that touch buildings: (tile, mesh)."""
-    if not s.get("stairs_source"):
+def listed_stairs(s, ground, tree, houses, crs):
+    """The outdoor stairs and retaining walls of the list, with the platforms at the top of the stairs."""
+    steps, slabs = stairs.read(s["stairs_source"], crs) if s.get("stairs_source") else ([], [])
+    return stairs.finish(stairs.settle(steps, ground, tree), ground, tree, houses), slabs
+
+
+def outdoor_stairs(s, grid, wanted, ground, tree, library, steps, slabs):
+    """Stairs and retaining walls that touch buildings: (tile, mesh)."""
+    if not steps and not slabs:
         return
-    steps, slabs = stairs.read(s["stairs_source"], crs)
-    stairs.settle(steps, ground, tree)
     beside = shapely.STRtree([w.area for w in slabs])
     number = 0
     for f in steps + slabs:
@@ -585,6 +589,7 @@ def run(s):
     if not len(ground):
         sys.exit("wallroofer: no ground points in the selected area; check --grnd-class")
     ground_tree = cKDTree(ground[:, :2])
+    listed = listed_stairs(s, ground, ground_tree, source.geometry.values, source.crs)
     classes = [""] * len(shapes)
     if s.get("use_source"):
         classes = use_classes(shapes, read_layer(s["use_source"], source.crs), s["use_attribute"])
@@ -666,7 +671,7 @@ def run(s):
         report.append(dict(facts, points=len(points), tile="{}_{}".format(*key)))
         total = covered.setdefault(scan.name, site.Mesh()) if scan else tiles.setdefault(key, site.Mesh())
         append(total, mesh)
-    for key, mesh in outdoor_stairs(s, grid, wanted, ground, ground_tree, library, source.crs):
+    for key, mesh in outdoor_stairs(s, grid, wanted, ground, ground_tree, library, *listed):
         append(tiles.setdefault(key, site.Mesh()), mesh)
     manifest = grid.earlier_manifest(out / "tiles")
     for key in wanted:

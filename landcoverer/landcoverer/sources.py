@@ -87,6 +87,7 @@ def stairs(path, bounds):
             out += list(shapely.buffer(lines, 0.5))
         else:                                        # each line lies across the stairs, so two of them enclose a part of a flight
             out += [shapely.convex_hull(shapely.multilinestrings([a, b])).buffer(0.5) for a, b in zip(lines[:-1], lines[1:])]
+            out.append(shapely.buffer(lines[-1], 1.6))         # the platform that the other programs may add at the top
     return np.array(out, object)
 
 

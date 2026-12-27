@@ -250,7 +250,7 @@ def run(s):
     area = shapely.box(*photo.bounds).intersection(shapely.box(*points[:, :2].min(0), *points[:, :2].max(0)))
     log.info("%d road lines, %d ground points", len(lines), len(points))
 
-    built = []
+    built, prints = [], ()
     if s.get("polygon_source"):
         prints = gpd.read_file(s["polygon_source"]).to_crs(crs).geometry.values
         built.append(shapely.union_all(shapely.buffer(shapely.make_valid(prints), 0.7, join_style="mitre")))
@@ -279,7 +279,8 @@ def run(s):
     network.crossings()
     flights = stairs.read(s["stairs_source"], crs) if s.get("stairs_source") else ([], [])
     tree = cKDTree(points[:, :2])
-    network.rise(points, stairs.settle(flights[0], points, tree))
+    stairs.finish(stairs.settle(flights[0], points, tree), points, tree, prints)
+    network.rise(points, flights[0])
     network.fields()
     lots = find_lots(s, photo, network, library, built, specs, crs)
     log.info("%d parking areas and yards, %d bridges (%.0f s)", len(lots), len(network.bridges), time.time() - started)
