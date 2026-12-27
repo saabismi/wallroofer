@@ -15,7 +15,7 @@ import pandas as pd
 import shapely
 from scipy.spatial import cKDTree
 
-from . import __version__, gltf, heights, marks, paths, qgis, roads, shapes, tiles
+from . import __version__, gltf, heights, marks, paths, qgis, roads, shapes, tiles, yards
 from .library import Library
 from .photo import Photo
 
@@ -36,7 +36,9 @@ def parser():
     g.add_argument("--road-class", help="road class attribute; default LUOKKA")
     g.add_argument("--level", help="attribute for the level at crossings: -1 below, 0 ground, 1 above; default VERSUH")
     g.add_argument("--parking-source", help="map areas for parking; they say where to look, the photo gives the shape")
-    g.add_argument("--polygon-source", help="building footprints, so that roofs are not taken for paved yards")
+    g.add_argument("--polygon-source", help="building footprints, so that roofs are not taken for paved yards, and every house gets its driveway")
+    g.add_argument("--yard-source", help="yards drawn by hand, where the photo shows something newer or older; attribute surface: asphalt or gravel")
+    g.add_argument("--no-yards", action="store_true", default=None, help="leave out driveways and yards")
     g.add_argument("--tree-source", help="point cloud with trees, so that a treetop over a road is not taken for grass")
     g.add_argument("--tree-class", type=int, action="append", help="LAS class of trees; default 3, 4 and 5")
     g.add_argument("--detail-source", action="append", help="sharp photo (pixels of 0.3 m or less) for crossings and lane markings, a file or a folder with its map sheets; can be repeated, the best first; "
@@ -194,10 +196,15 @@ def find_lots(s, photo, network, library, built, specs, crs):
     everything = [network.pieces(c) for c in network.chains]
     paved = shapes.polygons(shapely.union_all([network.outline(c, m) for c, m in zip(network.chains, everything)]))
     lanes = shapes.polygons(shapely.union_all([network.outline(c, m) for c, m in zip(network.chains, everything) if c.kind == "car"]))
+    return described(shapes.parking(photo, paved, lanes, built, known), photo, library, specs)
+
+
+def described(areas, photo, library, specs):
+    """Name, surface and the changes made by hand for parking areas and yards."""
     rng, out = np.random.default_rng(0), []
     kind = next(k for k, v in library.styles.items() if v["kind"] == "lot")
-    for g, facts in shapes.parking(photo, paved, lanes, built, known):
-        name = "P{:.0f}_N{:.0f}".format(*np.floor(g.centroid.coords[0]))
+    for g, facts in areas:
+        name = "{}{:.0f}_N{:.0f}".format("Y" if "yard" in facts else "P", *np.floor(g.centroid.coords[0]))
         spec = specs.setdefault(name, dict(id=name, style=kind, overrides={}))
         hand = spec.get("overrides", {})
         if hand.get("skip"):
@@ -206,7 +213,9 @@ def find_lots(s, photo, network, library, built, specs, crs):
             g = shapes.polygons(shapely.Polygon(hand["outline"]))
         style = dict(library.style(spec.get("style") or kind, {k: v for k, v in hand.items() if k == "surface"}), changed=set(hand))
         at = rng.uniform(g.bounds[:2], g.bounds[2:], (4000, 2))
-        facts.update(id=name, surface=roads.surface_of(photo, at[shapely.contains_xy(g, *at.T)], style), edited=bool(hand))
+        surface = facts.pop("drawn", None)
+        surface = (surface, 0.95, "drawn by hand", None) if surface else roads.surface_of(photo, at[shapely.contains_xy(g, *at.T)], style)
+        facts.update(id=name, surface=surface, edited=bool(hand))
         out.append((g, facts))
     return out
 
@@ -288,6 +297,12 @@ def run(s):
         log.warning("the photo is too coarse for crossings and lane markings: give one with pixels of %.1f m or less as --detail-source", marks.PIXEL)
         detail = None
     plan = tiles.Plan(network, lots, detail)
+    if s.get("polygon_source") and not s.get("no_yards"):
+        drawn = gpd.read_file(s["yard_source"]).to_crs(crs) if s.get("yard_source") else None
+        found = described(yards.find(photo, shapely.get_parts(shapes.polygons(shapely.union_all(shapely.make_valid(prints)))), plan, built, drawn), photo, library, specs)
+        plan.add(found)
+        lots += found
+        log.info("%d yards and driveways (%.0f s)", len(found), time.time() - started)
     log.info("%d islands, %d zebra crossings (%.0f s)", len(plan.island_rows), sum(r[0] == "zebra crossing" for r in plan.mark_rows), time.time() - started)
 
     grid = Grid(s, photo.bounds)

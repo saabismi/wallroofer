@@ -171,27 +171,31 @@ def measured(detail, layer, middle, seen, angle):
     return ahead, start, end, along[own] - (start + end) / 2
 
 
-def find(photo, detail, lot, taken):
-    """Lines between the parking spots of one lot, as thin polygons, a list for each row. `taken`: areas that stay free, such as crossings."""
+def find(photo, detail, lot, taken, covered=None):
+    """Lines between the parking spots of one lot, as thin polygons, a list for each row. `taken`: areas that stay free, such as crossings.
+
+    `covered`: photo.covered as numbers, so that a caller with many lots converts it only once.
+    """
     layer = next(iter(detail.sharp()), None)
     if layer is None or lot.area < 100:
         return []
     room = shapes.polygons(lot.difference(taken))
-    def inside(view):
-        h, w = view.shape
-        at = view.place(*np.meshgrid(np.arange(w), np.arange(h)))
-        shapely.prepare(room)
-        return shapely.contains_xy(room, at[..., 0], at[..., 1])
+    if room.is_empty:
+        return []
+    covered = photo.covered.astype("f4") if covered is None else covered
+    shapely.prepare(room)
     views = []
     for view in (View(detail, layer, lot, angle) for angle in range(0, 180, TURN)):
-        free, at = inside(view), view.place(*np.meshgrid(np.arange(view.shape[1]), np.arange(view.shape[0])))
-        hidden = (photo.sample(photo.shade, at) > 0.5) | (photo.sample(photo.covered.astype("f4"), at) > 0.5)
+        at = view.place(*np.meshgrid(np.arange(view.shape[1]), np.arange(view.shape[0])))
+        free = shapely.contains_xy(room, at[..., 0], at[..., 1])
+        hidden = (photo.sample(photo.shade, at) > 0.5) | (photo.sample(covered, at) > 0.5)
         view.line[hidden] = 0                                               # nothing is read from the shade, but rows go on through it
         view.groups(free)
         view.fit[hidden] = -9
-        views.append((view, free, hidden, at))
+        if view.fit.max() >= SEED:
+            views.append((view, free, hidden, at))
     out, used, angles = [], shapely.Polygon(), []           # one list of lines for each row
-    for _ in range(80):
+    for _ in range(80 if views else 0):
         view, free, hidden, _ = max(views, key=lambda v: v[0].fit.max())
         value, u, v, du, dv = view.best()
         if value < SEED:
@@ -227,6 +231,9 @@ def find(photo, detail, lot, taken):
         shapely.prepare(area)
         shapely.prepare(near)
         for other, on, _, at in views:
-            other.fit[shapely.contains_xy(near, at[..., 0], at[..., 1])] = -9
-            on &= ~shapely.contains_xy(area, at[..., 0], at[..., 1])
+            x0, y0, x1, y1 = near.bounds
+            k = np.nonzero((at[..., 0] >= x0) & (at[..., 0] <= x1) & (at[..., 1] >= y0) & (at[..., 1] <= y1))
+            xy = at[k]
+            other.fit[tuple(v[shapely.contains_xy(near, xy)] for v in k)] = -9
+            on[tuple(v[shapely.contains_xy(area, xy)] for v in k)] = False
     return [row for row in out if len(row) >= LEAST]
