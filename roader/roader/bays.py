@@ -17,6 +17,7 @@ SURE = 22.0             # a row counts by itself when its contrast times the roo
 WEAK = 13.0             # ... and beside a sure row in the same direction already at this much
 SEEN = 1.6              # contrast of a single line that counts as seen
 LEAST = 5               # lines in a row, at least
+SHORTEST = 4.2          # metres of a line that must be free, or it is left out
 REACH = 9.0             # metres to both sides where the ends of the lines are searched
 MISSING = 4             # lines in a row that a parked car or a shadow may hide
 
@@ -196,6 +197,7 @@ def find(photo, detail, lot, taken):
         if value < SEED:
             break
         row = follow(view, free, hidden, u, v, du, dv)
+        begin = shapely.Point(view.place(u, v)).buffer(1.5)
         middle = view.place(np.array([p[0] for p in row]), np.array([p[1] for p in row]))
         seen, clear = np.array([p[2] for p in row]), ~np.array([p[3] for p in row])
         middle = straightened(middle, seen)
@@ -209,14 +211,15 @@ def find(photo, detail, lot, taken):
         good = seen.sum() >= LEAST and seen.sum() > 0.6 * max(clear.sum(), 1)
         score = value * seen.sum()**0.5
         good &= score > SURE or score > WEAK and any(abs((view.angle - a + 90) % 180 - 90) <= 15 for a in angles)
-        area = shapely.union_all(shapely.buffer(lines, 1.4, cap_style="flat")) if good else shapely.Point(middle[seen.argmax()]).buffer(1.5)
+        area = shapely.union_all(shapely.buffer(lines, 1.4, cap_style="flat")) if good else shapely.Polygon()
+        area = area.union(begin)                                           # never the same place again
         if good:
             out.append([])
             for g in lines:
                 whole = g.intersection(room)
                 kept = whole.difference(used)
                 kept = max((q for q in shapely.get_parts(kept) if q.geom_type == "LineString"), key=lambda q: q.length, default=None)
-                if kept is not None and kept.length > 0.85 * g.length:
+                if kept is not None and kept.length > SHORTEST:
                     out[-1].append(kept.buffer(WIDTH / 2, cap_style="flat"))
             used = used.union(area)
             angles.append(view.angle)
