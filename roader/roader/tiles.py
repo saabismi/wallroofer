@@ -3,7 +3,7 @@ import numpy as np
 import shapely
 from scipy.spatial import cKDTree
 
-from . import heights, islands, marks, refine, shapes
+from . import heights, islands, marks, refine, second, shapes
 from .mesh import Mesh, Surface
 
 TERRAIN = 1.5           # metres between terrain points
@@ -47,6 +47,9 @@ class Plan:
                         places.append(shapely.Point(half[n][1]).buffer(half[n][0] + 7))
         places = shapely.union_all(places) if places else shapely.Polygon()
         self.crossings = marks.all_crossings(roads, detail) if detail else []
+        lanes = shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[:2] == ("main", "lane")]))
+        added, self.crossings = second.halves(roads, detail, self.crossings, lanes) if detail else (shapely.Polygon(), [])
+        self.other_halves(added, lots)
         self.from_photo(roads, lots, places)
         # round the corners of junctions
         lanes = shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[:2] == ("main", "lane")]))
@@ -94,6 +97,19 @@ class Plan:
             self.marks, self.mark_rows = marks.paint(roads, detail, lanes, self.islands, self.one_way, self.crossings)
         self.mark_tree = shapely.STRtree([g for _, _, g in self.marks])
 
+    def other_halves(self, added, lots):
+        """Make room for carriageways that the map leaves out: no footpath and no parking area lies on them."""
+        if added.is_empty:
+            return
+        mains = [k for k in self.parts if k[:2] == ("main", "lane")]
+        for p in shapely.get_parts(added):
+            k = min(mains, key=lambda k: self.parts[k].distance(p.centroid))
+            self.parts[k] = self.parts[k].union(p.difference(shapely.union_all([self.parts[m] for m in mains if m != k])))
+        for k in self.parts:
+            if k[0] == "main" and k[1] != "lane":
+                self.parts[k] = shapes.polygons(self.parts[k].difference(added))
+        lots[:] = [(q, facts) for g, facts in lots for q in [shapes.opened(g.difference(added), 0.5) if g.intersects(added) else g] if not q.is_empty]
+
     def from_photo(self, roads, lots, places):
         """Cut the islands out of the roads and add the lanes that the map lines leave out."""
         gather = lambda *kinds: shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[0] == "main" and k[1] in kinds]))
@@ -103,9 +119,10 @@ class Plan:
         grass, self.extra = refine.refine(roads.photo, lanes, rest, nodes)
         lifted = shapely.union_all([g for k, g in self.parts.items() if k[0] != "main"]).buffer(1)
         grass, self.extra = (shapes.polygons(g.difference(lifted)) for g in (grass, self.extra))
-        self.island_rows, self.one_way = islands.find(roads, shapes.polygons(lanes.union(self.extra)), grass, self.crossings)
+        self.island_rows, self.one_way, filled = islands.find(roads, shapes.polygons(lanes.union(self.extra)), grass, self.crossings)
         self.island_rows = [(q, facts) for g, facts in self.island_rows for q in shapely.get_parts(shapes.polygons(g.difference(lifted))) if q.area > islands.LEAST]
         self.islands = shapes.polygons(shapely.union_all([g for g, _ in self.island_rows]))
+        self.extra = shapes.polygons(self.extra.union(filled.difference(rest)))
         near = cKDTree(np.vstack([c.xy for c in roads.chains if c.kind == "car"]))
         line = np.concatenate([c.line for c in roads.chains if c.kind == "car"])
         self.kerbed, self.stones = [], {}

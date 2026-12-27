@@ -39,7 +39,7 @@ def parser():
     g.add_argument("--polygon-source", help="building footprints, so that roofs are not taken for paved yards")
     g.add_argument("--tree-source", help="point cloud with trees, so that a treetop over a road is not taken for grass")
     g.add_argument("--tree-class", type=int, action="append", help="LAS class of trees; default 3, 4 and 5")
-    g.add_argument("--detail-source", action="append", help="sharp photo (pixels of 0.3 m or less) for crossings and lane markings; can be repeated, the best first; "
+    g.add_argument("--detail-source", action="append", help="sharp photo (pixels of 0.3 m or less) for crossings and lane markings, a file or a folder with its map sheets; can be repeated, the best first; "
                    "default: the orthophoto, if it is sharp enough")
     g.add_argument("--no-marks", action="store_true", default=None, help="leave out zebra crossings and lane markings")
     g.add_argument("--sea-source", help="sea areas; the ground under them is made flat")

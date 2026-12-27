@@ -3,6 +3,7 @@
 The rules are from the Finnish Road Administration's guideline Tiemerkinnät (TIEH 2000005-04, in force from 1 March 2004).
 """
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 import numpy as np
 import rasterio
@@ -37,14 +38,33 @@ class Detail:
     """Brightness in sharp photos. The first is the most trusted, the others help where it shows nothing."""
 
     def __init__(self, paths):
-        self.layers = []
-        for path in paths:
-            with rasterio.open(path) as src:
-                grey = np.zeros((src.height, src.width), "u1")
+        self.layers = [self.read(Path(p)) for p in paths]
+
+    @staticmethod
+    def read(path):
+        """One photo: a file, or a folder with the map sheets (.tif) of the same photo."""
+        files = sorted(path.glob("*.tif")) if path.is_dir() else [path]
+        if not files:
+            raise ValueError(f"{path}: no .tif files in this folder")
+        infos = []
+        for file in files:
+            with rasterio.open(file) as src:
+                infos.append((src.bounds, src.transform))
+        first = infos[0][1]
+        x0, y1 = min(b.left for b, _ in infos), max(b.top for b, _ in infos)
+        shape = round((y1 - min(b.bottom for b, _ in infos)) / -first.e), round((max(b.right for b, _ in infos) - x0) / first.a)
+        grey = np.zeros(shape, "u1")
+        for file, (b, t) in zip(files, infos):
+            if abs(t.a - first.a) > 1e-3 * first.a:
+                raise ValueError(f"{file}: the sheets of one photo must have the same pixel size")
+            r, c = round((y1 - b.top) / -first.e), round((b.left - x0) / first.a)
+            with rasterio.open(file) as src:
                 bands = [1, 2, 3] if src.count >= 3 else [1]
-                for _, w in src.block_windows(1) if src.block_shapes[0][0] > 16 else (((0, 0), rasterio.windows.Window(0, r, src.width, min(1024, src.height - r))) for r in range(0, src.height, 1024)):
-                    grey[w.toslices()] = src.read(bands, window=w).astype("u2").sum(0) // len(bands)
-                self.layers.append((grey, ~src.transform, max(abs(src.transform.a), abs(src.transform.e)), str(path)))
+                for top in range(0, src.height, 1024):
+                    w = rasterio.windows.Window(0, top, src.width, min(1024, src.height - top))
+                    part = grey[r + top:r + top + w.height, c:c + src.width]
+                    part[:] = (src.read(bands, window=w).astype("u2").sum(0) // len(bands))[:part.shape[0], :part.shape[1]]
+        return grey, ~rasterio.Affine(first.a, 0, x0, 0, first.e, y1), max(first.a, -first.e), str(path)
 
     def sharp(self):
         return [k for k, (_, _, pixel, _) in enumerate(self.layers) if pixel <= PIXEL]
