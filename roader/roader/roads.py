@@ -19,6 +19,7 @@ SHORT = 20              # metres; shorter lines get their surface from the road 
 LINKED = 6.0            # metres from a footpath within which a sidewalk must come somewhere
 INSIDE = 0.3            # share of a sidewalk that may lie inside other roads
 APPROACH = 25           # metres; how far beyond an underpass the lower road is kept apart from the road above it
+NEARBY, DEEP = 8.0, 1.2  # metres: a path this close to the edge of a road and this far below it is on the lower level
 CROSSED = 30            # metres around a crossing where the lower road has no say in the height of the bridge
 
 
@@ -312,6 +313,30 @@ class Roads:
             c.z, c.used = h, n
             c.grade = np.gradient(h) if len(h) > 1 else np.zeros(1)
         self.points = points
+        self.stay_low()
+
+    def stay_low(self):
+        """A path that comes out of an underpass belongs to the lower level for as long as a road lies high above it close by."""
+        cars = [c for c in self.chains if c.kind == "car"]
+        tree = cKDTree(np.vstack([c.xy for c in cars]))
+        z, half = np.concatenate([c.z for c in cars]), np.concatenate([c.edges.outer.max(0) for c in cars])
+        below = {}
+        for n, c in enumerate(self.chains):
+            if c.kind == "foot":
+                d, i = tree.query(c.xy, k=min(30, len(z)))
+                below[n] = ((d < half[i] + NEARBY) & (z[i] > c.z[:, None] + DEEP)).any(1) & (self.level[n] < 1)
+        nodes, more = {node for c in self.chains for k, node in c.knots if c.zone[k] == -1}, True
+        while more:
+            more = False
+            for n, low in below.items():
+                c = self.chains[n]
+                start = c.zone == -1
+                start[[k for k, node in c.knots if node in nodes]] = True
+                for a, b in edges.runs(low | (c.zone == -1)):
+                    if start[a:b].any() and (c.zone[a:b] == 0).any():
+                        c.zone[a:b] = -1
+                        nodes |= {node for k, node in c.knots if a <= k < b}
+                        more = True
 
     def on_stairs(self, stairs):
         """Footpaths that run up a staircase of the list have its height there."""
@@ -364,7 +389,13 @@ class Roads:
             pick = lambda f: np.concatenate([f(c)[m] for c, m in zip(self.chains, masks)])
             ahead = lambda c: np.column_stack((c.side[:, 1], -c.side[:, 0]))
             return heights.Field(pick(lambda c: c.xy + c.side * c.edges.shift[:, None]), pick(ahead), pick(lambda c: c.z), pick(lambda c: c.grade))
-        self.low, self.main, self.high = field(low), field(main), field(high)
+        self.low, self.main = field(low), field(main)
+        every = field(high)
+        for b in self.bridges:                                 # a deck follows its own road and what joins it, not the ones that pass above or below
+            c = self.chains[b["chain"]]
+            k = slice(max(0, b["first"] - APPROACH), b["last"] + APPROACH)
+            d, i = cKDTree(c.xy[k]).query(every.xy)
+            b["height"] = every.only((d < NEARBY * 5) & (np.abs(every.z - c.z[k][i]) < 0.4 + 0.06 * d))
 
 
 def read_specs(folder):

@@ -80,6 +80,9 @@ class Field:
         w = np.exp(-(d**2 - d[:, :1]**2) / (2 * BLEND**2))
         return (w * (self.z[i] + self.grade[i] * np.clip(ahead, -3, 3))).sum(1) / w.sum(1)
 
+    def only(self, keep):
+        return Field(self.xy[keep], self.along[keep], self.z[keep], self.grade[keep])
+
     def distance(self, at):
         return self.tree.query(at)[0]
 

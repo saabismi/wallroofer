@@ -15,6 +15,8 @@ SEA_STEP = 25.0         # metres between points on the flat bottom of the sea
 LAND = ("terrain", "sea")
 LIFT = 0.012            # metres that paint lies above the road, so that it never flickers
 WALL_SIDE = 0.6         # metres from the middle of a retaining wall, where the height of the ground is measured
+WIDER = 25.0            # metres around a bridge where it can reach over a lower road under a junction's corner
+BEARING = 1.5           # metres of such a deck beside the lower road
 TAPER = 2.0             # metres over which ground beside a raised sidewalk comes down again
 
 
@@ -87,7 +89,8 @@ class Plan:
         self.zone = lambda z, *kinds: shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[0] == z and k[1] in kinds] + list(
             self.lots.values() if "lot" in kinds else ())))
         self.bridges = [self.bridge(b) for b in roads.bridges]
-        ground = self.zone("main", "lane", "walk")
+        self.widen()
+        ground = shapes.polygons(self.zone("main", "lane", "walk").difference(shapely.union_all([b["whole"] for b in self.bridges])))
         for n, b in enumerate(self.bridges):                # two carriageways side by side become one bridge
             others = [o["whole"] for m, o in enumerate(self.bridges) if m != n and o["whole"].dwithin(b["whole"], 1.5)]
             b["group"] = shapely.union_all([b["whole"], *others]).buffer(1, join_style="mitre").buffer(-1, join_style="mitre")
@@ -108,7 +111,47 @@ class Plan:
                 if spots:
                     self.marks += [("marking_white", "main", p) for p in spots]
                     self.mark_rows.append(("parking spots", "photo", 0.7, shapely.union_all(spots)))
+            if not self.widened.is_empty:                     # paint on the wider part of a bridge lies on its deck
+                split = []
+                for k, z, g in self.marks:
+                    if z == "main" and g.intersects(self.widened):
+                        split += [(k, y, q) for y, h in (("deck", g.intersection(self.widened)), ("main", g.difference(self.widened)))
+                                  for q in shapely.get_parts(shapes.polygons(h))]
+                    else:
+                        split.append((k, z, g))
+                self.marks = split
         self.mark_tree = shapely.STRtree([g for _, _, g in self.marks])
+
+    def widen(self):
+        """Where the lower road comes out under the rounded corner of a junction, the bridge reaches over it to the edge of the lanes."""
+        self.widened = shapely.Polygon()
+        low = self.zone("low", "lane", "walk", "foot")
+        if low.is_empty or not self.bridges:
+            return
+        lanes = shapes.polygons(self.zone("main", "lane").difference(shapely.union_all([b["whole"] for b in self.bridges])))
+        for b in self.bridges:
+            if not b["under"]:
+                continue
+            place = b["whole"].buffer(WIDER)
+            free = shapes.around(lanes, place).intersection(place)
+            over = shapes.around(low, place).intersection(place).buffer(BEARING, join_style="mitre").intersection(free)
+            parts = [p for p in shapely.get_parts(shapes.opened(shapes.polygons(over), 0.5)) if p.dwithin(b["whole"], 0.6) and p.intersection(low).area > 1]
+            if not parts:
+                continue
+            more = shapes.polygons(shapely.union_all(parts).buffer(0.6).intersection(free))
+            more = shapes.polygons(shapely.union_all([p for p in shapely.get_parts(more) if p.dwithin(b["whole"], 0.05)]))
+            whole = shapes.polygons(b["whole"].union(more).buffer(0.05, join_style="mitre").buffer(-0.05, join_style="mitre"))
+            lanes = shapes.polygons(lanes.difference(more))
+            rest = shapes.around(lanes, more.buffer(1))
+            edge = more.boundary.intersection(rest.buffer(0.1))
+            b["ends"] = [g for g in (*(e.difference(more.buffer(0.2)) for e in b["ends"]), edge) if not g.is_empty]
+            b["deck"], b["whole"] = whole, whole
+            self.widened = shapes.polygons(self.widened.union(more))
+        for k in [k for k in self.parts if k[:2] == ("main", "lane")]:
+            g = shapes.polygons(self.parts[k].intersection(self.widened))
+            if not g.is_empty:
+                on = ("deck",) + k[1:]
+                self.parts[on] = shapes.polygons(self.parts[on].union(g.buffer(0.02))) if on in self.parts else g
 
     def other_halves(self, added, lots):
         """Make room for carriageways that the map leaves out: no footpath and no parking area lies on them."""
@@ -344,12 +387,12 @@ def room_for(low, z):
 def slope(b, roads, lower, at):
     """Under a bridge: from the edge of the lower road up to the ends of the deck."""
     foot = roads.low(at)
-    top = roads.high(at) - b["style"]["bridge"]["slab"]
+    top = b["height"](at) - b["style"]["bridge"]["slab"]
     if b["style"]["underpass"]["shape"] == "rectangular":
         return np.maximum(top, foot)
     p = shapely.points(at)
     a = shapely.distance(lower, p)
-    c = np.minimum(shapely.distance(b["ends"][0], p), shapely.distance(b["ends"][1], p))
+    c = np.min([shapely.distance(end, p) for end in b["ends"]], 0)
     return foot + (np.maximum(top, foot) - foot) * a / np.maximum(a + c, 1e-6)
 
 
@@ -390,7 +433,7 @@ def terrain(s, z, ground, bridges, roads, edge, edge_height):
         if not b["slopes"]:
             under = shapely.contains_xy(b["deck"], *at.T)
             if under.any():
-                h[under] = np.minimum(h[under], roads.high(at[under]) - b["style"]["bridge"]["slab"] - UNDER)
+                h[under] = np.minimum(h[under], b["height"](at[under]) - b["style"]["bridge"]["slab"] - UNDER)
     out = np.full(len(s.xy), np.nan)
     out[i] = h
     on = np.isfinite(hard) & np.isfinite(out)
@@ -495,44 +538,54 @@ def build_bridge(b, plan, near, files, ground, z):
     for name in s.names:
         h[name] = np.full(len(s.xy), np.nan)
         i = s.nodes_of(name)
-        h[name][i] = roads.high(s.xy[i]) + (plan.lift(s.xy[i]) if name[1] in ("walk", "kerb") else 0)
+        h[name][i] = b["height"](s.xy[i]) + (plan.lift(s.xy[i]) if name[1] in ("walk", "kerb") else 0)
         tri = s.tri[s.owner == s.names.index(name)]
         add_top(files[roads.library.materials[name[2]]["file"]], name[2], s, tri, h[name])
     walls(s, h, lambda name: files[roads.library.materials[name[2]]["file"]], lambda name: name[2], concrete)
     draw(plan, s, h, ("deck",), concrete)
-    bottom = np.dstack((s.xy[s.tri], (roads.high(s.xy) - look["slab"])[s.tri]))[:, ::-1]
+    bottom = np.dstack((s.xy[s.tri], (b["height"](s.xy) - look["slab"])[s.tri]))[:, ::-1]
     concrete.add(stone, bottom, np.tile((0.0, 0.0, -1.0), (len(bottom), 3, 1)), bottom[..., :2])
 
-    k = np.arange(b["first"], b["last"] + 1)
-    sides = []
-    for q, sign in ((0, 1), (1, -1)):
-        xy = c.xy[k] + c.side[k] * (e.shift[k] + sign * e.outer[q][k])[:, None]
-        base = roads.high(xy)
-        top = base + np.where(e.walk_source[q][k] != "", plan.lift(xy), 0)
+    walks = shapely.union_all([g for name, g in areas if name[1] in ("walk", "kerb")])
+    for xy in open_sides(b):                              # the deck lies to the left of these lines
+        base = b["height"](xy)
+        beside = shapely.dwithin(walks, shapely.points(xy), 0.3) if not walks.is_empty else np.zeros(len(xy), bool)
+        top = base + np.where(beside, plan.lift(xy), 0)
         lo, hi = np.column_stack((xy, base - look["slab"])), np.column_stack((xy, top))
-        open_side = ~shapely.contains_xy(b["beside"], *(xy + sign * c.side[k] * 0.1).T)
-        run = open_side[:-1] | open_side[1:]
-        pair = (lo[:-1], lo[1:], hi[1:], hi[:-1]) if sign < 0 else (lo[1:], lo[:-1], hi[:-1], hi[1:])
-        inside = xy - sign * c.side[k] * look["parapet_width"] / 2
-        line = np.column_stack((inside, top))
-        if run.any():
-            concrete.quad(stone, *(p[run] for p in pair))
-            concrete.box(stone, line[:-1][run], line[1:][run], look["parapet_width"], -0.02, look["parapet_height"])
-            rail, tall = look["railing"], look["railing_height"]
-            for up in (tall - 0.05, (tall + look["parapet_height"]) / 2):
-                concrete.box(rail, line[:-1][run], line[1:][run], 0.05, up, up + 0.05)
-            for p in line[::2][open_side[::2]]:
-                concrete.cylinder(rail, (*p[:2], p[2] + look["parapet_height"] - 0.02), p[2] + tall, 0.03, 6)
-        sides.append(lo)
-    for q in (0, -1):                                     # the ends of the slab
-        a, d = sides[0][q], sides[1][q]
+        concrete.quad(stone, lo[:-1], lo[1:], hi[1:], hi[:-1])
+        ahead = np.gradient(xy, axis=0)
+        ahead /= np.maximum(np.linalg.norm(ahead, axis=1, keepdims=True), 1e-9)
+        line = np.column_stack((xy + np.column_stack((-ahead[:, 1], ahead[:, 0])) * look["parapet_width"] / 2, top))
+        concrete.box(stone, line[:-1], line[1:], look["parapet_width"], -0.02, look["parapet_height"])
+        rail, tall = look["railing"], look["railing_height"]
+        for up in (tall - 0.05, (tall + look["parapet_height"]) / 2):
+            concrete.box(rail, line[:-1], line[1:], 0.05, up, up + 0.05)
+        for p in line[::2]:
+            concrete.cylinder(rail, (*p[:2], p[2] + look["parapet_height"] - 0.02), p[2] + tall, 0.03, 6)
+    for q in (b["first"], b["last"]):                     # the ends of the slab
+        xy = c.xy[q] + c.side[q] * np.array([[e.shift[q] + e.outer[0][q]], [e.shift[q] - e.outer[1][q]]])
+        a, d = np.column_stack((xy, b["height"](xy) - look["slab"]))
         up = np.array((0, 0, look["slab"] - 0.2))      # below the lowest point of the road surface
-        concrete.quad(stone, *((d, a, a + up, d + up) if q == 0 else (a, d, d + up, a + up)))
+        concrete.quad(stone, *((d, a, a + up, d + up) if q == b["first"] else (a, d, d + up, a + up)))
     for xy in columns(b, roads, plan):
         foot = float(ground_height(ground, z, xy))
         if np.isfinite(foot):
-            concrete.cylinder(stone, (*xy, foot - 0.3), float(roads.high(np.array([xy]))[0]) - look["slab"] + 0.02, look["column"] / 2)
+            concrete.cylinder(stone, (*xy, foot - 0.3), float(b["height"](np.array([xy]))[0]) - look["slab"] + 0.02, look["column"] / 2)
             b["columns"].append(xy)
+
+
+def open_sides(b, step=1.0, least=1.5):
+    """The edges of a bridge where nothing continues beside it: lines with places a metre apart, with the deck to their left."""
+    out, whole = [], b["whole"].simplify(0.05)
+    closed = shapely.union_all([b["beside"].buffer(0.05), *(shapely.buffer(e, 0.1) for e in b["ends"])])
+    for line in shapely.get_parts(shapely.line_merge(shapely.union_all([p.boundary for p in shapely.get_parts(whole)]).difference(closed))):
+        if line.length < least:
+            continue
+        xy = shapely.get_coordinates(line.segmentize(step))
+        middle, ahead = (xy[:-1] + xy[1:]) / 2, np.diff(xy, axis=0)
+        left = middle + np.column_stack((-ahead[:, 1], ahead[:, 0])) / np.maximum(np.linalg.norm(ahead, axis=1, keepdims=True), 1e-9) * 0.1
+        out.append(xy if shapely.contains_xy(b["whole"], *left.T).mean() > 0.5 else xy[::-1])
+    return out
 
 
 def columns(b, roads, plan):
