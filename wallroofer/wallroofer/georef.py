@@ -16,7 +16,7 @@ from scipy.ndimage import minimum_filter
 
 from .gltf import load, local_matrix
 
-log = logging.getLogger("roofer")
+log = logging.getLogger("wallroofer")
 SIGMA_XY, SIGMA_H, SIGMA_H_GROUND = 0.10, 0.10, 0.30    # accuracy of a point when the file does not say, metres
 CELL, CLOSE = 0.5, 2.0              # footprint raster; holes smaller than CLOSE are filled, metres
 EAVES = 3                           # a roof may reach this many cells over the walls

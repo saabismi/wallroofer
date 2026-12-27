@@ -175,7 +175,7 @@ landcoverer makes everything on the ground that is not a building or a road: tre
 
 ### wallroofer
 
-wallroofer is a separate Python program in the [wallroofer](..) folder. It does not use roofer's C++ code, which is still in this repository unchanged. The roof fitting is a new method that builds on the simple roof shapes of [historical_city_model](https://github.com/saabismi/historical_city_model).
+wallroofer is a separate Python program in the [wallroofer](..) folder. It does not use roofer's C++ code, which is in [3DBAG/roofer](https://github.com/3DBAG/roofer). The roof fitting is a new method that builds on the simple roof shapes of [historical_city_model](https://github.com/saabismi/historical_city_model).
 
 | File | Task |
 |---|---|
