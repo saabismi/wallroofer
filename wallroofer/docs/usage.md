@@ -434,7 +434,7 @@ Buildings that share a wall get the same wall material. They follow the largest 
 
 If a building was demolished before the point cloud was made, add `"use_points": false` to its file, beside `style`. It then gets its height and roof from the style, and points of whatever stands there now are ignored.
 
-The roof shape normally comes from the point cloud. To choose it yourself, set `"parts.0.roof.type"` to `flat`, `shed`, `gable`, `hip` or `arch`, and `"parts.0.roof.pitch"` in degrees. The whole building then gets one roof of that shape at the measured height. A `hip` roof on a square building is a pyramid.
+The roof shape normally comes from the point cloud. To choose it yourself, set `"parts.0.roof.type"` to `flat`, `shed`, `gable`, `hip` or `arch`, and `"parts.0.roof.pitch"` in degrees. The whole building then gets one roof of that shape at the measured height. A `hip` roof on a square building is a pyramid. A nearly flat roof with steep sheet metal sides above the walls is found in the point cloud automatically.
 
 More entries in the same file are for buildings that need to look like one particular building. All plan coordinates are map coordinates, and heights are metres above `ground` in `report.json`.
 
@@ -442,7 +442,7 @@ More entries in the same file are for buildings that need to look like one parti
 
 `roofs` is a list of roof parts drawn by hand, for example to leave ventilation machines out of a roof. Each has an `outline` (corners) and a `type`: `flat`, `shed`, `gable`, `hip` or `arch`. The points inside the outline give the height and slope. A flat roof can have a `height` instead. The rest of the building is still fitted automatically.
 
-`areas` gives parts of a building their own materials. Each has an `outline` (corners) and a `wall`, a `roof` or both. Roof parts that are mostly inside the outline get them, and a flat roof is cut along it. If outlines overlap, the last one counts. With `"openings": false` the parts inside get no windows or doors, and the entrance goes elsewhere. To change only the walls on one side, add `facing`: two compass bearings, clockwise, for example `[225, 315]` for walls that face west. The `outline` can then be left out, which means the whole building. An area can also have its own `windows` (the same values as under `windows` in a style, or `null` for none) and `stripes`, with or without `facing`.
+`areas` gives parts of a building their own materials. Each has an `outline` (corners) and a `wall`, a `roof` or both. Roof parts that are mostly inside the outline get them, and a flat roof is cut along it. If outlines overlap, the last one counts. With `"openings": false` the parts inside get no windows or doors, and the entrance goes elsewhere. To change only the walls on one side, add `facing`: two compass bearings, clockwise, for example `[225, 315]` for walls that face west. The `outline` can then be left out, which means the whole building. An area can also have its own `windows` (the same values as under `windows` in a style, or `null` for none) and `stripes`, with or without `facing`. With `facing`, `"balconies": {"bays": [0, -1]}` chooses the window places on those walls that get a balcony: 0 is the first from the left seen from outside, and -1 the last. For the whole building, use `"site.balconies": {"bays": [1, 2]}` in `overrides`.
 
 `stripes` are upright stripes of a second material in the wall, for example glass between concrete ribs: `material`, `width` and `gap` in metres, and optional `low` and `high`, the heights where they begin and end. As many as fit are spread evenly along each wall. For the whole building, set `"parts.0.stripes"` in `overrides`.
 
@@ -491,9 +491,13 @@ Everything is in [wallroofer/data](../wallroofer/data):
 | `textures/human/` | Your textures. A PNG with the same name as one in `textures/generated/` replaces it |
 | `textures/materials.json` | The real size of each texture in metres. A new texture needs a line here |
 
-In `style_rules.json`, a rule can have `walls`: a building then gets one of them instead of the wall of the style, always the same one. `min_outside: 1` limits a rule to footprints whose attribute `origin` is something else than `own`; without that attribute such rules are never used.
+In a style, `highest` is a height in metres that no such building reaches. A higher roof part whose points are few or scattered is then taken for a tree over the building and is not used.
+
+In `style_rules.json`, a rule can have `walls`: a building then gets one of them instead of the wall of the style, always the same one. `min_year` and `max_year` limit a rule to buildings of a certain age (the year is 0 when unknown). `min_outside: 1` limits a rule to footprints whose attribute `origin` is something else than `own`; without that attribute such rules are never used.
 
 `wallroofer/tools/roof_colours.py` reads roof materials from an orthophoto into the building files. It never touches a file that you have changed. Run it with `--help` to see what it needs.
+
+`wallroofer/tools/photo_looks.py looks.json <output folder>/buildings --write` adds walls and styles that were read from photos to the building files. It keeps the roof material that is already there and also leaves the files you have changed alone.
 
 In a style with a flat roof, `sloped_material` under `roof` is the texture of the parts whose roof turns out to slope.
 

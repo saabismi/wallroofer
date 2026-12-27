@@ -3,6 +3,7 @@ import importlib.util
 import json
 import math
 import struct
+import sys
 from pathlib import Path
 
 import geopandas as gpd
@@ -1139,3 +1140,75 @@ def test_roof_colours_from_a_photo():
     assert found[0] == ("red", "its neighbours") and found[1] == ("red", "its own roof")
     read = dict(style="a", suggested_style="a", source="roof material: orthophoto", overrides={"parts.0.roof.material": "felt_grey"})
     assert not site.by_hand(read) and site.by_hand(dict(read, overrides={"parts.0.wall": "brick_red"}))
+
+
+def test_tree_over_a_low_building():
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    rules = json.loads((library.dir / "style_rules.json").read_text(encoding="utf-8"))["rules"]
+    shape, rng = box(0, 0, 8, 5), np.random.default_rng(1)
+    spots = rng.uniform((0, 0), (8, 5), (60, 2))
+    leaves, roof = np.column_stack((spots, rng.uniform(4, 16, 60))), np.column_stack((spots, np.full(60, 8.0)))
+    top = lambda points: max(p["top"] for p in site.build(shape, roofs.fit(shape, points), 0.0, 1.0, lambda x, y: 0.0, "42261", [], None, None,
+                                                          dict(id="t", style=None), library, rules)[1]["parts"])
+    assert top(leaves) < 4 and top(roof) == pytest.approx(8, abs=0.2)          # a high shed is kept when its roof is clear
+    good = roofs.Cell(box(0, 0, 9, 8), np.arange(90), roofs.Roof("flat", 4.0), 0.0, 4.0, dict(points=90, within_30cm=0.95))
+    tree = roofs.Cell(box(9, 0, 12, 8), np.arange(30), roofs.Roof("flat", 17.0), 0.0, 17.0, dict(points=30, within_30cm=0.2))
+    assert [c.roof.a for c in site.without_tree_tops([good, tree], 0.0, 9.5)] == [4.0, 4.0]
+
+
+def test_mansard_roof_with_steep_skirts():
+    shape = Polygon([(0, 0), (15, 0), (15, 11), (16.5, 11), (16.5, 18), (-1.5, 18), (-1.5, 11), (0, 11)])
+    plane = lambda x, y: 14.5 - 0.12 * y
+    def height(x, y):
+        inside = (x > 0.4) & (x < 14.6) & (y > 1.2) & (y < 17.2)
+        return np.where(inside, plane(x, y), 11.8)
+    points = cloud(shape, height, 12, 0.02)
+    cell, = roofs.fit(shape, points)
+    r = cell.roof
+    assert r.kind == "mansard" and r.foot == pytest.approx(11.8, abs=0.1) and r.pitch == pytest.approx(6.8, abs=0.3)
+    assert r.z(7, 9) == pytest.approx(plane(7, 9), abs=0.05) and r.z(-1.8, 17) == pytest.approx(11.8, abs=0.1)
+    moved = r.moved(100, 50, 2)
+    assert moved.z(107, 59) == pytest.approx(r.z(7, 9) + 2) and moved.z(98.2, 67) == pytest.approx(r.z(-1.8, 17) + 2)
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    mesh, facts = site.build(shape, [cell], 0.0, 1.0, lambda x, y: 0.0, "42212", [], None, None, dict(id="m", style="07_kerrostalo_1990"), library,
+                             [dict(style="08_kampus", when={}, why="", confidence=0.5)])
+    assert facts["parts"][0]["roof"] == "mansard" and facts["parts"][0]["eave"] == pytest.approx(11.6, abs=0.15)
+    assert np.array(mesh.v)[:, 2].max() == pytest.approx(plane(7, 1.2), abs=0.15)
+    assert roofs.fit(shape, cloud(shape, plane, 12, 0.02))[0].roof.kind == "shed"        # no skirts, no mansard
+
+
+def test_painted_planks_have_one_colour():
+    part = dict(wall="planks_vertical_red", band=dict(material="planks_vertical_brown", low=1, high=2), gable_wall="planks_horizontal_white")
+    site.one_colour(part)
+    assert part == dict(wall="planks_vertical_red", gable_wall="planks_vertical_red")
+    brick = dict(wall="brick_white", band=dict(material="planks_vertical_brown", low=1, high=2), gable_wall="planks_vertical_brown")
+    site.one_colour(brick)
+    assert "band" in brick and brick["gable_wall"] == "planks_vertical_brown"
+
+
+def test_balconies_chosen_for_one_wall():
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    shape = box(0, 0, 24, 12)
+    areas = [dict(outline=shape, facing=[80, 100], wall="render_brown", balconies=dict(bays=[-1]))]
+    _, facts = site.build(shape, roofs.fit(shape, cloud(shape, lambda x, y: 12 + 0 * x)), 0.0, 1.0, lambda x, y: 0.0, "42212", [], None, None,
+                          dict(id="b", style="07_kerrostalo_1990", overrides={"site.balconies": None}), library,
+                          [dict(style="08_kampus", when={}, why="", confidence=0.5)], areas=areas)
+    found = openings(facts, "loggia")
+    assert len(found) >= 3 and len({f["side"] for f in found}) == 1 and min(f["s0"] for f in found) > 6      # the right end of the east wall
+
+
+def test_rules_can_ask_for_the_year():
+    rules = [{"when": {"min_year": 1967, "max_year": 1985}, "style": "06_elementtitalo", "why": "", "confidence": 1}, {"when": {}, "style": "08_kampus", "why": "", "confidence": 1}]
+    shape = shapely.box(0, 0, 30, 12)
+    styles = [site.choose(shape, [], 0, "42212", {"id": "a"}, rules, year=y)[1]["style"][:2] for y in (1975, 1985, None)]
+    assert styles == ["06", "08", "08"]
+
+
+def test_photo_looks_keep_roofs_and_hand_edits():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import photo_looks
+    roof = {"parts.0.roof.material": "felt_red"}
+    look = {"id": "a", "overrides": {"parts.0.wall": "brick_red"}}
+    read = {"id": "a", "style": None, "overrides": roof, "source": "roof material: orthophoto"}
+    assert photo_looks.merge(read, look)["overrides"] == {**roof, "parts.0.wall": "brick_red"}
+    assert photo_looks.merge({"id": "a", "style": None, "overrides": {"parts.0.wall": "brick_white"}}, look) is None

@@ -34,19 +34,23 @@ ARCH_STRIPS = 16              # flat strips that an arched roof is drawn with
 ARCH = 8.0, 1.0, (0.06, 0.5), 10.0      # least span and rise in metres, rise as a share of the span, evidence needed for the shape
 THIN = 1.2               # a strip of a roof part narrower than this can belong to the part beside it
 BEYOND = 2.5              # how far above or below its highest and lowest point a sloping roof may continue
+SKIRT = dict(over=0.3, off=1.8, plane=0.15, share=0.75, below=0.45, drop=0.7, level=0.6, round=0.6, strip=0.02)      # mansard roofs, see mansard()
 SHED_SLOPE, GABLE_SLOPE = (5, 40), (5, 62)      # allowed slopes, degrees
 
 
 @dataclass
 class Roof:
     """Height z = a + b * f, where f depends on the distance t along `across`."""
-    kind: str                       # flat, shed, gable, hip or arch (a barrel vault: f is t squared)
+    kind: str                       # flat, shed, gable, hip, arch (a barrel vault: f is t squared) or mansard (a plane inside steep skirts)
     a: float
     b: float = 0.0
     across: tuple = (0.0, 1.0)      # unit vector across the eaves
     ridge: float = 0.0              # position of the ridge along `across`
     middle: float = 0.0             # hip only: middle of the ridge, measured along it
     half: float = 0.0               # hip only: half the length of the ridge; arch only: half the span
+    upper: tuple = ()               # mansard only: corners of the upper plane; between them and the eaves are the skirts
+    eaves: tuple = ()               # mansard only: corners of the outline at the eaves
+    foot: float = 0.0               # mansard only: height of the eaves, the same all round
 
     def t(self, x, y):
         return np.asarray(x) * self.across[0] + np.asarray(y) * self.across[1] - self.ridge
@@ -57,6 +61,12 @@ class Roof:
 
     def z(self, x, y):
         t = self.t(x, y)
+        if self.kind == "mansard":
+            plane = self.a + self.b * t
+            low = np.full(np.shape(plane), self.foot)
+            for face, up, (k, h) in self.skirts():
+                low = np.where(shapely.intersects_xy(face.buffer(1e-6), x, y), np.asarray(x) * k[0] + np.asarray(y) * k[1] + h, low)
+            return np.where(shapely.intersects_xy(Polygon(self.upper), x, y), plane, low)
         if self.kind == "arch":
             return self.a + self.b * t ** 2
         if self.kind in ("gable", "hip"):
@@ -69,8 +79,32 @@ class Roof:
     def moved(self, dx, dy, dz=0.0):
         """The same roof after shifting the coordinates by (dx, dy, dz)."""
         d = np.array((dx, dy))
+        if self.kind == "mansard":
+            shift = lambda corners: tuple((float(x + dx), float(y + dy)) for x, y in corners)
+            return replace(self, a=self.a + dz, foot=self.foot + dz, ridge=self.ridge + float(d @ np.array(self.across)),
+                           upper=shift(self.upper), eaves=shift(self.eaves))
         return replace(self, a=self.a + dz, ridge=self.ridge + float(d @ np.array(self.across)),
                        middle=self.middle + float(d @ np.array(self.along)))
+
+    def skirts(self):
+        """Mansard only: the triangles between the eaves and the upper plane: (polygon, uphill direction, (slope in x and y, height at 0, 0))."""
+        known = self.__dict__.get("_skirts")
+        if known is None:
+            upper, eaves = Polygon(self.upper), Polygon(self.eaves)
+            known, plane = [], lambda q: self.a + self.b * float(self.t(*q))
+            for g in shapely.get_parts(shapely.constrained_delaunay_triangles(shapely.difference(eaves, upper))):
+                c = np.asarray(g.exterior.coords)[:3]
+                z = [plane(q) if upper.distance(shapely.Point(q)) < 1e-6 else self.foot for q in c]
+                kx, ky, h = np.linalg.solve(np.c_[c, np.ones(3)], z)
+                up, longest = np.array((kx, ky)) / (math.hypot(kx, ky) or 1), 0.0
+                for p, q in zip(c, np.roll(c, -1, 0)):      # the seams go straight up from the eaves
+                    middle, length = shapely.Point((p + q) / 2), float(np.hypot(*(q - p)))
+                    if length > longest and min(upper.exterior.distance(middle), eaves.exterior.distance(middle)) < 1e-6:
+                        n = np.array((q[1] - p[1], p[0] - q[0])) / length
+                        up, longest = n if n @ (kx, ky) >= 0 else -n, length
+                known.append((g, up, ((kx, ky), h)))
+            self.__dict__["_skirts"] = known
+        return known
 
     def faces(self):
         """Large plan polygons, one per roof plane, each with its uphill direction."""
@@ -81,6 +115,8 @@ class Roof:
         at = lambda s, t: tuple(c + u * s + v * t)
         if self.kind == "shed":
             return [(Polygon([at(-m, -m), at(m, -m), at(m, m), at(-m, m)]), v * math.copysign(1, self.b))]
+        if self.kind == "mansard":
+            return [(Polygon(self.upper), v * math.copysign(1, self.b))] + [(g, up) for g, up, _ in self.skirts()]
         if self.kind == "gable":
             return [(Polygon([at(-m, 0), at(m, 0), at(m, k * m), at(-m, k * m)]), -v * k) for k in (1, -1)]
         h = self.half
@@ -216,6 +252,45 @@ def fit_one(xy, z, polygon, weight, middle_gable=False, only=None):
             best = (total, Roof(kind, float(a[i]), 0.0 if kind == "flat" else float(b[i]),
                                 tuple(map(float, v)), float(ridge), **shape.get(i, {})))
     return best
+
+
+def mansard(polygon, xy, z):
+    """A roof of one nearly flat plane with steep skirts down to a level eave all round, or None if the points show something else.
+
+    The skirts are seen from above as a narrow strip, so only a dense cloud shows them. Roofs like this were built
+    on many flat-roofed blocks when they were repaired.
+    """
+    k = SKIRT
+    if polygon.area < 60 or polygon.interiors or len(z) < 2 * polygon.area:
+        return None
+    inner = shapely.contains_xy(polygon.buffer(-k["off"]), *xy.T)
+    if inner.sum() < 30:
+        return None
+    _, roof = fit_one(xy[inner], z[inner], polygon, 1.0)
+    if roof.kind not in ("flat", "shed"):
+        return None
+    miss = z - roof.z(*xy.T)
+    on, low = np.abs(miss) < k["plane"], miss < -k["below"]
+    if on.sum() < k["share"] * len(z) or on[inner].mean() < 0.85 or low.mean() < k["strip"] or low[inner].mean() > 0.03:
+        return None
+    u, v = axes(polygon)                                    # the plane reaches as far as its points do
+    ends = [np.percentile(xy[on] @ d, (0.3, 99.7)) for d in (u, v)]
+    upper = Polygon([u * ends[0][i] + v * ends[1][j] for i, j in ((0, 0), (1, 0), (1, 1), (0, 1))])
+    upper = shapely.intersection(upper, polygon.buffer(-0.1, join_style="mitre"), grid_size=0.001)
+    if upper.geom_type != "Polygon" or upper.interiors:
+        return None
+    foot = float(np.percentile(z[low], 30))
+    level = np.abs(z[low] - foot) < k["level"]
+    inside = shapely.contains_xy(upper.buffer(-0.3), *xy.T)
+    ring = polygon.exterior
+    stops = shapely.get_coordinates(shapely.line_interpolate_point(ring, np.arange(0, ring.length, 1.0)))
+    seen = cKDTree(xy[low]).query(stops)[0] < 1.5     # how much of the outline has low points beside it
+    drop = float(np.median(roof.z(*stops.T))) - foot
+    if seen.mean() < k["round"] or level.mean() < 0.6 or drop < k["drop"] or low[inside].mean() > 0.02:
+        return None
+    eaves = polygon.buffer(k["over"], join_style="mitre")
+    corners = lambda p: tuple((float(x), float(y)) for x, y in shapely.geometry.polygon.orient(p.simplify(0.01)).exterior.coords[:-1])
+    return replace(roof, kind="mansard", upper=corners(upper), eaves=corners(eaves), foot=foot)
 
 
 def without_trees(polygon, points):
@@ -677,9 +752,15 @@ def fit(polygon, points, max_parts=None):
     """Roof parts for one footprint; an empty list when there are too few points."""
     if len(points) < MIN_POINTS:
         return []
+    middle = np.array(polygon.centroid.coords[0])           # small numbers keep the fit accurate
+    local = np.c_[points[:, :2] - middle, points[:, 2]]
+    skirted = None if max_parts else mansard(shapely.transform(polygon, lambda c: c - middle), local[:, :2], local[:, 2])
+    if skirted:                                             # its skirts are narrow: all points are needed to see them
+        return [Cell(polygon, np.arange(len(local)), skirted.moved(*middle), 0.0, float(np.median(local[:, 2])),
+                     quality(local[:, :2], local[:, 2], skirted), local)]
     if len(points) > max(EFFECTIVE_POINTS, MOST_DENSE * polygon.area):
         points = points[np.random.default_rng(0).choice(len(points), int(max(EFFECTIVE_POINTS, MOST_DENSE * polygon.area)), replace=False)]
-    origin = np.array(polygon.centroid.coords[0])         # small numbers keep the fit accurate
+    origin = middle
     poly = shapely.transform(polygon, lambda c: c - origin)
     xy, z = points[:, :2] - origin, points[:, 2]
     weight = min(1.0, max(EFFECTIVE_POINTS, EFFECTIVE_DENSITY * poly.area) / len(z))

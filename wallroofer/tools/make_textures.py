@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
+from scipy.spatial import cKDTree
 
 N = 256
 
@@ -98,6 +99,22 @@ def panel(name, rgb, speckle):
     img = paint(rgb, speckle * noise(rng, 0.6) + 1.5 * noise(rng, 20))
     joint = (x < 2) | (y < 2)
     img[joint] = np.asarray(rgb) * 0.62
+    return img
+
+
+def pesubetoni(name, stones, cement):
+    """Washed concrete elements: the cement is washed off the face, so round gravel of mixed colours shows. A sealed joint around each."""
+    rng = rng_for(name)
+    y, x = np.mgrid[:N, :N]
+    step = N / 80                                 # a stone about every 4 cm
+    spots = (np.indices((80, 80)).reshape(2, -1).T + rng.uniform(0.1, 0.9, (6400, 2))) * step
+    near, which = cKDTree(spots % N, boxsize=N).query(np.c_[y.ravel(), x.ravel()] + 0.5, 2)
+    colours = np.asarray(stones, float)[rng.integers(0, len(stones), 6400)] + rng.normal(0, 9, (6400, 1))
+    img = colours[which[:, 0]].reshape(N, N, 3)
+    edge = np.clip(1 - (near[:, 1] - near[:, 0]) / 1.1, 0, 1).reshape(N, N, 1)
+    img = img * (1 - 0.75 * edge) + np.asarray(cement, float) * 0.75 * edge
+    img = paint(img, 1.8 * noise(rng, 18))
+    img[(x < 2) | (y < 2)] = np.asarray(cement) * 0.62
     return img
 
 
@@ -320,19 +337,30 @@ TEXTURES = {
     "brick_red": ("wall", 2.28, 2.8, brick, ((146, 74, 56), (176, 166, 154))),
     "brick_yellow": ("wall", 2.28, 2.8, brick, ((196, 165, 112), (190, 182, 166))),
     "brick_grey": ("wall", 2.28, 2.8, brick, ((190, 189, 185), (88, 87, 85))),
+    "brick_brown": ("wall", 2.28, 2.8, brick, ((112, 78, 62), (150, 140, 128))),
     "brick_white": ("wall", 2.28, 2.8, brick, ((219, 216, 206), (188, 185, 177))),
     "panel_white": ("wall", 3.0, 2.8, panel, ((217, 215, 207), 2.0)),
     "panel_aggregate": ("wall", 3.0, 2.8, panel, ((164, 156, 145), 13.0)),
+    "pesubetoni_grey": ("wall", 3.0, 2.8, pesubetoni, (((176, 170, 160), (148, 142, 134), (196, 190, 180), (128, 118, 110), (166, 146, 132)), (150, 146, 138))),
+    "pesubetoni_light": ("wall", 3.0, 2.8, pesubetoni, (((214, 208, 196), (196, 188, 174), (226, 222, 212), (174, 166, 154), (204, 188, 170)), (190, 186, 176))),
+    "pesubetoni_brown": ("wall", 3.0, 2.8, pesubetoni, (((158, 128, 108), (136, 104, 88), (178, 152, 132), (118, 92, 80), (166, 140, 124)), (142, 126, 112))),
     "panel_infill_ochre": ("wall", 3.0, 3.0, render, ((186, 156, 116),)),
     "render_white": ("wall", 3.0, 3.0, render, ((226, 223, 213),)),
     "render_yellow": ("wall", 3.0, 3.0, render, ((222, 197, 143),)),
     "render_light_brown": ("wall", 3.0, 3.0, render, ((190, 164, 132),)),
+    "render_cream": ("wall", 3.0, 3.0, render, ((226, 208, 176),)),
+    "render_red": ("wall", 3.0, 3.0, render, ((168, 88, 72),)),
+    "render_ochre": ("wall", 3.0, 3.0, render, ((219, 170, 88),)),
+    "render_brown": ("wall", 3.0, 3.0, render, ((124, 78, 62),)),
     "planks_horizontal_white": ("wall", 2.4, 2.4, planks, ((224, 222, 212), False)),
     "planks_horizontal_yellow": ("wall", 2.4, 2.4, planks, ((217, 189, 126), False)),
     "planks_horizontal_light_yellow": ("wall", 2.4, 2.4, planks, ((232, 214, 160), False)),
     "planks_horizontal_red": ("wall", 2.4, 2.4, planks, ((139, 60, 48), False)),
     "planks_vertical_red": ("wall", 2.4, 2.4, planks, ((139, 60, 48), True)),
     "planks_vertical_brown": ("wall", 2.4, 2.4, planks, ((104, 77, 57), True)),
+    "planks_vertical_grey": ("wall", 2.4, 2.4, planks, ((142, 136, 126), True)),
+    "planks_vertical_ochre": ("wall", 2.4, 2.4, planks, ((204, 156, 96), True)),
+    "planks_horizontal_green": ("wall", 2.4, 2.4, planks, ((150, 168, 134), False)),
     "planks_vertical_white": ("wall", 2.4, 2.4, planks, ((224, 222, 212), True)),
     "metal_sheet_grey": ("wall", 3.2, 3.2, corrugated, ((172, 178, 181),)),
     "metal_sheet_white": ("wall", 3.2, 3.2, corrugated, ((214, 217, 217),)),

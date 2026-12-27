@@ -12,7 +12,7 @@ from shapely.ops import split, unary_union
 
 from . import domes, doors, parking, tower
 from .geometry import CORNER, LOGGIA_H, LOGGIA_W, PIPE_END, PIPE_R, Mesh, Part, tidy_log, triangles
-from .roofs import Cell, Roof, axes, cuts, divide, fit, fit_one, quality
+from .roofs import SKIRT, Cell, Roof, axes, cuts, divide, fit, fit_one, quality
 
 PARAPET = 0.35
 ABOVE_ROOF = 0.3          # a window this much above a lower roof beside it
@@ -40,6 +40,7 @@ PORCH_WIDTH = 4.8         # a closed porch (kuisti) of a detached house is narro
 PORCH_DOOR = 1.7          # its door needs a wall this long
 PORCH_AREA = 3, 16        # and this big, square metres
 ONE_ROOF = 0.55, 30       # share of points within 0.3 m, and slope, that one gable over the whole house needs
+TREE = 0.7, 20           # a part far too high for its style is a tree over the roof with a smaller share of points within 0.3 m, or fewer points
 READ = {"parts.0.roof.material", "parts.0.roof.sloped_material"}      # what tools/roof_colours.py writes, with a "source"
 LOW_CLASSES = "42211", "42221", "42231", "42241", "42251", "42261"      # one or two storeys
 TOUCH = 0.2               # walls closer than this to another building are shared walls
@@ -154,6 +155,20 @@ def split_porch(footprint):
         return footprint, None
     porch = tidy(porch)
     return tidy(shapely.difference(footprint, porch, grid_size=0.001)), porch
+
+
+def without_tree_tops(cells, ground, highest):
+    """The roof parts of a low building when some were fitted to trees over it: those get a flat roof at the eave of the others.
+
+    highest: height above the ground that no such building reaches. Without any other part the list is empty.
+    """
+    tree = [c.median - ground > highest and not c.fit.get("by_hand") and (c.fit["within_30cm"] < TREE[0] or c.fit["points"] < TREE[1]) for c in cells]
+    good = [c for c, t in zip(cells, tree) if not t]
+    if not good:
+        return []
+    main = max(good, key=lambda c: c.polygon.area)
+    eave = float(main.roof.z(*np.vstack(rings(main.polygon)).T).min())
+    return [replace(c, roof=Roof("flat", eave), points=None, median=eave, fit=dict(c.fit, tree=True)) if t else c for c, t in zip(cells, tree)]
 
 
 def measured(cells, area):
@@ -375,7 +390,7 @@ class SitePart(Part):
     def openings(self, name):
         s, w = self.s, self.walls[name]
         win, site = w.get("windows", s.get("windows")), s["site"]
-        long = w["long"] or bool(w.get("windows")) and w["L"] >= 3       # windows chosen for this wall
+        long = w["long"] or bool(w.get("windows") or w.get("balconies")) and w["L"] >= 3       # windows chosen for this wall
         over = w["part"].highest_at if w.get("above") else None     # a lower part of the building stands in front
         if (w["shared"] and not over) or w["L"] < 1.6:
             return []
@@ -491,9 +506,9 @@ class SitePart(Part):
             add_basement_doors(rule["type"], [bays[i] for i, _ in doors])
             doors = []
         doors = dict(doors)
-        b = site.get("balconies")
-        if b and w["role"] == "back" and w["long"] and L >= 8 and s["storeys"] > 1:
-            balconies = list(range(b["first"], n, b["every"]))
+        b = w.get("balconies", site.get("balconies") if w["role"] == "back" and w["long"] and L >= 8 else None)
+        if b and s["storeys"] > 1:                          # bays: places chosen by hand, from the left end or, below zero, from the right
+            balconies = [i % n for i in b["bays"] if -n <= i < n] if "bays" in b else list(range(b["first"], n, b["every"]))
         recessed = s.get("balconies", {}).get("recessed")
         lower = lambda c: min(q["lower"] for q in under(c - 0.3, c + 0.3))
         sides = win and w["role"] in win.get("sides", ["front", "back", "side"])
@@ -514,6 +529,8 @@ class SitePart(Part):
                 if k == -lower(c) and i in doors and not alone:
                     if not add_door(doors[i], c) and not s.get("keep_windows"):
                         continue
+                if i in balconies and recessed:             # a balcony is wider than a window: keep it off the corner
+                    c = min(max(c, corner + LOGGIA_W / 2), L - corner - LOGGIA_W / 2)
                 if i in balconies and recessed and floor > max(q["ground"] for q in under(c - 1, c + 1)) \
                         and add("loggia", (s["wall"], LOGGIA_W, LOGGIA_H), c, floor, 0.2):
                     continue
@@ -600,6 +617,9 @@ class SitePart(Part):
         height = lambda p: float(f.z(*p))
         for face, up in f.faces():
             level = np.array([-up[1], up[0]])                   # along the eaves
+            if f.kind == "mansard":                             # each skirt has its own slope
+                middle = np.array(face.representative_point().coords[0])
+                stretch = math.hypot(1, (height(middle + up * 1e-3) - height(middle)) / 1e-3)
             uv = lambda p: (float(np.dot(p, level)), stretch * float(np.dot(p, up)))
             if f.kind == "arch":
                 uv = lambda p: (float(np.dot(p, level)), float(f.length(f.t(*p))))
@@ -704,16 +724,17 @@ def choose_style(rules, facts):
     raise ValueError("style_rules.json: no rule matched; add one with an empty \"when\"")
 
 
-def choose(footprint, cells, ground, use_class, spec, rules, outside=False):
+def choose(footprint, cells, ground, use_class, spec, rules, outside=False, year=None):
     """Style of a building, written to its specification, and the facts and the rule behind it.
 
     outside: not in the area whose own footprints the usual rules were made for.
+    year: when it was built, if known; the year in the specification goes first.
     """
     main = max(cells, key=lambda c: c.polygon.area) if cells else None
     eave = float(main.roof.z(*np.vstack(rings(main.polygon)).T).min()) - ground if main else 0
     # a low hall can be the largest part of a tall building, so the average height counts as well
     average = sum((float(c.roof.z(*c.polygon.centroid.coords[0])) - ground) * c.polygon.area for c in cells) / footprint.area
-    facts = dict(use_class=use_class, outside=int(outside), length=longest(footprint), area=footprint.area,
+    facts = dict(use_class=use_class, outside=int(outside), year=spec.get("year") or year or 0, length=longest(footprint), area=footprint.area,
                  roundness=4 * math.pi * footprint.area / footprint.length ** 2, measured=int(bool(cells)),
                  pitch=main.roof.pitch if main else 0, height=eave, storeys=max(1, int(eave / 3 + 0.2), int(average / 3)))
     rule = choose_style(rules, facts)
@@ -729,6 +750,15 @@ def usual_wall(spec, style, rule):
     if "walls" not in rule or spec["style"] != rule["style"] or "parts.0.wall" in spec.get("overrides", {}):
         return wall
     return rule["walls"][zlib.crc32(spec["id"].encode()) % len(rule["walls"])]
+
+
+def one_colour(part):
+    """A wall of painted planks has no bands or gables of planks in another colour."""
+    kind = part["wall"].split("_")[0]
+    if kind == "planks" and (part.get("band") or {}).get("material", "").startswith(kind):
+        part.pop("band")
+    if kind == "planks" and (part.get("gable_wall") or "").startswith(kind) and part["gable_wall"].split("_")[2:] != part["wall"].split("_")[2:]:
+        part["gable_wall"] = part["wall"]
 
 
 def overlay(shape, outline):
@@ -1000,11 +1030,14 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
     closed = [a["outline"] for a in areas if a.get("openings") is False and "facing" not in a]
     entrance = front_wall(footprint, [(n, None) for n in neighbours], roads, highways, closed=closed)
     front = outward(entrance)
-    facts, rule = choose(footprint, cells, ground, use_class, spec, rules, outside)
+    facts, rule = choose(footprint, cells, ground, use_class, spec, rules, outside, known and known[0])
     style = library.resolve(spec)
     age = doors.furnish(style, spec, known, library.door_rules)
     base = style["parts"][0]
     base["wall"] = wall or usual_wall(spec, style, rule)
+    one_colour(base)
+    if "highest" in base:
+        cells = without_tree_tops(cells, ground, base["highest"])
     if "water_tower" in base or "parking" in base:
         mesh = Mesh()
         if "parking" in base:
@@ -1087,9 +1120,10 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
             if "facing" not in a and overlay(polygon, a["outline"])[0].area > polygon.area / 2:
                 s["wall"], s["roof"]["material"] = a.get("wall", s["wall"]), a.get("roof", s["roof"]["material"])
                 s.update({k: a[k] for k in ("windows", "stripes") if k in a})
+                one_colour(s)
                 if a.get("openings") is False:              # no windows, doors or balconies
                     s.update(windows=None, attic=None, site=dict(s["site"], entrance=None, back_doors=None, balconies=None), closed=True)
-        s["roof"]["overhang"] = min(s["roof"]["overhang"], 0.1 * longest(polygon))
+        s["roof"]["overhang"] = SKIRT["over"] if roof.kind == "mansard" else min(s["roof"]["overhang"], 0.1 * longest(polygon))
         part = SitePart(s, polygon, roof, ground, mesh, [], library, terrain)
         s["plinth"] = min(s["plinth"], max(0.05, part.H - 2.0))
         s["storeys"], s["storey_h"] = storeys(s, part.H, most_storeys(use_class, s, part.H))
@@ -1121,8 +1155,9 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
             for a in areas:
                 if "facing" in a and (bearing - a["facing"][0]) % 360 <= (a["facing"][1] - a["facing"][0]) % 360 \
                         and a["outline"].distance(middle) < 0.1:
-                    w.update({new: a[k] for k, new in (("wall", "material"), ("stripes", "stripes"), ("windows", "windows")) if k in a})
+                    w.update({new: a[k] for k, new in (("wall", "material"), ("stripes", "stripes"), ("windows", "windows"), ("balconies", "balconies")) if k in a})
                     if part.s.get("closed"):
+                        w.pop("balconies", None)
                         w.pop("windows", None)
             part.walls[f"wall{i}"] = w
     free = [w for p in parts for w in p.walls.values() if not w["shared"]]
