@@ -315,7 +315,13 @@ def run(s):
     if detail and not detail.sharp():
         log.warning("the photo is too coarse for crossings and lane markings: give one with pixels of %.1f m or less as --detail-source", marks.PIXEL)
         detail = None
-    plan = tiles.Plan(network, lots, detail)
+    grid = Grid(s, photo.bounds)
+    try:
+        chosen = [tuple(int(v) for v in t.split("_")) for t in s.get("tile") or ()]
+    except ValueError:
+        sys.exit("roader: write a tile as column_row, for example --tile 4_5 or --tile=-5_3")
+    only = shapely.union_all([grid.box(k) for k in chosen]).buffer(grid.size / 4) if chosen else None       # where the lines of parking spots are needed
+    plan = tiles.Plan(network, lots, detail, only)
     if s.get("polygon_source") and not s.get("no_yards"):
         found = described(yards.find(photo, shapely.get_parts(shapes.polygons(shapely.union_all(shapely.make_valid(prints)))), plan, built, drawn, leave), photo, library, specs)
         plan.add(found)
@@ -323,12 +329,7 @@ def run(s):
         log.info("%d yards and driveways (%.0f s)", len(found), time.time() - started)
     log.info("%d islands, %d zebra crossings (%.0f s)", len(plan.island_rows), sum(r[0] == "zebra crossing" for r in plan.mark_rows), time.time() - started)
 
-    grid = Grid(s, photo.bounds)
-    try:
-        keys = [tuple(int(v) for v in t.split("_")) for t in s.get("tile") or ()] or grid.keys(area.bounds)
-    except ValueError:
-        sys.exit("roader: write a tile as column_row, for example --tile 4_5 or --tile=-5_3")
-    keys = [k for k in keys if grid.box(k).intersection(area).area > 1]
+    keys = [k for k in chosen or grid.keys(area.bounds) if grid.box(k).intersection(area).area > 1]
     x, y = grid.middle((0, 0)) - grid.size / 2
     seen = set(map(tuple, np.unique(np.floor((points[:, :2] - (x, y)) / grid.size).astype(int), axis=0).tolist()))
     sea = shapes.polygons(shapely.force_2d(gpd.read_file(s["sea_source"]).to_crs(crs).union_all())) if s.get("sea_source") else None
