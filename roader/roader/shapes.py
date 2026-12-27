@@ -1,6 +1,7 @@
 """From edges to the areas of lanes, sidewalks, kerbs, footpaths and parking areas."""
 import numpy as np
 import shapely
+from affine import Affine
 from rasterio import features
 from scipy import ndimage
 
@@ -12,6 +13,7 @@ LOT_AREA = 150          # square metres of the smallest parking area found from 
 LEAF = 0.09             # greenness of grass and leaves, at least
 STRIP_AREA = 15         # square metres of a strip of grass that stays; less than that may be a green car
 UNDER = 1.5             # metres to the next ground point, for ground that was measured before a building was there
+BLOCK, MARGIN = 500, 30  # pixels; the photo is traced in squares of this size, with a margin
 LOT_WIDTH = 2.8         # metres; half the width a parking area has everywhere
 
 
@@ -118,13 +120,34 @@ def roofs(known, points, ground):
     return known | real[label]
 
 
-def hedges(photo, built):
-    """Grass and hedges that are clearly visible, also narrow strips of them: they part a parking area from a road, or its rows."""
+def hedges(photo, built, places=None):
+    """Grass and hedges that are clearly visible, also narrow strips of them: they part a parking area from a road, or its rows.
+
+    A list of polygons, cut along the squares in which the photo is traced. Squares without any of `places` (a mask) are left out.
+    """
     green = (photo.hard < -0.3) & (photo.green > LEAF) & ~photo.dark & ~built
     label, count = ndimage.label(green)
     green = (np.bincount(label.ravel(), minlength=count + 1) * photo.pixel.prod() > STRIP_AREA)[label] & green
-    g = [shapely.Polygon(v["coordinates"][0], v["coordinates"][1:]) for v, _ in features.shapes(green.astype("u1"), green, transform=photo.transform)]
-    return polygons(shapely.union_all(shapely.buffer(shapely.simplify(shapely.buffer(g, 0.8), 1.0), -0.8))) if g else shapely.Polygon()
+    (h, w), out = green.shape, []
+    for r in range(0, h, BLOCK):                          # in blocks: all the woods of a town are one shape, which takes minutes
+        for c in range(0, w, BLOCK):
+            top, left = max(0, r - MARGIN), max(0, c - MARGIN)
+            part = np.s_[top:r + BLOCK + MARGIN, left:c + BLOCK + MARGIN]
+            if places is not None and not places[part].any():
+                continue
+            cut = green[part]
+            place = photo.transform * Affine.translation(left, top)
+            g = [shapely.Polygon(v["coordinates"][0], v["coordinates"][1:]) for v, _ in features.shapes(cut.astype("u1"), cut, transform=place)]
+            if g:
+                here = shapely.box(*sorted_box(photo.transform * (c, r), photo.transform * (min(c + BLOCK, w), min(r + BLOCK, h))))
+                whole = shapely.union_all(shapely.make_valid(shapely.buffer(shapely.simplify(shapely.buffer(g, 0.8, quad_segs=2), 1.0), -0.8, quad_segs=2)))
+                out += [p for p in shapely.get_parts(whole.intersection(here)) if p.geom_type == "Polygon" and p.area > 0.01]
+    return out
+
+
+def sorted_box(a, b):
+    """Bounds of the rectangle between two corners."""
+    return min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])
 
 
 def parking(photo, roads, lanes, built, known):
@@ -136,8 +159,10 @@ def parking(photo, roads, lanes, built, known):
     seen = photo.hard > 0.1
     guess = photo.paint(known.buffer(-1)) & (photo.dark | (photo.hard > -0.3)) & ~seen         # tree shadow inside a mapped area
     open_ground = (seen | guess) & ~built
-    strips = hedges(photo, built)
-    planted = photo.paint(strips)
+    wide = open_ground & ~road
+    strips = hedges(photo, built, shrunk(grown(wide, 1.6), LOT_WIDTH + 1.0))
+    beds = shapely.STRtree(strips)
+    planted = photo.paint(shapely.multipolygons(strips))
     closed = shrunk(grown(open_ground, 1.6), 1.6) & ~built & ~planted                    # cars and their shadows
     free = closed & ~road
     free = grown(shrunk(free, LOT_WIDTH), LOT_WIDTH) & free
@@ -160,7 +185,7 @@ def parking(photo, roads, lanes, built, known):
         # close the narrow gap that is left between the area and the road
         near = around(roads, p.buffer(5))
         p = polygons(p.union(near.intersection(p.buffer(4))).buffer(1.5).buffer(-1.5).intersection(p.buffer(3)).difference(near))
-        p = polygons(p.difference(around(strips, p)))
+        p = polygons(p.difference(shapely.union_all([strips[i] for i in beds.query(p)])))
         r0, r1, c0, c1 = window(photo, traced)
         block = (label[r0:r1, c0:c1] == k)
         visible = float(seen[r0:r1, c0:c1][block].mean())
@@ -171,7 +196,8 @@ def parking(photo, roads, lanes, built, known):
 
 
 def window(photo, g):
-    """Rows and columns of the photo that hold a geometry."""
+    """Rows and columns of the photo that hold a geometry; none of them where it is outside the photo."""
     (r1, r0), (c0, c1) = photo.pixels(np.array([[g.bounds[0], g.bounds[1]], [g.bounds[2], g.bounds[3]]]))
     h, w = photo.hard.shape
-    return max(int(r0), 0), min(int(r1) + 2, h), max(int(c0), 0), min(int(c1) + 2, w)
+    r0, c0 = min(max(int(r0), 0), h), min(max(int(c0), 0), w)
+    return r0, max(min(int(r1) + 2, h), r0), c0, max(min(int(c1) + 2, w), c0)

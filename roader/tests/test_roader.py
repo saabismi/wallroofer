@@ -498,3 +498,22 @@ def test_a_door_where_stairs_meet_a_wall():
     s = finished(platform="none")
     assert [d["at"] for _, d in stairs.doors([s], [close])] == [pytest.approx([10, 23.5])]
     assert not stairs.doors([finished()], [shapely.box(0, 35, 30, 45)])
+
+
+def test_junctions_outside_the_photo_are_left_alone():
+    lanes = shapely.union_all([shapely.box(0, 24, 60, 30), shapely.box(27, 0, 33, 60)])
+    photo = Picture(shapely.box(0, 0, 20, 20))
+    inside = np.array([[30.0, 27.0]])
+    far = np.array([[-500.0, 27.0], [30.0, 900.0], [30.0, 27.0]])
+    assert refine.curves(photo, lanes, shapely.Polygon(), far).equals(refine.curves(photo, lanes, shapely.Polygon(), inside))
+    assert shapes.window(photo, shapely.Point(-500, 27).buffer(55))[2:] == (0, 0)
+
+
+def test_hedges_are_whole_across_the_squares_of_the_photo(tmp_path, monkeypatch):
+    p = lawn(tmp_path, shapely.box(10, 10, 70, 30), shapely.box(10, 33, 70, 60))
+    none = np.zeros(p.hard.shape, bool)
+    whole = shapely.union_all(shapes.hedges(p, none))
+    monkeypatch.setattr(shapes, "BLOCK", 97)
+    parts = shapely.union_all(shapes.hedges(p, none))
+    assert whole.area > 3000
+    assert whole.symmetric_difference(parts).buffer(-0.5).is_empty        # only the drawing of the sides may differ a little

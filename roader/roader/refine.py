@@ -99,24 +99,27 @@ def curves(photo, lanes, others, nodes):
     out, seen = [], photo.hard > 0
     for x, y in nodes:
         place = shapely.Point(x, y).buffer(BEND)
+        r0, r1, c0, c1 = shapes.window(photo, place)
+        if r0 == r1 or c0 == c1:                           # a junction outside the photo
+            continue
+        taken = shapes.around(others, place)
         near = shapes.around(lanes, place.buffer(WIDE_BEND)).intersection(place.buffer(WIDE_BEND))
         full = shapes.polygons(shapely.union_all([shapely.Polygon(p.exterior) for p in shapely.get_parts(shapes.polygons(near))]))
         wide, tight = (shapes.polygons(corners(full, r).intersection(place)) for r in (WIDE_BEND, TIGHT_BEND))
         if wide.is_empty:
             continue
-        r0, r1, c0, c1 = shapes.window(photo, place)
         cut = np.s_[r0:r1, c0:c1]
         hidden = photo.dark[cut] | crowns(photo.covered[cut])
         grass = outlines(photo, ndimage.binary_opening((photo.hard[cut] < -0.1) & ~hidden, disc(THIN)), (r0, c0), 1.2, 0.4)
         paved = outlines(photo, seen[cut] & ~hidden, (r0, c0), 1.2, 0.4)
         unseen = outlines(photo, hidden, (r0, c0), 1.2, 0.4).intersection(near.buffer(BESIDE))
-        more = shapes.polygons(wide.intersection(paved.union(unseen)).union(tight).difference(shapely.union_all([grass, others])))
+        more = shapes.polygons(wide.intersection(paved.union(unseen)).union(tight).difference(shapely.union_all([grass, taken])))
         more = shapes.opened(near.union(more), SMOOTH).difference(near)                 # no teeth or thin tongues along the edge
         whole = shapes.polygons(shapely.union_all([full, more]))
         nicks = [p for p in shapely.get_parts(corners(whole, WIDE_BEND)) if p.area < SCRAP]
-        more = shapes.polygons(shapely.union_all([more, *nicks]).intersection(place).difference(others))
+        more = shapes.polygons(shapely.union_all([more, *nicks]).intersection(place).difference(taken))
         more = [p for p in shapely.get_parts(shapes.opened(more, 0.2)) if p.area > 2]
-        around = shapely.union_all([near, others.intersection(place), *more])
+        around = shapely.union_all([near, taken.intersection(place), *more])
         out += more + [h for p in shapely.get_parts(shapes.polygons(around)) for h in map(shapely.Polygon, p.interiors) if h.area < SCRAP and more]
     return shapes.polygons(shapely.union_all(out)) if out else shapely.Polygon()
 

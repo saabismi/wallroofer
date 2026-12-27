@@ -171,7 +171,7 @@ class Plan:
         gather = lambda *kinds: shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[0] == "main" and k[1] in kinds]))
         lanes = gather("lane")
         rest = shapely.union_all([g for k, g in self.parts.items() if k[:2] != ("main", "lane")] + [g for g, _ in lots])
-        nodes = np.array([c.xy[k] for c in roads.chains if c.kind == "car" for k, n in c.knots if roads.ends[n] > 2])
+        nodes = np.array(list({n: c.xy[k] for c in roads.chains if c.kind == "car" for k, n in c.knots if roads.ends[n] > 2}.values()))    # each once
         grass, self.extra = refine.refine(roads.photo, lanes, rest, nodes)
         lifted = shapely.union_all([g for k, g in self.parts.items() if k[0] != "main"]).buffer(1)
         grass, self.extra = (shapes.polygons(g.difference(lifted)) for g in (grass, self.extra))
@@ -201,9 +201,11 @@ class Plan:
             self.parts[k] = shapes.opened(self.parts[k].difference(self.islands))
         lanes = gather("lane")
         curves = refine.curves(roads.photo, lanes, shapely.union_all([rest, lifted, self.islands]), nodes)
+        more = {}
         for p in shapely.get_parts(curves):
-            k = min(mains, key=lambda k: self.parts[k].distance(p))
-            self.parts[k] = shapes.polygons(self.parts[k].union(p.buffer(0.02)).difference(self.islands))
+            more.setdefault(min(mains, key=lambda k: self.parts[k].distance(p)), []).append(p.buffer(0.02))
+        for k, v in more.items():                                       # all at once: the lanes of a whole town are one large shape
+            self.parts[k] = shapes.polygons(self.parts[k].union(shapely.union_all(v)).difference(self.islands))
 
     def bridge(self, b):
         c = self.roads.chains[b["chain"]]
