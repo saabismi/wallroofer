@@ -35,3 +35,4 @@ for row in range(12):
 save("paving_grey", (158, 153, 143), [4 * noise(0.8) + 4 * noise(6)], brick)
 save("marking_white", (222, 222, 214), [5 * noise(0.8) + 5 * noise(5)])
 save("marking_yellow", (214, 170, 58), [5 * noise(0.8) + 5 * noise(5)])
+save("railing_light", (226, 228, 229), [1.5 * noise(1.0)])

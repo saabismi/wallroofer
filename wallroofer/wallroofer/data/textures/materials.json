@@ -159,6 +159,16 @@
   "width_m": 2.0,
   "height_m": 2.0
  },
+ "concrete": {
+  "group": "wall",
+  "width_m": 2.0,
+  "height_m": 2.0
+ },
+ "railing_light": {
+  "group": "wall",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
  "concrete_light": {
   "group": "wall",
   "width_m": 4.0,

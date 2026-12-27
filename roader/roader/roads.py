@@ -240,11 +240,11 @@ class Roads:
                         c.zone[k] = -1
                         k += step
 
-    def rise(self, points):
-        """Heights of all stations. A lower road without points of its own gets the usual clearance."""
+    def rise(self, points, stairs=()):
+        """Heights of all stations. A lower road without points of its own gets the usual clearance; a footpath follows its stairs."""
         half = [c.edges.outer.max(0) for c in self.chains]
         z, used = heights.solve(self.chains, half, self.level, points)
-        fixed = self.shared_decks(z)
+        fixed = self.shared_decks(z) + self.on_stairs(stairs)
         if fixed:
             z, used = heights.solve(self.chains, half, self.level, points, fixed)
         for b in self.bridges:
@@ -261,6 +261,19 @@ class Roads:
             c.z, c.used = h, n
             c.grade = np.gradient(h) if len(h) > 1 else np.zeros(1)
         self.points = points
+
+    def on_stairs(self, stairs):
+        """Footpaths that run up a staircase of the list have its height there."""
+        feet = [(n, c) for n, c in enumerate(self.chains) if c.kind == "foot"]
+        if not stairs or not feet:
+            return []
+        tree, fixed = shapely.STRtree([shapely.LineString(c.xy) for _, c in feet]), []
+        for s in stairs:
+            for i in () if s.free else tree.query(s.area, predicate="intersects"):
+                n, c = feet[i]
+                h = s.height(c.xy)
+                fixed += [(n, int(k), float(h[k])) for k in np.flatnonzero(np.isfinite(h) & (self.level[n] == 0))]
+        return fixed
 
     def shared_decks(self, z):
         """A footpath on the same bridge as a road is at the height of that road."""

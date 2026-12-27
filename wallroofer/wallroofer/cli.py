@@ -20,7 +20,7 @@ from scipy.interpolate import LinearNDInterpolator
 from scipy.spatial import QhullError, cKDTree
 from shapely.geometry import box
 
-from . import __version__, domes, doors, extras, georef, qgis, roofs, scans, site
+from . import __version__, domes, doors, extras, georef, qgis, roofs, scans, site, stairs
 from .geometry import Library
 from .gltf import Gltf, save
 
@@ -53,6 +53,7 @@ def parser():
     g.add_argument("--year-attribute", help=f"footprint attribute with the year or date of completion; default {YEAR}, if there is one")
     g.add_argument("--purpose-attribute",
                    help=f"footprint attribute with the purpose code (building classification 2018); default {PURPOSE}, if there is one")
+    g.add_argument("--stairs-source", help="list of outdoor stairs and retaining walls, the same file as in roader; those with builder = building are drawn")
     g.add_argument("--road-source", help="road lines; entrances face a nearby road; highways are ignored")
     g.add_argument("--road-attribute", help="road class attribute; default LUOKKA")
     g.add_argument("--highway-class", type=int, action="append",
@@ -106,7 +107,7 @@ def settings(argv):
     for key, what in (("clouds", "point cloud"), ("polygon_source", "footprints"), ("output_directory", "output directory")):
         if not s.get(key):
             p.error(f"no {what} given")
-    for key in ("polygon_source", "use_source", "road_source", "scans", "manifest", "library"):
+    for key in ("polygon_source", "use_source", "road_source", "stairs_source", "scans", "manifest", "library"):
         if s.get(key) and not Path(s[key]).exists():
             p.error(f"{key.replace('_', '-')}: {s[key]} does not exist")
     if s.get("manifest") and not s.get("map_origin"):
@@ -465,6 +466,45 @@ def connected_walls(links, chosen, shapes, fitted, levels, classes, specs, libra
     return site.shared_walls(links, walls, [g.area for g in shapes], own)
 
 
+def append(total, mesh):
+    """Add the faces of one mesh to another."""
+    start = len(total.v)
+    total.v += mesh.v
+    total.f += [tuple(i + start for i in f) for f in mesh.f]
+    total.uv += mesh.uv
+    total.m += mesh.m
+    total.n += mesh.n
+
+
+def outdoor_stairs(s, grid, wanted, ground, tree, library, crs):
+    """Stairs and retaining walls of the list that touch buildings: (tile, mesh) for the tiles that are built."""
+    if not s.get("stairs_source"):
+        return
+    steps, slabs = stairs.read(s["stairs_source"], crs)
+    stairs.settle(steps, ground, tree)
+    beside = shapely.STRtree([w.area for w in slabs])
+    number = 0
+    for f in steps + slabs:
+        key = grid.key(f.area)
+        if f.builder != "building" or key not in wanted:
+            continue
+        if f.material not in library.materials:
+            log.warning("stairs %s: there is no material %s; concrete is used", f.id, f.material)
+            f.material = "concrete"
+        middle, mesh = grid.middle(key), site.Mesh()
+
+        def add(material, xyz, normals, uv):
+            for p, n, t in zip(xyz, normals, uv):
+                mesh.face([(*(q[:2] - middle), q[2]) for q in p], t.tolist(), material, [tuple(v) for v in n])
+
+        height = surface(around(f.area, ground, tree), middle)
+        make = stairs.Builder(add, lambda at: np.array([height(*(p - middle)) for p in at]), [slabs[i] for i in beside.query(f.area.buffer(3))])
+        (make.wall if isinstance(f, stairs.Wall) else make.staircase)(f)
+        number += 1
+        yield key, mesh
+    log.info("%d outdoor stairs and retaining walls beside buildings", number)
+
+
 def run(s):
     started = time.time()
     out = Path(s["output_directory"])
@@ -609,12 +649,9 @@ def run(s):
             facts["scan"] = scan.name
         report.append(dict(facts, points=len(points), tile="{}_{}".format(*key)))
         total = covered.setdefault(scan.name, site.Mesh()) if scan else tiles.setdefault(key, site.Mesh())
-        start = len(total.v)
-        total.v += mesh.v
-        total.f += [tuple(i + start for i in f) for f in mesh.f]
-        total.uv += mesh.uv
-        total.m += mesh.m
-        total.n += mesh.n
+        append(total, mesh)
+    for key, mesh in outdoor_stairs(s, grid, wanted, ground, ground_tree, library, source.crs):
+        append(tiles.setdefault(key, site.Mesh()), mesh)
     manifest = grid.earlier_manifest(out / "tiles")
     for key in wanted:
         manifest["tiles"].pop("{}_{}".format(*key), None)

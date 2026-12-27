@@ -15,7 +15,7 @@ import pandas as pd
 import shapely
 from scipy.spatial import cKDTree
 
-from . import __version__, gltf, heights, marks, qgis, roads, shapes, tiles
+from . import __version__, gltf, heights, marks, qgis, roads, shapes, stairs, tiles
 from .library import Library
 from .photo import Photo
 
@@ -42,6 +42,7 @@ def parser():
     g.add_argument("--detail-source", action="append", help="sharp photo (pixels of 0.3 m or less) for crossings and lane markings, a file or a folder with its map sheets; can be repeated, the best first; "
                    "default: the orthophoto, if it is sharp enough")
     g.add_argument("--no-marks", action="store_true", default=None, help="leave out zebra crossings and lane markings")
+    g.add_argument("--stairs-source", help="list of outdoor stairs and retaining walls; the ground is shaped to all of them, those with builder = path are drawn")
     g.add_argument("--sea-source", help="sea areas; the ground under them is made flat")
     g.add_argument("--grnd-class", type=int, help="LAS class of ground points; default 2")
     g.add_argument("--bld-class", type=int, help="LAS class of building points; default 6")
@@ -86,7 +87,7 @@ def settings(argv):
     for key in (*inputs, "output_directory"):
         if not s.get(key):
             p.error(f"no {key.replace('_', ' ')} given")
-    for key in (*inputs, "parking_source", "polygon_source", "sea_source", "tree_source", "detail_source", "manifest", "library"):
+    for key in (*inputs, "parking_source", "polygon_source", "stairs_source", "sea_source", "tree_source", "detail_source", "manifest", "library"):
         for path in s[key] if isinstance(s.get(key), list) else [s.get(key)]:
             if path and not Path(path).exists():
                 p.error(f"{key.replace('_', '-')}: {path} does not exist")
@@ -273,7 +274,9 @@ def run(s):
     network.surfaces()
     log.info("road edges measured (%.0f s)", time.time() - started)
     network.crossings()
-    network.rise(points)
+    flights = stairs.read(s["stairs_source"], crs) if s.get("stairs_source") else ([], [])
+    tree = cKDTree(points[:, :2])
+    network.rise(points, stairs.settle(flights[0], points, tree))
     network.fields()
     lots = find_lots(s, photo, network, library, built, specs, crs)
     log.info("%d parking areas and yards, %d bridges (%.0f s)", len(lots), len(network.bridges), time.time() - started)
@@ -286,7 +289,9 @@ def run(s):
     if detail and not detail.sharp():
         log.warning("the photo is too coarse for crossings and lane markings: give one with pixels of %.1f m or less as --detail-source", marks.PIXEL)
         detail = None
-    plan = tiles.Plan(network, lots, detail)
+    plan = tiles.Plan(network, lots, detail, flights)
+    if s.get("stairs_source"):
+        log.info("%d staircases and %d retaining walls", *map(len, flights))
     log.info("%d islands, %d zebra crossings (%.0f s)", len(plan.island_rows), sum(r[0] == "zebra crossing" for r in plan.mark_rows), time.time() - started)
 
     grid = Grid(s, photo.bounds)
@@ -311,7 +316,7 @@ def run(s):
     if (folder / "manifest.json").exists():                       # keep the tiles of earlier runs on the same grid
         old = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
         manifest = old if all(np.allclose(old.get(k, np.nan), empty[k]) for k in empty if k != "tiles") else empty
-    checks, tree = {}, cKDTree(points[:, :2])
+    checks = {}
 
     def make(key):
         box = grid.box(key).intersection(area)

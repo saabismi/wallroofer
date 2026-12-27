@@ -366,6 +366,8 @@ TEXTURES = {
     "metal_sheet_white": ("wall", 3.2, 3.2, corrugated, ((214, 217, 217),)),
     "metal_sheet_blue": ("wall", 3.2, 3.2, corrugated, ((98, 130, 158),)),
     "plinth_concrete": ("wall", 2.0, 2.0, plain, ((150, 148, 143),)),
+    "concrete": ("wall", 2.0, 2.0, plain, ((156, 154, 148),)),
+    "railing_light": ("wall", 1.0, 1.0, plain, ((226, 228, 229),)),
     "concrete_light": ("wall", 4.0, 4.0, boards, ((198, 196, 189), True)),
     "concrete_bare": ("wall", 4.0, 4.0, boards, ((170, 169, 165), True)),
     "concrete_boards": ("wall", 4.0, 4.0, boards, ((163, 162, 158), False)),

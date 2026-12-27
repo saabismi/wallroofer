@@ -3,7 +3,7 @@ import numpy as np
 import shapely
 from scipy.spatial import cKDTree
 
-from . import heights, islands, marks, refine, second, shapes
+from . import heights, islands, marks, refine, second, shapes, stairs
 from .mesh import Mesh, Surface
 
 TERRAIN = 1.5           # metres between terrain points
@@ -11,14 +11,17 @@ UNDER = 0.35            # metres that ground stays below a bridge
 SEA_STEP = 25.0         # metres between points on the flat bottom of the sea
 LAND = ("terrain", "sea")
 LIFT = 0.012            # metres that paint lies above the road, so that it never flickers
+WALL_SIDE = 0.6         # metres from the middle of a retaining wall, where the height of the ground is measured
 TAPER = 2.0             # metres over which ground beside a raised sidewalk comes down again
 
 
 class Plan:
     """Areas of the whole region, one geometry per kind and surface. Made once, used by all tiles."""
 
-    def __init__(self, roads, lots, detail=None):
+    def __init__(self, roads, lots, detail=None, flights=((), ())):
         self.roads = roads
+        self.stairs, self.stone_walls = flights
+        self.stair_tree, self.wall_tree = (shapely.STRtree([f.area for f in fs]) for fs in flights)
         union = lambda gs: shapes.polygons(shapely.union_all(gs)).simplify(0.05) if gs else shapely.Polygon()
         parts, places, half = {}, [], {}
         for c in roads.chains:
@@ -231,6 +234,9 @@ def build(plan, ground, box):
     for surface, g in plan.lots.items():
         g = shapes.polygons(shapes.around(g, wide).intersection(wide).difference(decks))
         areas.append((("main", "lot", surface), shapes.opened(shapes.polygons(g.difference(shapely.union_all([a for _, a in areas]))), 0.8)))
+    dug, steps, slabs = under_stairs(plan, ground, wide)
+    at = next((k for k, (name, _) in enumerate(areas) if name[1] in ("foot", "lot") and name[0] == "main"), len(areas))
+    areas[at:at] = [(name, g) for name, (g, _) in dug.items()]         # footpaths and yards make way for stairs, roads do not
     sea = []
     if ground.sea is not None and not ground.sea.is_empty:     # flat, except for the banks along the shore and the roads
         dry = shapely.union_all([g for _, g in areas]) if areas else shapely.Polygon()
@@ -243,6 +249,8 @@ def build(plan, ground, box):
 
     def height(name, at):
         zone, kind = name[:2]
+        if name in dug:
+            return dug[name][1](at)
         if zone == "slope":
             return slope(bridges[kind], roads, lower, at)
         h = (roads.low if zone == "low" else roads.main)(at)
@@ -265,8 +273,8 @@ def build(plan, ground, box):
         z["terrain"] = terrain(s, z, ground, bridges, roads, *rim(areas, box, height))
     files = {f: Mesh() for f in ("paved", "unpaved", "structures")}
     land = Mesh()
-    material = lambda name: "ground" if name in LAND else name[2]
-    mesh = lambda name: land if name in LAND else files[roads.library.materials[name[2]]["file"]]
+    material = lambda name: "ground" if name in LAND or name in dug else name[2]
+    mesh = lambda name: land if name in LAND or name in dug else files[roads.library.materials[name[2]]["file"]]
     for k, name in enumerate(s.names):
         tri = s.tri[s.owner == k]
         if len(tri):
@@ -277,7 +285,35 @@ def build(plan, ground, box):
         b["columns"] = []
         if shapely.Point(b["deck"].centroid).within(box):
             build_bridge(b, plan, near, files, s, z)
+    make = stairs.Builder(files["structures"].add, ground, slabs)
+    for f in steps + slabs:
+        if f.builder == "path" and box.covers(shapely.Point(f.area.centroid)):
+            (make.wall if isinstance(f, stairs.Wall) else make.staircase)(f)
     return files, land, check(s, z, bridges, roads)
+
+
+def under_stairs(plan, ground, wide):
+    """Ground that is shaped to fit stairs and retaining walls: {name: (area, height)}; and the stairs and the walls near a tile."""
+    near = lambda tree, things: [things[i] for i in sorted(tree.query(wide.buffer(20), predicate="intersects"))]
+    steps, slabs = near(plan.stair_tree, plan.stairs), near(plan.wall_tree, plan.stone_walls)
+    out = {}
+    for f in steps:
+        for k, (g, h) in enumerate(f.bed if not f.free else ()):      # one area for each flat piece, so that no triangle spans two
+            out["stairs", "ground", f.id, k] = g, h
+    pieces = [(g, h) for g, h in out.values()]
+
+    def beside(w, at):                         # each side has its own height and the step is inside the wall, which holds the higher side
+        at, top = w.beside(at, WALL_SIDE)
+        z = np.fmin(ground(at), top)
+        for g, h in pieces:
+            on = shapely.dwithin(g, shapely.points(at), WALL_SIDE)
+            if on.any():
+                z[on] = h(at[on])
+        return z
+
+    for w in slabs:
+        out["stairs", "wall", w.id, id(w)] = w.area, lambda at, w=w: beside(w, at)
+    return {k: (shapes.polygons(shapes.around(g, wide).intersection(wide)), h) for k, (g, h) in out.items() if g.intersects(wide)}, steps, slabs
 
 
 def slope(b, roads, lower, at):
@@ -317,8 +353,12 @@ def terrain(s, z, ground, bridges, roads, edge, edge_height):
     i = s.nodes_of("terrain")
     at, h = s.xy[i], ground(s.xy[i])
     hard = np.full(len(s.xy), -np.inf)
-    for v in z.values():
-        hard = np.fmax(hard, v)
+    for on_stairs in (False, True):       # where a road meets stairs or a retaining wall, the ground follows the road
+        most = np.full(len(s.xy), -np.inf)
+        for name, v in z.items():
+            if (name[0] == "stairs") == on_stairs:
+                most = np.fmax(most, v)
+        hard = np.where(np.isfinite(hard), hard, most)
     if len(edge):
         h += heights.toward(at, edge, edge_height - ground(edge))
     for b in bridges:
@@ -403,6 +443,9 @@ def walls(s, z, mesh, material, structures):
             name = special or up
             low = [np.column_stack((s.xy[v[on]], z[down][v[on]])) for v in (p, q)]
             high = [np.column_stack((s.xy[v[on]], z[down][v[on]] + d[on])) for v, d in zip((p, q), rise)]
+            if up[0] == "stairs":                  # mostly hidden behind the steps or the wall itself
+                structures.quad("concrete", low[0], low[1], high[1], high[0])
+                continue
             (structures if special else mesh(name)).quad(material(name), low[0], low[1], high[1], high[0])
 
 
@@ -512,7 +555,7 @@ def check(s, z, bridges, roads):
         return dict(points=0, above=0, worst=0.0, clearance=[])
     t = s.names.index("terrain")
     p = s.xy[s.tri]
-    hard = np.flatnonzero(~np.isin(s.owner, [k for k, name in enumerate(s.names) if name in LAND]))
+    hard = np.flatnonzero(~np.isin(s.owner, [k for k, name in enumerate(s.names) if name in LAND or name[0] == "stairs"]))
     land = np.flatnonzero(s.owner == t)
     weights = np.array(((1, 1, 1), (4, 1, 1), (1, 4, 1), (1, 1, 4)), float)
     weights /= weights.sum(1, keepdims=True)
