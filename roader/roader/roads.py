@@ -14,6 +14,7 @@ GRAVEL = 0.060          # warmth of the photo's colour from which a surface is g
 DOUBT = 0.008           # closer to the limit than this is a weak guess
 CLEARANCE = 3.6         # metres between two roads where the height of the lower one can't be measured
 DEAD_END = 45           # metres; longer dead ends have enough of their own edges
+CLEAR = 0.7             # confidence above which a found path keeps the surface that its own colour tells
 SHORT = 20              # metres; shorter lines get their surface from the road they join
 LINKED = 6.0            # metres from a footpath within which a sidewalk must come somewhere
 INSIDE = 0.3            # share of a sidewalk that may lie inside other roads
@@ -216,6 +217,14 @@ class Roads:
             if near and self.styles[i]["kind"] == "car" and found[i][2] in ("photo colour", "assumed from the class"):
                 j = max(near, key=lambda j: size[j])
                 self.surface[i] = (found[j][0], round(0.9 * found[j][1], 2), "the road it joins", None)
+        # a path found in the photo looks like the paths it joins, unless its own colour is clear
+        for same in self.one_piece():
+            if self.ids[same[0]].startswith(MARK) and found[same[0]][1] < CLEAR:
+                near = {j for i in same for j in tree.query(self.lines[i], predicate="intersects")} - set(same)
+                if near:
+                    paved = sum(size[j] * (1 if found[j][0] == "asphalt" else -1) for j in near)
+                    for i in same:
+                        self.surface[i] = ("asphalt" if paved > 0 else "gravel", 0.5, "the paths it joins", None)
 
     def one_piece(self):
         """Numbers of the lines that were cut out of one map line, and of the found paths that hang together."""
