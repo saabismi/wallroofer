@@ -188,7 +188,7 @@ def read_lines(s, crs):
     return shapely.force_2d(g.geometry.values), pd.to_numeric(g[s["road_class"]]).astype(int).values, level, names, g.crs
 
 
-def find_lots(s, photo, network, library, built, specs, crs):
+def find_lots(s, photo, network, library, built, specs, crs, drawn=None):
     """Parking areas with their surface, after the changes made by hand."""
     known = shapely.Polygon()
     if s.get("parking_source"):
@@ -196,7 +196,11 @@ def find_lots(s, photo, network, library, built, specs, crs):
     everything = [network.pieces(c) for c in network.chains]
     paved = shapes.polygons(shapely.union_all([network.outline(c, m) for c, m in zip(network.chains, everything)]))
     lanes = shapes.polygons(shapely.union_all([network.outline(c, m) for c, m in zip(network.chains, everything) if c.kind == "car"]))
-    return described(shapes.parking(photo, paved, lanes, built, known), photo, library, specs)
+    lots = shapes.parking(photo, paved, lanes, built, known)
+    if drawn is not None:                                         # a yard drawn by hand replaces what the photo shows there
+        by_hand = shapely.union_all(shapely.force_2d(drawn.geometry.values))
+        lots = [(g if g.disjoint(by_hand) else shapes.opened(shapes.polygons(g.difference(by_hand)), 1.5), facts) for g, facts in lots]
+    return described([(g, facts) for g, facts in lots if not g.is_empty], photo, library, specs)
 
 
 def described(areas, photo, library, specs):
@@ -288,7 +292,8 @@ def run(s):
     network.crossings()
     network.rise(points)
     network.fields()
-    lots = find_lots(s, photo, network, library, built, specs, crs)
+    drawn = gpd.read_file(s["yard_source"]).to_crs(crs) if s.get("yard_source") and not s.get("no_yards") else None
+    lots = find_lots(s, photo, network, library, built, specs, crs, drawn)
     log.info("%d parking areas and yards, %d bridges (%.0f s)", len(lots), len(network.bridges), time.time() - started)
     if s.get("tree_source"):
         photo.covered = trees | photo.covered
@@ -298,7 +303,6 @@ def run(s):
         detail = None
     plan = tiles.Plan(network, lots, detail)
     if s.get("polygon_source") and not s.get("no_yards"):
-        drawn = gpd.read_file(s["yard_source"]).to_crs(crs) if s.get("yard_source") else None
         found = described(yards.find(photo, shapely.get_parts(shapes.polygons(shapely.union_all(shapely.make_valid(prints)))), plan, built, drawn), photo, library, specs)
         plan.add(found)
         lots += found

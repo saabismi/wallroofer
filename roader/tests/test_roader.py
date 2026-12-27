@@ -9,7 +9,7 @@ import pytest
 import rasterio
 import shapely
 
-from roader import bays, cli, gltf, islands, marks, network, paths, photo, refine, second, shapes
+from roader import bays, cli, gltf, islands, marks, network, paths, photo, refine, second, shapes, yards
 
 SIZE, X0, Y0 = 300, 1000.0, 2000.0
 
@@ -341,3 +341,30 @@ def test_a_building_of_a_later_scan_is_no_roof():
     late[10:40, 10:40], old[60:90, 60:90] = True, True
     found = shapes.roofs(np.zeros((100, 100), bool), late | old, ground)
     assert found[65:85, 65:85].all() and not found[:45, :45].any()
+
+
+def plan_with(street):
+    """What the search for yards needs to know of a plan with one street."""
+    none = shapely.Polygon()
+    return SimpleNamespace(zone=lambda zone, *kinds: street if zone == "main" and "lane" in kinds else none, islands=none, decks=none)
+
+
+def test_a_driveway_runs_unbroken_to_the_furthest_house(tmp_path):
+    street, drive = shapely.box(0, 0, 80, 7), shapely.box(38.5, 7, 41.5, 72)
+    houses = [shapely.box(x, y, x + 9, y + 9) for y in (22, 42, 62) for x in (26, 45)]
+    p = lawn(tmp_path, street, drive)
+    p.hard[p.paint(shapely.box(30, 30, 50, 36))] = -0.9                                     # a tree hides part of it
+    p.covered |= p.paint(shapely.box(30, 30, 50, 36))
+    found = shapely.union_all([g for g, _ in yards.find(p, houses, plan_with(street), p.paint(shapely.union_all(houses)))])
+    whole = shapely.union_all([found, street]).buffer(0.05)
+    assert whole.geom_type == "Polygon" and all(g.dwithin(found, 3.5) for g in houses)
+    assert found.bounds[3] > 60 and found.intersection(shapely.union_all(houses)).area < 0.1
+    assert found.difference(drive.buffer(1.5)).area < 0.35 * drive.area                      # one driveway, not one for each house
+
+
+def test_a_yard_drawn_by_hand_wins_over_the_photo(tmp_path):
+    street, yard = shapely.box(0, 0, 80, 7), shapely.box(10, 7, 40, 30)
+    drawn = gpd.GeoDataFrame(dict(surface=["gravel"]), geometry=[yard], crs="EPSG:3067")
+    p = lawn(tmp_path, street)
+    ((g, facts),) = yards.find(p, [shapely.box(15, 15, 25, 25)], plan_with(street), np.zeros(p.hard.shape, bool), drawn)
+    assert facts["drawn"] == "gravel" and abs(g.area - (30 * 23 - 10.6**2)) < 1

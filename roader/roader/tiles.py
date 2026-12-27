@@ -145,16 +145,31 @@ class Plan:
         new = shapes.polygons(shapely.union_all(new).difference(taken))
         for k in [k for k in self.parts if k[:2] == ("main", "foot")]:
             self.parts[k] = shapes.opened(self.parts[k].difference(new), 0.5)
-        whole = shapes.tidy(self.lots["asphalt"].union(new).buffer(2.5).buffer(-2.5)).union(new)
-        whole = shapes.polygons(whole.union(whole.buffer(0.9).intersection(roads.buffer(0.9))).difference(taken))       # no slit along the road
-        beside = shapes.around(roads, whole.buffer(6))
-        whole = whole.union(beside).buffer(-1.4).buffer(1.4 + 0.6).buffer(-0.6)                             # no spikes, and round corners as kerbs have
-        whole = shapes.opened(shapes.polygons(shapely.simplify(whole, 0.15).difference(shapely.union_all([roads, roofs]))), 0.5)
-        self.lots["asphalt"] = shapes.polygons(whole.difference(self.zone("main", "foot")))
-        paved = shapes.polygons(shapely.union_all([whole, shapes.around(roads, whole.buffer(6)), self.zone("main", "foot"), self.islands]).buffer(0.02))
-        gaps = [q for g in shapely.get_parts(paved) for q in map(shapely.Polygon, g.interiors) if q.area < 8 and q.dwithin(whole, 0.1)]
-        if gaps:                                                                                              # scraps of grass between paved areas
-            self.lots["asphalt"] = shapes.polygons(self.lots["asphalt"].union(shapely.union_all(gaps).buffer(0.03)).difference(shapely.union_all([roads, self.zone("main", "foot"), self.islands])))
+        foot, everything = self.zone("main", "foot"), shapes.polygons(self.lots["asphalt"].union(new))
+
+        def clean(lots):
+            """The outline of the lots that lie together, and what footpaths leave of it."""
+            place = shapely.union_all(lots)
+            near = place.buffer(8)
+            here = lambda g: shapes.around(g, near)
+            road, stop, fresh, path, islands = here(roads), here(taken), here(new).intersection(place), here(foot), here(self.islands)
+            whole = shapes.tidy(place.buffer(2.5).buffer(-2.5)).union(fresh)
+            whole = shapes.polygons(whole.union(whole.buffer(0.9).intersection(road.buffer(0.9))).difference(stop))       # no slit along the road
+            whole = whole.union(road).buffer(-1.4).buffer(1.4 + 0.6).buffer(-0.6)                              # no spikes, and round corners as kerbs have
+            whole = shapes.opened(shapes.polygons(shapely.simplify(whole, 0.15).difference(shapely.union_all([road, here(roofs)]))), 0.5).intersection(near)
+            free = shapes.polygons(whole.difference(path))
+            paved = shapes.polygons(shapely.union_all([whole, road, path, islands]).buffer(0.02))
+            gaps = [q for g in shapely.get_parts(paved) for q in map(shapely.Polygon, g.interiors) if q.area < 8 and q.dwithin(whole, 0.1)]
+            if gaps:                                                                                           # scraps of grass between paved areas
+                free = shapes.polygons(free.union(shapely.union_all(gaps).buffer(0.03)).difference(shapely.union_all([road, path, islands])))
+            return whole, free
+
+        parts = shapely.get_parts(everything)
+        groups = shapely.get_parts(shapes.polygons(shapely.union_all(shapely.buffer(parts, 9, quad_segs=2))))
+        inside = shapely.STRtree(parts).query(groups, predicate="contains")
+        with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+            cleaned = list(pool.map(clean, [parts[inside[1][inside[0] == n]] for n in range(len(groups))]))
+        whole, self.lots["asphalt"] = (shapes.polygons(shapely.union_all(v)) for v in zip(*cleaned))
         filled = whole.union(self.islands)
         shapely.prepare(filled)
         shapely.prepare(whole)

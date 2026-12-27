@@ -118,6 +118,7 @@ def driveways(photo, houses, pieces, streets, foot, built):
     far = [shapely.Polygon(g.exterior).buffer(2.5, join_style="mitre") for g in far]
     far += [g for g in pieces if g.area > 2 * AREA and not g.dwithin(streets, 1.5) and not g.dwithin(foot, 1.5)]
     ways = Ways(photo, streets, foot, built)
+    far = [g for h in far for g in shapely.get_parts(shapes.polygons(h)) if g.area > 1]
     waiting = {n: ways.to(g)[1] for n, g in enumerate(far)}                   # the nearest first; the next houses go on from its driveway
     out = []
     for n in sorted(waiting, key=waiting.get):
@@ -160,6 +161,8 @@ def find(photo, houses, plan, built, drawn=None):
     beside = shapes.polygons(whole.buffer(1.5).intersection(taken.buffer(1.5)))
     whole = shapes.polygons(shapely.union_all([whole, beside]).buffer(-0.7).buffer(0.7).difference(shapely.union_all([taken, roofs])))
     whole = shapes.opened(shapely.simplify(whole, 0.2), 0.8)
+    thin = whole.difference(shapes.opened(whole, 1.2).buffer(0.05)).intersection(shapely.union_all([streets, foot]).buffer(2.5))
+    whole = shapes.opened(shapes.polygons(whole.difference(thin)), 0.8)                     # no strips along streets and paths
     shapely.prepare(drives)
     ways = shapely.union_all([streets, foot]).buffer(0.3)
     shapely.prepare(ways)
