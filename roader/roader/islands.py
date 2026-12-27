@@ -21,6 +21,7 @@ NOSE = 3.0              # metres that an island reaches beyond a crossing, at le
 JOIN = 45               # metres between two islands in a row that belong together
 LONELY = 45.0           # square metres; smaller grass that stands alone in a road is mostly a treetop
 THROUGH = 8.0           # metres from the end of the stripes to look for an island that people walk through
+WIDEST_REFUGE = 6.0     # metres between two crossings in a row, at most
 OPEN = 5.0              # metres; half the width of the widest gap between lanes that gets a kerb
 
 
@@ -166,11 +167,36 @@ def drawn(g):
         r = min(1.0, 0.45 * float(shapely.maximum_inscribed_circle(p, tolerance=0.1).length) * 2)
         p, whole = p.buffer(0.5).buffer(-0.5), p.area
         smooth = p.buffer(-0.9 * r).buffer(0.9 * r)
-        if smooth.area < 0.9 * whole:                                 # narrow stretches would be lost
-            smooth = smooth.union(p.buffer(-0.35).buffer(0.35))
+        calm = p.buffer(-0.35).buffer(0.35)                          # narrow stretches would be lost
+        lost = [q for q in shapely.get_parts(calm.difference(smooth)) if q.area > min(2.0, 0.1 * whole)]
+        if lost:
+            smooth = shapely.union_all([smooth, *lost]).buffer(0.05).buffer(-0.05)
         p = smooth.simplify(0.06)
         out += [q for q in shapely.get_parts(shapes.polygons(p)) if q.area > LEAST]
     return shapes.polygons(shapely.union_all(out)) if out else shapely.Polygon()
+
+
+def between(roads, found):
+    """Islands between two halves of a crossing, also when each lies on its own line of a divided road."""
+    ends = []
+    for x in found:
+        c = roads.chains[x.chain]
+        for across, sign in [(p[s], (-1, 1)[s]) for p in x.parts for s in (0, 1)]:
+            at = x.at + x.skew * across
+            ends.append((marks.place(c, at, across), sign * marks.station(c, np.array([at]))[1][0], x))
+    out = []
+    if not ends:
+        return out
+    where = np.array([e[0] for e in ends])
+    for i, j in cKDTree(where).query_pairs(WIDEST_REFUGE):
+        (p, u, x), (q, v, y) = ends[i], ends[j]
+        gap = float(np.hypot(*(q - p)))
+        if gap < 1 or u @ v > -0.9 or u @ (q - p) < 0.8 * gap:
+            continue
+        ahead = np.array((u[1], -u[0]))
+        reach = max(x.length, y.length) / 2 + NOSE
+        out.append(shapely.Polygon([p + reach * ahead, q + reach * ahead, q - reach * ahead, p - reach * ahead]).buffer(-0.25, join_style="mitre"))
+    return out
 
 
 def straight(roads, areas, found):
@@ -261,7 +287,7 @@ def opened(areas, chains, found):
             for p in shapely.get_parts(areas):
                 if p.geom_type == "Polygon" and p.intersects(way):
                     sides = [g for g in shapely.get_parts(p.difference(way)) if g.area > 1]
-                    if len(sides) > 1 and min(g.area for g in sides) > 8:
+                    if len(sides) > 1 and (p.area > 30 or min(g.area for g in sides) > 8):
                         areas = areas.difference(way)
     return areas
 
@@ -269,7 +295,8 @@ def opened(areas, chains, found):
 def find(roads, lanes, grass, found):
     """All islands inside the lanes. `grass`: islands seen as grass, `found`: crossings of all roads.
 
-    Returns a list of (polygon, facts); the polygons don't touch each other.
+    Returns a list of (polygon, facts); the polygons don't touch each other. Then the stations with one-way traffic of
+    each road, and gaps between the lanes that are no islands but part of the road.
     """
     photo, chains = roads.photo, roads.chains
     ground = [i for i, s in enumerate(roads.styles) if s["kind"] == "car" and roads.levels[i] == 0]
@@ -278,6 +305,7 @@ def find(roads, lanes, grass, found):
     holes = [h for h in holes if shapely.maximum_inscribed_circle(h, tolerance=0.3).length < OPEN]
     grass = [p for p in shapely.get_parts(grass) if p.area > LONELY and under_trees(photo, p) < 0.5]
     grass = passable(roads, grass)
+    holes, filled = [h for h in holes if raised(photo, h)], [h for h in holes if not raised(photo, h)]
     known = shapes.polygons(shapely.union_all([*grass, *holes]))
     out, one_way = [(p, "photo", 0.8) for p in grass] + [(h, "space between the lanes", 0.7) for h in holes], {}
     lines = np.array(roads.lines)[ground] if ground else np.array([])
@@ -303,21 +331,32 @@ def find(roads, lanes, grass, found):
             cross = [ends_of(roads, m, chains[n], k) for m in range(len(chains)) if chains[m].kind == "car" and m != n
                      and shapely.dwithin(face, shapely.linestrings(chains[m].xy), 0.5)]
             g, sure = median(photo, chains[n], k[level], sign, far[level], shapely.union_all(cross) if cross else shapely.Polygon())
+            if sure > 0.6:                               # the photo shows the width better than the edges of the lanes do
+                for h in [h for h in holes if h.intersects(face) and h.intersection(face).area > 0.6 * h.area]:
+                    out = [o for o in out if o[0] is not h]
+                    holes = [o for o in holes if o is not h]
+                    filled.append(h)
         if not g.is_empty:
             out.append((g, "photo" if sure > 0.3 else "the road lines split", round(0.3 + 0.5 * sure, 2)))
     for x in found:
         for g in refuge(photo, chains[x.chain], x):
             out.append((g, "gap in a crossing", 0.8))
+    filled = shapes.polygons(shapely.union_all(filled)) if filled else shapely.Polygon()
+    out += [(g, "gap in a crossing", 0.8) for g in between(roads, found)]
     if not out:
-        return [], one_way
+        return [], one_way, filled
     everything = shapes.polygons(shapely.union_all([g for g, _, _ in out]))
-    everything = drawn(opened(shapely.union_all(straight(roads, shapely.get_parts(everything), found)), chains, found))
+    everything = shapes.polygons(shapely.union_all(straight(roads, shapely.get_parts(everything), found)))
+    gaps = shapes.polygons(shapely.union_all(holes)) if holes else shapely.Polygon()
+    rest = [p for p in shapely.get_parts(shapes.polygons(gaps.difference(everything))) if p.area > 1 and raised(photo, p)]
+    everything = drawn(opened(shapes.polygons(shapely.union_all([everything, *rest])), chains, found))
+    filled = shapes.polygons(filled.union(gaps).difference(everything))                 # no grass is left outside the kerbs
     rows = []
     for p in shapely.get_parts(everything):
         touching = [(g.intersection(p).area, why, sure) for g, why, sure in out if g.intersects(p)]
         _, why, sure = max(touching, default=(0, "photo", 0.5))
         rows.append((p, dict(source=why, confidence=sure)))
-    return rows, one_way
+    return rows, one_way, filled
 
 
 def ends_of(roads, m, chain, k):
@@ -330,6 +369,15 @@ def ends_of(roads, m, chain, k):
     i = np.argmin(np.hypot(*(chain.xy[k][:, None] - c.xy[None]).transpose(2, 0, 1)), 0)
     across = near & (np.abs(np.einsum("ij,ij->i", c.side, chain.side[k][i])) < 0.75)
     return roads.outline(c, across[1:] & across[:-1], "lane").buffer(1.0) if (across[1:] & across[:-1]).any() else shapely.Polygon()
+
+
+def raised(photo, hole):
+    """Whether a gap between lanes looks like an island: green or paler than the lanes around it, or not visible."""
+    where, (core, ring) = photo.cut(hole.buffer(-0.2) if hole.area > 6 and not hole.buffer(-0.2).is_empty else hole, hole.buffer(2.5).difference(hole.buffer(0.5)))
+    lit = ~photo.dark[where] & ~photo.covered[where]
+    if (core & lit).sum() < 0.4 * max(core.sum(), 1) or not (ring & lit).any():
+        return True
+    return max(np.median(v[core & lit]) - np.median(v[ring & lit]) for v in (photo.light[where], photo.green[where] * GREEN)) > CLEARLY
 
 
 def under_trees(photo, polygon):

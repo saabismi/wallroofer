@@ -1,5 +1,6 @@
 """Small made-up landscape: a street over a path, a side street and a paved yard."""
 import json
+from types import SimpleNamespace
 
 import geopandas as gpd
 import laspy
@@ -8,7 +9,7 @@ import pytest
 import rasterio
 import shapely
 
-from roader import cli, gltf, islands, marks, network, refine, shapes
+from roader import cli, gltf, islands, marks, network, refine, second, shapes
 
 SIZE, X0, Y0 = 300, 1000.0, 2000.0
 
@@ -220,3 +221,50 @@ def test_a_median_is_opened_at_a_crossing():
     crossing = marks.Crossing(0, 50.0, 0.0, 3.0, [(-3.0, 3.0, 0.0)], 9.0, "photo")
     left = shapely.get_parts(islands.opened(shapely.box(10, 4, 90, 7), [road], [crossing]))
     assert len(left) == 2 and abs(left[0].distance(left[1]) - 3) < 0.01
+
+
+def test_a_photo_can_be_given_as_map_sheets(place, tmp_path):
+    with rasterio.open(place / "photo.tif") as src:
+        for n, (r, c) in enumerate(((0, 0), (0, 700), (700, 0), (700, 700))):
+            w = rasterio.windows.Window(c, r, src.width - 700 if c else 700, src.height - 700 if r else 700)
+            with rasterio.open(tmp_path / f"sheet_{n}.tif", "w", **dict(src.profile, width=w.width, height=w.height, transform=src.window_transform(w))) as f:
+                f.write(src.read(window=w))
+    whole, sheets = marks.Detail([place / "photo.tif"]), marks.Detail([tmp_path])
+    assert np.array_equal(whole.layers[0][0], sheets.layers[0][0]) and whole.layers[0][1].almost_equals(sheets.layers[0][1])
+    (tmp_path / "empty").mkdir()
+    with pytest.raises(ValueError, match="no .tif files"):
+        marks.Detail([tmp_path / "empty"])
+
+
+def test_a_gap_that_looks_like_asphalt_is_no_island():
+    n = 120
+    gx, gy = np.meshgrid((np.arange(n) + 0.5) / 2, 60 - (np.arange(n) + 0.5) / 2)
+    grass, patch = shapely.Point(15, 30).buffer(3), shapely.Point(45, 30).buffer(3)
+    where = np.s_[0:n, 0:n]
+    photo = SimpleNamespace(light=np.full((n, n), 120.0), green=np.where(shapely.contains_xy(grass, gx, gy), 0.2, 0.0), dark=np.zeros((n, n), bool),
+                            covered=np.zeros((n, n), bool), cut=lambda *gs: (where, [shapely.contains_xy(g, gx, gy) for g in gs]))
+    assert islands.raised(photo, grass) and not islands.raised(photo, patch)
+    photo.covered[:] = True
+    assert islands.raised(photo, patch)                                                # not visible: kept
+
+
+def test_the_other_half_of_a_divided_street_is_found(tmp_path):
+    """The map has one line, at y = 30. The second carriageway is 7 to 13 m from it, and the crossing goes over both."""
+    n, m = 500, 300
+    gx, gy = np.meshgrid((np.arange(n) + 0.5) / 5, 60 - (np.arange(m) + 0.5) / 5)
+    paved = (np.abs(gy - 30) < 3) | (np.abs(gy - 40) < 3)
+    photo = np.where(paved, 120, 90)
+    photo[paved & (np.abs(gx - 50) < 2) & (gy % 1 < 0.5)] = 215
+    with rasterio.open(tmp_path / "photo.tif", "w", driver="GTiff", width=n, height=m, count=1, dtype="uint8", crs="EPSG:3067",
+                       transform=rasterio.transform.from_origin(0, 60, 0.2, 0.2)) as f:
+        f.write(photo.astype("u1"), 1)
+    road = network.Chain.__new__(network.Chain)
+    road.xy, road.side, road.kind = np.column_stack((np.arange(101.0), np.full(101, 30.0))), np.tile((0.0, 1.0), (101, 1)), "car"
+    road.edges = SimpleNamespace(shift=np.zeros(101), lane=np.full((2, 101), 3.0))
+    hard = lambda at: np.where((np.abs(at[..., 1] - 30) < 3) | (np.abs(at[..., 1] - 40) < 3), 1.0, -1.0)
+    look = SimpleNamespace(hard=hard, shade=lambda at: np.zeros(at.shape[:-1]), sample=lambda layer, at: layer(at))
+    crossing = marks.Crossing(0, 50.0, 0.0, 4.0, [(-3.0, 3.0, 0.0)], 9.0, "photo")
+    lanes = shapely.box(0, 27, 100, 33)
+    added, found = second.halves(SimpleNamespace(chains=[road], photo=look), marks.Detail([tmp_path / "photo.tif"]), [crossing], lanes)
+    assert added.intersection(shapely.box(20, 37, 80, 43)).area > 0.9 * 360
+    assert len(found) == 2 and found[0].parts[0][:2] == pytest.approx((7, 13), abs=1)
