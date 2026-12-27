@@ -90,6 +90,14 @@ class Photo:
         self.hard = uniform_filter(self.hard, 3)
         self.shade = self.dark.astype("f4")                    # the same for sampling
 
+    def dots(self, xy):
+        """Mask of the pixels that hold at least one of these points."""
+        mask = np.zeros(self.light.shape, bool)
+        r, c = (np.round(v).astype(int) for v in self.pixels(xy))
+        ok = (r >= 0) & (r < mask.shape[0]) & (c >= 0) & (c < mask.shape[1])
+        mask[r[ok], c[ok]] = True
+        return mask
+
     def rule_out(self, roofs, no_ground):
         """Roofs are not roads, and where the lidar has no ground nearby the photo may show something higher up."""
         self.hard = np.where(no_ground, np.minimum(self.hard, 0), self.hard)

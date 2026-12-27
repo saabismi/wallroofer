@@ -8,6 +8,7 @@ import pandas as pd
 import shapely
 
 from . import shapes
+from .paths import MARK
 
 log = logging.getLogger("roader")
 CHECK = "check first"
@@ -78,7 +79,7 @@ def road_rows(roads, chosen):
             why.append("asphalt or gravel is a weak guess")
         sure = round(min(width_sure, height_sure, surface_sure if surface_source != "road class" else 1), 2)
         rows.append(dict(
-            id=name, status=status(why, sure, style["changed"]), why="; ".join(why), confidence=sure, road_class=str(roads.classes[i]), style=style["name"], level=level,
+            id=name, status=status(why, sure, style["changed"]), why="; ".join(why), confidence=sure, line_source="photo" if name.startswith(MARK) else "map", road_class=str(roads.classes[i]), style=style["name"], level=level,
             lane_width=round(float(e.lane[:, on].sum(0).mean()), 2), width_source=width_source, width_confidence=width_sure, seen_percent=round(100 * seen),
             sidewalks=int(sum(np.isfinite(v).mean() > 0.3 for v in size)),
             sidewalk_width=round(float(np.nanmean(np.concatenate(size))), 2) if sources else None, sidewalk_source=", ".join(sources),

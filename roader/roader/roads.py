@@ -7,11 +7,14 @@ import shapely
 from scipy.spatial import cKDTree
 
 from . import edges, heights, network, shapes
+from .paths import CUT, MARK
 
 log = logging.getLogger("roader")
 GRAVEL = 0.060          # warmth of the photo's colour from which a surface is gravel; asphalt here is 0.02 to 0.058
 DOUBT = 0.008           # closer to the limit than this is a weak guess
 CLEARANCE = 3.6         # metres between two roads where the height of the lower one can't be measured
+DEAD_END = 45           # metres; longer dead ends have enough of their own edges
+CLEAR = 0.7             # confidence above which a found path keeps the surface that its own colour tells
 SHORT = 20              # metres; shorter lines get their surface from the road they join
 LINKED = 6.0            # metres from a footpath within which a sidewalk must come somewhere
 INSIDE = 0.3            # share of a sidewalk that may lie inside other roads
@@ -64,6 +67,7 @@ class Roads:
         """Edges of all roads, then their sidewalks."""
         for c, level in zip(self.chains, self.level):
             c.edges = edges.measure(c, self.photo, self.width[c.line] / 2, self.widest[c.line] / 2, level < 0)
+        self.short_ends()
         foot = [c for c in self.chains if c.kind == "foot"]
         near, tree = None, None
         if foot:
@@ -80,6 +84,27 @@ class Roads:
         self.false_sidewalks()
         for c in self.chains:
             self.by_hand(c)
+
+    def short_ends(self):
+        """A short dead end, such as the way in to a yard, is as wide as its narrowest place: beyond it lies the yard, before it the junction."""
+        cars = [c for c in self.chains if c.kind == "car"]
+        if not cars:
+            return
+        stations = cKDTree(np.vstack([c.xy for c in cars]))
+        owner = np.repeat(np.arange(len(cars)), [len(c) for c in cars])
+        half = np.concatenate([c.edges.outer.max(0) for c in cars])
+        for n, c in enumerate(cars):
+            for (a, i), (b, j) in zip(c.knots, c.knots[1:]):
+                if b - a > DEAD_END or (self.ends[i] == 1) == (self.ends[j] == 1):
+                    continue
+                k = np.arange(a, b + 1)
+                near = [[m for m in found if owner[m] != n] for found in stations.query_ball_point(c.xy[k], half.max())]
+                free = np.array([all(np.hypot(*(stations.data[m] - c.xy[s])) > half[m] for m in found) for s, found in zip(k, near)])
+                got = edges.narrowest(c, self.photo, k[free], self.widest[c.line[k[free]]] / 2)
+                if got and got[1] - got[0] < c.edges.outer[:, k[free]].sum(0).mean() - 1:
+                    right, left = got
+                    c.edges.shift[k] = (left + right) / 2
+                    c.edges.outer[:, k] = c.edges.lane[:, k] = (left - right) / 2
 
     def false_sidewalks(self):
         """A pale strip that runs for long inside another road is part of a junction, and one that leads to no path is a worn shoulder."""
@@ -178,6 +203,10 @@ class Roads:
                 xy = c.xy + c.side * (c.edges.shift + k * c.edges.lane.min(0))[:, None]
                 for i in np.unique(c.line):
                     spots[i].append(xy[c.line == i])
+        for same in self.one_piece():                              # what is one path or road gets one surface
+            together = [p for i in same for p in spots[i]]
+            for i in same:
+                spots[i] = together
         for i, s in enumerate(self.styles):
             self.surface.append(surface_of(self.photo, np.vstack(spots[i]) if spots[i] else np.empty((0, 2)), s))
         # a short piece at a junction says little about itself: it gets the surface of the longest road it touches
@@ -188,6 +217,28 @@ class Roads:
             if near and self.styles[i]["kind"] == "car" and found[i][2] in ("photo colour", "assumed from the class"):
                 j = max(near, key=lambda j: size[j])
                 self.surface[i] = (found[j][0], round(0.9 * found[j][1], 2), "the road it joins", None)
+        # a path found in the photo looks like the paths it joins, unless its own colour is clear
+        for same in self.one_piece():
+            if self.ids[same[0]].startswith(MARK) and found[same[0]][1] < CLEAR:
+                near = {j for i in same for j in tree.query(self.lines[i], predicate="intersects")} - set(same)
+                if near:
+                    paved = sum(size[j] * (1 if found[j][0] == "asphalt" else -1) for j in near)
+                    for i in same:
+                        self.surface[i] = ("asphalt" if paved > 0 else "gravel", 0.5, "the paths it joins", None)
+
+    def one_piece(self):
+        """Numbers of the lines that were cut out of one map line, and of the found paths that hang together."""
+        groups = {}
+        for i, name in enumerate(self.ids):
+            if CUT in name:
+                groups.setdefault(name.split(CUT)[0], []).append(i)
+        for name in groups:
+            groups[name] += [i for i, other in enumerate(self.ids) if other == name]
+        found = [i for i, name in enumerate(self.ids) if name.startswith(MARK)]
+        for i in found:
+            touching = [k for k, v in groups.items() if v[0] in found and any(self.lines[i].intersects(self.lines[j]) for j in v)]
+            groups[self.ids[i]] = [i, *(j for k in touching for j in groups.pop(k))]
+        return list(groups.values())
 
     def crossings(self):
         """Bridges: every stretch of a chain that runs above another road (level 1), and what it crosses."""

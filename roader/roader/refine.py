@@ -17,6 +17,12 @@ YARD = 6.5              # metres; an area with more than twice this width is a y
 EDGE = 40.0             # square metres that grass at the edge of a road must cover to be believed
 WIDER = 1.8             # metres; half the width that a road must gain where it only gets wider
 AWAY = 8.0              # metres between the two ends of a slip lane, at least
+SCRAP = 12.0            # square metres; less grass than this between a curve and a path is paved over
+BESIDE = 3.0            # metres that a curve may reach into ground that trees or shade hide
+SMOOTH = 2.5            # metres; tongues of a curve narrower than twice this are left out
+BEND = 55.0             # metres from a junction where curves are looked for
+WIDE_BEND = 22.0        # metres, radius of the widest curve where the photo shows it
+TIGHT_BEND = 9.0        # the same where trees or shadow hide the ground
 CORNER = 40.0           # metres from a junction where the photo may widen a road
 
 
@@ -81,6 +87,38 @@ def refine(photo, lanes, others, nodes, block=2000, margin=150):
             for g, out in zip(found, (islands, extra)):
                 out.append(g.intersection(here))
     return tuple(shapes.polygons(shapely.union_all(v)) if v else shapely.Polygon() for v in (islands, extra))
+
+
+def corners(area, r):
+    """What rounding the inner corners of each part by a radius adds. Two carriageways that don't meet stay apart."""
+    return shapes.polygons(shapely.union_all([p.buffer(r).buffer(-r) for p in shapely.get_parts(area)]).difference(area))
+
+
+def curves(photo, lanes, others, nodes):
+    """What the lanes lack where roads meet: the wide curves of slip lanes and corners, up to the grass that the photo shows."""
+    out, seen = [], photo.hard > 0
+    for x, y in nodes:
+        place = shapely.Point(x, y).buffer(BEND)
+        near = shapes.around(lanes, place.buffer(WIDE_BEND)).intersection(place.buffer(WIDE_BEND))
+        full = shapes.polygons(shapely.union_all([shapely.Polygon(p.exterior) for p in shapely.get_parts(shapes.polygons(near))]))
+        wide, tight = (shapes.polygons(corners(full, r).intersection(place)) for r in (WIDE_BEND, TIGHT_BEND))
+        if wide.is_empty:
+            continue
+        r0, r1, c0, c1 = shapes.window(photo, place)
+        cut = np.s_[r0:r1, c0:c1]
+        hidden = photo.dark[cut] | crowns(photo.covered[cut])
+        grass = outlines(photo, ndimage.binary_opening((photo.hard[cut] < -0.1) & ~hidden, disc(THIN)), (r0, c0), 1.2, 0.4)
+        paved = outlines(photo, seen[cut] & ~hidden, (r0, c0), 1.2, 0.4)
+        unseen = outlines(photo, hidden, (r0, c0), 1.2, 0.4).intersection(near.buffer(BESIDE))
+        more = shapes.polygons(wide.intersection(paved.union(unseen)).union(tight).difference(shapely.union_all([grass, others])))
+        more = shapes.opened(near.union(more), SMOOTH).difference(near)                 # no teeth or thin tongues along the edge
+        whole = shapes.polygons(shapely.union_all([full, more]))
+        nicks = [p for p in shapely.get_parts(corners(whole, WIDE_BEND)) if p.area < SCRAP]
+        more = shapes.polygons(shapely.union_all([more, *nicks]).intersection(place).difference(others))
+        more = [p for p in shapely.get_parts(shapes.opened(more, 0.2)) if p.area > 2]
+        around = shapely.union_all([near, others.intersection(place), *more])
+        out += more + [h for p in shapely.get_parts(shapes.polygons(around)) for h in map(shapely.Polygon, p.interiors) if h.area < SCRAP and more]
+    return shapes.polygons(shapely.union_all(out)) if out else shapely.Polygon()
 
 
 def one_block(photo, lane, other, near, cut, corner):

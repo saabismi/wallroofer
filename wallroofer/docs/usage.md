@@ -588,7 +588,7 @@ Everything is in [roader/roader/data](../../roader/roader/data):
 |---|---|
 | `styles/*.json` | One file for each kind of road. `classes` lists the MTK classes that use it. Copy a file to add a style |
 | `textures/materials.json` | The size of each texture in metres, and the file (paved, unpaved or structures) it goes to |
-| `textures/human/` | Your textures. A PNG with the same name as one in `textures/generated/` replaces it, for example `granite_red.png` |
+| `textures/human/` | Your textures. A PNG with the same name as one in `textures/generated/` replaces it, for example `granite_salmon.png` |
 
 ### A forest area
 
