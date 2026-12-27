@@ -18,6 +18,7 @@
     "trim": "trim_white",
     "high_side": "front"
    },
+   "highest": 5.5,
    "storeys": 1,
    "storey_h": 2.4,
    "plinth": 0.15,

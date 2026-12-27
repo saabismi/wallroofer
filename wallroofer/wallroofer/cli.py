@@ -448,7 +448,7 @@ def build_job(job):
     return mesh, facts, spec
 
 
-def connected_walls(links, chosen, shapes, fitted, levels, classes, specs, library, rules, outside):
+def connected_walls(links, chosen, shapes, fitted, levels, classes, specs, library, rules, outside, years):
     """Walls that buildings take from the ones they are connected to: {place in the list: (material, place of the source)}."""
     place = {i: n for n, i in enumerate(chosen)}
     links = [[place[i] for i in k] for k in links]
@@ -460,7 +460,7 @@ def connected_walls(links, chosen, shapes, fitted, levels, classes, specs, libra
             own.add(n)
         cells = [] if isinstance(fitted[n], Exception) else fitted[n]
         trial = dict(spec)                                      # the real one is filled in when the building is made
-        _, rule = site.choose(shapes[n], cells, levels[n][0], classes[n], trial, rules, outside[n])
+        _, rule = site.choose(shapes[n], cells, levels[n][0], classes[n], trial, rules, outside[n], years[n])
         walls[n] = site.usual_wall(trial, library.resolve(trial), rule)
     return site.shared_walls(links, walls, [g.area for g in shapes], own)
 
@@ -561,7 +561,7 @@ def run(s):
 
     levels = [ground_level(g, ground, ground_tree) for g in shapes]
     outside = [bool(source[ORIGIN][i] != OWN) if ORIGIN in source else False for i in chosen]
-    walls = connected_walls([links[i] for i in chosen], chosen, shapes, fitted, levels, classes, specs, library, rules, outside)
+    walls = connected_walls([links[i] for i in chosen], chosen, shapes, fitted, levels, classes, specs, library, rules, outside, [k and k[0] for k in map(known.__getitem__, chosen)])
     footprint_tree = shapely.STRtree(source.geometry.values)
     absent = {i for i, spec in zip(chosen, specs) if spec.get("leave_out")}
     tiles, covered, report, pieces = {}, {}, [], []

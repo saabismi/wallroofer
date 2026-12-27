@@ -19,6 +19,7 @@
    },
    "one_roof": true,
    "porch_part": 1,
+   "highest": 9.5,
    "storeys": 1,
    "storey_h": 2.8,
    "plinth": 0.6,

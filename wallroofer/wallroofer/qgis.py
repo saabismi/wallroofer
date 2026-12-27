@@ -31,9 +31,9 @@ def row(b, titles):
     shaped = b["roof_source"] == "point cloud"
     by_hand = b["style_reason"] == "set by hand"
     why = []
-    if shaped and fit < GOOD_FIT:
+    if fit is not None and shaped and fit < GOOD_FIT:
         why.append(f"only {fit:.0%} of the points are within 0.3 m of the roof")
-    elif shaped and any(p["within_30cm"] < POOR_PART and p["area"] >= 20 for p in parts):
+    elif fit is not None and shaped and any(p["within_30cm"] < POOR_PART and p["area"] >= 20 for p in parts):
         why.append("one part of the roof fits the points badly")
     if b["roofs_lifted"] and b["area"] >= OUTBUILDING:
         why.append("a roof was measured too close to the ground and was lifted")
