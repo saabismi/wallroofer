@@ -128,8 +128,13 @@ def hedges(photo, built):
     green = (photo.hard < -0.3) & (photo.green > LEAF) & ~photo.dark & ~built
     label, count = ndimage.label(green)
     green = (np.bincount(label.ravel(), minlength=count + 1) * photo.pixel.prod() > STRIP_AREA)[label] & green
-    g = [shapely.Polygon(v["coordinates"][0], v["coordinates"][1:]) for v, _ in features.shapes(green.astype("u1"), green, transform=photo.transform)]
-    return polygons(shapely.union_all(shapely.buffer(shapely.simplify(shapely.buffer(g, 1.6), 1.0), -1.6))) if g else shapely.Polygon()
+    return traced(photo, green, 1.6)
+
+
+def traced(photo, mask, r):
+    """The areas of a mask as polygons with smooth outlines; gaps narrower than 2 r close."""
+    g = [shapely.Polygon(v["coordinates"][0], v["coordinates"][1:]) for v, _ in features.shapes(mask.astype("u1"), mask, transform=photo.transform)]
+    return polygons(shapely.union_all(shapely.buffer(shapely.simplify(shapely.buffer(g, r), 1.0), -r))) if g else shapely.Polygon()
 
 
 def tidy(p, r=EVEN):

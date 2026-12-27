@@ -130,15 +130,19 @@ class Plan:
                 if sum(p.intersection(lot).area for p in spots) > 0.6 * sum(p.area for p in spots):
                     new.append(shapely.union_all(shapely.buffer(spots, 1.35, cap_style="square", join_style="mitre")).buffer(0.4).buffer(-1.3 + 0.2, join_style="mitre"))
                     kept.append(spots)
-        if not kept:
+        if self.lots.get("asphalt", shapely.Polygon()).is_empty:
             return []
-        green = self.roads.photo.strips
-        green = shapely.Polygon() if green is None else green
-        taken = shapely.union_all([taken, shapes.around(green, shapely.box(*shapely.total_bounds(areas)).buffer(5))])
+        roads, place = taken, shapely.box(*shapely.total_bounds(areas)).buffer(5)
+        green, roofs = (shapely.Polygon() if g is None else shapes.around(g, place) for g in (self.roads.photo.strips, self.roads.photo.roofs))
+        taken = shapely.union_all([roads, green, roofs])
         new = shapes.polygons(shapely.union_all(new).difference(taken))
         for k in [k for k in self.parts if k[:2] == ("main", "foot")]:
             self.parts[k] = shapes.opened(self.parts[k].difference(new), 0.5)
-        whole = shapes.polygons(self.lots["asphalt"].union(new).buffer(0.8).buffer(-0.8).difference(taken))
+        whole = shapes.tidy(self.lots["asphalt"].union(new).buffer(2.5).buffer(-2.5)).union(new)
+        whole = shapes.polygons(whole.union(whole.buffer(0.9).intersection(roads.buffer(0.9))).difference(taken))       # no slit along the road
+        beside = shapes.around(roads, whole.buffer(6))
+        whole = whole.union(beside).buffer(-1.4).buffer(1.4 + 0.6).buffer(-0.6)                             # no spikes, and round corners as kerbs have
+        whole = shapes.opened(shapes.polygons(shapely.simplify(whole, 0.15).difference(shapely.union_all([roads, roofs]))), 0.5)
         self.lots["asphalt"] = shapes.polygons(whole.difference(self.zone("main", "foot")))
         free, done, out = shapely.get_parts(self.lots["asphalt"].buffer(0.02)), [], []
         tree = shapely.STRtree(free)
@@ -147,7 +151,7 @@ class Plan:
             ahead = max(np.diff(line, axis=0), key=lambda d: np.hypot(*d))
             ahead = ahead / np.hypot(*ahead)
             fits = []
-            for move in sorted(np.arange(-7, 8) * 0.2, key=abs):       # along the lines, to where most of them lie inside
+            for move in sorted(np.arange(-4, 5) * 0.2, key=abs):       # along the lines, to where most of them lie inside
                 moved = shapely.transform(np.array(spots), lambda xy: xy + move * ahead)
                 inside = np.unique(tree.query(moved, predicate="covered_by")[0])
                 fits.append([moved[i] for i in inside if not any(moved[i].dwithin(q, 1.5) for q in done)])

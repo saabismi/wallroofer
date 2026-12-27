@@ -12,9 +12,12 @@ SLANT = (0.0, 0.5, -0.5, 1.0, -1.0)      # how much the next line lies further a
 CELL = 0.2              # metres between samples across the lines
 ALONG = 0.6             # the same along the lines
 TURN = 6                # degrees between the directions tried
-SEED = 4.2              # contrast that a group of lines must have on average, of 255
+SEED = 5.5              # contrast that a group of lines must have on average, of 255
+SURE = 22.0             # a row counts by itself when its contrast times the root of the lines seen is this much ...
+WEAK = 13.0             # ... and beside a sure row in the same direction already at this much
 SEEN = 1.6              # contrast of a single line that counts as seen
 LEAST = 5               # lines in a row, at least
+REACH = 9.0             # metres to both sides where the ends of the lines are searched
 MISSING = 4             # lines in a row that a parked car or a shadow may hide
 
 
@@ -124,6 +127,45 @@ def straightened(middle, seen):
     return out
 
 
+def measured(detail, layer, middle, seen, angle):
+    """Where the lines of a row really begin and end, and in which direction they run: (direction, start, end) along the lines from `middle`.
+
+    Two rows back to back often share one line of double length.
+    """
+    along = np.arange(-REACH, REACH + 0.01, 0.25)
+    best = None
+    for turn in range(-4, 5):
+        a = np.radians(angle + turn)
+        ahead, right = np.array((np.cos(a), np.sin(a))), np.array((np.sin(a), -np.cos(a)))
+        across = np.arange(-4, 5) * CELL
+        at = middle[seen][:, None, None] + along[None, :, None, None] * ahead + across[None, None, :, None] * right
+        grey = detail.sample(layer, at)
+        grey = grey / np.maximum(grey.mean((1, 2), keepdims=True), 20) * 120
+        line = grey[..., 2:-2] - np.maximum(grey[..., :-4], grey[..., 4:])                   # beside: 0.4 m to both sides
+        core = line[:, np.abs(along) < 2].mean(1)
+        k = core.argmax(1)
+        each = np.clip(line[np.arange(len(k)), :, k], -15, 40)
+        shape = ndimage.uniform_filter1d(each.mean(0), 3)
+        score = shape[np.abs(along) < 2.5].sum()
+        if best is None or score > best[0]:
+            best = score, ahead, shape
+    _, ahead, shape = best
+    window = int(3 / 0.25)
+    sums = np.where(np.abs(along) <= 3, ndimage.uniform_filter1d(shape, window), -99)
+    k = int(sums.argmax())
+    on = ndimage.binary_closing(shape > 0.4 * sums[k], np.ones(5)) if sums[k] > 1 else np.zeros(len(shape), bool)
+    if not on[k]:
+        return ahead, -LENGTH / 2, LENGTH / 2
+    first = k - np.argmin(on[k::-1]) + 1 if not on[:k].all() else 0
+    last = k + np.argmin(on[k:]) - 1 if not on[k:].all() else len(on) - 1
+    start, end = along[first], along[last]
+    if end - start < 4.4:                                                    # partly worn or hidden: the usual length around what is seen
+        start, end = (start + end - LENGTH) / 2, (start + end + LENGTH) / 2
+    elif end - start > 2 * LENGTH + 1.5:
+        start, end = -LENGTH / 2, LENGTH / 2
+    return ahead, start, end
+
+
 def find(photo, detail, lot, taken):
     """Lines between the parking spots of one lot, as thin polygons, a list for each row. `taken`: areas that stay free, such as crossings."""
     layer = next(iter(detail.sharp()), None)
@@ -143,21 +185,21 @@ def find(photo, detail, lot, taken):
         view.groups(free)
         view.fit[hidden] = -9
         views.append((view, free, hidden, at))
-    out, used, first, angles = [], shapely.Polygon(), None, []           # one list of lines for each row
+    out, used, angles = [], shapely.Polygon(), []           # one list of lines for each row
     for _ in range(80):
         view, free, hidden, _ = max(views, key=lambda v: v[0].fit.max())
         value, u, v, du, dv = view.best()
-        first = first or value
-        if value < max(SEED, 0.5 * first):
+        if value < SEED:
             break
         row = follow(view, free, hidden, u, v, du, dv)
         middle = view.place(np.array([p[0] for p in row]), np.array([p[1] for p in row]))
         seen, clear = np.array([p[2] for p in row]), ~np.array([p[3] for p in row])
         middle = straightened(middle, seen)
-        half = view.ahead * LENGTH / 2
-        lines = shapely.linestrings(np.stack((middle - half, middle + half), 1))
+        ahead, start, end = measured(detail, layer, middle, seen, view.angle) if seen.sum() >= LEAST else (view.ahead, -LENGTH / 2, LENGTH / 2)
+        lines = shapely.linestrings(np.stack((middle + start * ahead, middle + end * ahead), 1))
         good = seen.sum() >= LEAST and seen.sum() > 0.6 * max(clear.sum(), 1)
-        good &= value > 0.75 * first or any(abs((view.angle - a + 90) % 180 - 90) <= 15 for a in angles)      # weak rows only beside clear ones
+        score = value * seen.sum()**0.5
+        good &= score > SURE or score > WEAK and any(abs((view.angle - a + 90) % 180 - 90) <= 15 for a in angles)
         area = shapely.union_all(shapely.buffer(lines, 1.4, cap_style="flat")) if good else shapely.Point(middle[seen.argmax()]).buffer(1.5)
         if good:
             out.append([])
@@ -165,7 +207,7 @@ def find(photo, detail, lot, taken):
                 whole = g.intersection(room)
                 kept = whole.difference(used)
                 kept = max((q for q in shapely.get_parts(kept) if q.geom_type == "LineString"), key=lambda q: q.length, default=None)
-                if kept is not None and kept.length > 0.85 * LENGTH:
+                if kept is not None and kept.length > 0.85 * g.length:
                     out[-1].append(kept.buffer(WIDTH / 2, cap_style="flat"))
             used = used.union(area)
             angles.append(view.angle)

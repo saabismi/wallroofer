@@ -260,6 +260,7 @@ def run(s):
     known = [gpd.read_file(s["parking_source"]).to_crs(crs).union_all()] if s.get("parking_source") else []
     ground = photo.dots(points[:, :2])
     built = shapes.roofs(photo.paint(buildings), photo.dots(cloud[s["bld_class"]][:, :2]), ground)
+    photo.roofs = shapes.polygons(buildings.union(shapes.traced(photo, built & ~photo.paint(buildings.buffer(1)), 0.8)))
     network.learn(built, photo.paint(shapely.union_all(known)) if known else np.zeros_like(built))
     photo.rule_out(built, ~shapes.grown(ground, NO_GROUND))
     trees = np.zeros_like(built)
