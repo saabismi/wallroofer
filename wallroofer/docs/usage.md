@@ -436,7 +436,7 @@ To leave a building out, for example one that was built later than the time you 
 
 Buildings that share a wall get the same wall material. They follow the largest of them, or the ones whose wall or style you have set: those keep their own wall, and the buildings joined to them follow. To give one of them another material, set its `"parts.0.wall"`. `wall_from` in `report.json` and in the QGIS layer names the building a wall was taken from.
 
-If a building was demolished before the point cloud was made, add `"use_points": false` to its file, beside `style`. It then gets its height and roof from the style, and points of whatever stands there now are ignored.
+If a building was demolished before the point cloud was made, add `"use_points": false` to its file, beside `style`. It then gets its height and roof from the style, and points of whatever stands there now are ignored. For footprints whose attribute `points` is `2008` (see `tools/footprints_2004.py`) this happens by itself when the old survey shows an empty lot, cranes or trees instead of a roof. The log names those buildings.
 
 The roof shape normally comes from the point cloud. To choose it yourself, set `"parts.0.roof.type"` to `flat`, `shed`, `gable`, `hip` or `arch`, and `"parts.0.roof.pitch"` in degrees. The whole building then gets one roof of that shape at the measured height. A `hip` roof on a square building is a pyramid. A nearly flat roof with steep sheet metal sides above the walls is found in the point cloud automatically.
 

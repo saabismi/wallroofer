@@ -29,6 +29,10 @@ TERRAIN_EDGE, TERRAIN_STEP = 25, 1.25     # metres
 DENSE = 3.0                               # a file with more points than this for every square metre is a dense one
 FAR_GROUND = 30.0                         # metres to the nearest ground point: farther than this, the ground is a guess
 YEAR, PURPOSE, FLOORS = "VALMISTUNUTYYYYMMDD", "KAYTTOTARKOITUS_KOODI", "KERROSLUKU"         # building register of the city of Espoo
+ID = "wallroofer_id"                      # footprint attribute: the building's id, when the outline has changed since the id was given
+SURVEY, OLD_SURVEY = "points", "2008"     # footprint attribute: which survey the roof comes from. The old one is for buildings that are gone now
+GONE = 0.6                                # share of the outline that roof points must cover, or the building was gone in the old survey too
+ROOF_FIT = 0.45                           # share of the old survey's points that must be on the fitted roof, or they are trees
 ORIGIN, OWN = "origin", "own"             # footprint attribute: where it comes from. The usual rules were made for the area of the "own" ones
 USAGE = """wallroofer [options] <pointcloud-path>... <polygon-source> <output-directory>
        wallroofer [options] -c <config-file> [<pointcloud-path>... <polygon-source>] <output-directory>"""
@@ -205,6 +209,41 @@ def read_layer(path, crs=None, **kw):
     g = gpd.read_file(path, **kw)
     g = g[g.geometry.notna() & ~g.geometry.is_empty]
     return g.to_crs(crs) if crs is not None and g.crs is not None and g.crs != crs else g
+
+
+def building_id(geometry):
+    return "E{:.0f}_N{:.0f}".format(*np.floor(geometry.representative_point().coords[0]))
+
+
+def building_ids(layer):
+    """The id of every footprint: the one it already has, or else the coordinates of a point inside it."""
+    given = layer[ID] if ID in layer else [None] * len(layer)
+    return [i if isinstance(i, str) and i else building_id(g) for i, g in zip(given, layer.geometry)]
+
+
+def old_survey(source, i):
+    return SURVEY in source and str(source[SURVEY][i]) == OLD_SURVEY
+
+
+def poor_roof(cells):
+    """Whether most of the points are away from the fitted roof parts, as they are when they come from trees."""
+    if isinstance(cells, Exception) or not cells:
+        return False
+    fits = [c.fit for c in cells if c.fit.get("points") and "within_30cm" in c.fit]
+    count = sum(f["points"] for f in fits)
+    return bool(count) and sum(f["points"] * f["within_30cm"] for f in fits) < ROOF_FIT * count
+
+
+def was_gone(source, i, points, shape):
+    """Whether a building that is gone now was gone, or being torn down, already in the old survey.
+
+    What the survey has there instead is an empty lot with a few high points of trees or cranes.
+    """
+    if not old_survey(source, i) or not len(points):
+        return False
+    size = 2.0
+    cells = len(np.unique(np.floor(points[:, :2] / size), axis=0))
+    return cells * size ** 2 < GONE * shape.area
 
 
 def clean(geometry):
@@ -508,7 +547,7 @@ def run(s):
     if s.get("id_attribute"):
         names = [str(v) for v in source[s["id_attribute"]]]
     else:
-        names = ["E{:.0f}_N{:.0f}".format(*np.floor(g.representative_point().coords[0])) for g in source.geometry]
+        names = building_ids(source)
     models = scans.read(s["scans"], grid.origin) if s.get("scans") else {}
     own = [georef.Placement(m["name"], m["file"], m["points"], grid.origin, m["scale"], m["terrain-fit"]) for m in s["own_model"]]
     placed = scans.earlier(out / "tiles" / "models.json")
@@ -560,9 +599,13 @@ def run(s):
                                                                .buffer(-0.25, join_style="mitre").buffer(0.25, join_style="mitre")) if p.area > 2])
             if spec.get("roofs") else g for g, spec in zip(shapes, specs)]
     # a building that was demolished before the survey is made without the points, which belong to something else
-    inside = lambda g, spec: building.inside(g) if spec.get("use_points", True) else building.xyz[:0]
-    every = [inside(g, spec) for g, spec in zip(shapes, specs)]
-    jobs = [(g, inside(g, spec)) for g, spec in zip(left, specs)]
+    gone = [not spec.get("use_points", True) or was_gone(source, i, building.inside(g), g) for i, g, spec in zip(chosen, shapes, specs)]
+    for n in np.flatnonzero(gone[:built]):
+        if specs[n].get("use_points", True):
+            log.info("building %s was already gone when it was surveyed: its points are ignored", ids[n])
+    inside = lambda g, away: building.xyz[:0] if away else building.inside(g)
+    every = [inside(g, away) for g, away in zip(shapes, gone)]
+    jobs = [(g, inside(g, away)) for g, away in zip(left, gone)]
     for n, spec in enumerate(specs):                            # a round hall or a canopy on the roof is not part of the roof
         on_roof = extras.on_roof(spec.get("extras"))
         if on_roof is not None:
@@ -573,6 +616,11 @@ def run(s):
             fitted = list(pool.map(fit_job, jobs, chunksize=4))
     else:
         fitted = [fit_job(j) for j in jobs]
+    for n, i in enumerate(chosen):                              # trees that grew on the lot of a building that is gone
+        if old_survey(source, i) and len(jobs[n][1]) and poor_roof(fitted[n]):
+            log.info("the old survey shows no roof on building %s: its points are ignored", ids[n])
+            every[n] = every[n][:0]
+            fitted[n] = fit_job((left[n], every[n]))
     log.info("roofs fitted")
 
     levels = [ground_level(g, ground, ground_tree) for g in shapes]

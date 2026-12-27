@@ -5,6 +5,7 @@ import math
 import struct
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import geopandas as gpd
 import laspy
@@ -1259,3 +1260,41 @@ def test_twins_share_a_dull_roof():
     files = dict(a=roof("gravel_grey", "felt_grey"), b=roof("gravel_grey", "felt_grey"), c=roof("gravel_brown", "felt_brown"), d=roof("felt_red", "tile_red"))
     looks.same_roofs(files, {"g": list(files)})
     assert files["c"] == files["a"] and files["d"] == roof("felt_red", "tile_red")
+
+
+def test_a_building_that_was_gone_in_the_old_survey_ignores_its_points():
+    source = gpd.GeoDataFrame({"points": ["2008", "2013"]}, geometry=[box(0, 0, 40, 20)] * 2, crs=3067)
+    grid = np.stack(np.meshgrid(np.arange(0.5, 40), np.arange(0.5, 20)), -1).reshape(-1, 2)
+    roof, crane = np.c_[grid, np.full(len(grid), 9.0)], np.c_[10 + grid[:40, 0] / 10, grid[:40, 1], np.linspace(20, 63, 40)]
+    assert cli.was_gone(source, 0, crane, source.geometry[0])
+    assert not cli.was_gone(source, 0, roof, source.geometry[0])
+    assert not cli.was_gone(source, 1, crane, source.geometry[1])            # the new survey shows buildings that still stand
+
+
+def test_trees_on_an_old_lot_are_no_roof():
+    cell = lambda share, points: SimpleNamespace(fit=dict(points=points, within_30cm=share))
+    assert cli.poor_roof([cell(0.1, 80), cell(0.9, 10)])
+    assert not cli.poor_roof([cell(0.95, 80), cell(0.1, 10)])
+    assert not cli.poor_roof([]) and not cli.poor_roof(ValueError("no roof"))
+
+
+def test_round_outlines_follow_the_arcs_and_keep_the_ids(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("round_outlines", Path(__file__).parents[1] / "tools" / "round_outlines.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    points = np.array(tool.arc((0, 10), (10, 0), (0, -10)))
+    assert np.allclose(np.hypot(*points.T), 10) and len(points) > 6
+    assert np.allclose(tool.arc((0, 0), (1, 0), (2, 0)), [(1, 0), (2, 0)])                      # on one line
+    corners = lambda y, xy: "".join(f"<g:pos>{a} {b + y}</g:pos>" for a, b in xy)
+    patches = "".join(f"""<g:PolygonPatch><g:exterior><g:Ring><g:curveMember><g:Curve><g:segments>
+        <g:Arc>{corners(y, [(0, 10), (10, 0), (0, -10)])}</g:Arc>
+        <g:LineStringSegment>{corners(y, [(0, -10), (-20, -10), (-20, 10), (0, 10)])}</g:LineStringSegment>
+        </g:segments></g:Curve></g:curveMember></g:Ring></g:exterior></g:PolygonPatch>""" for y in (0, 100))
+    (tmp_path / "r.gml").write_text(f'<a xmlns:g="http://www.opengis.net/gml">{patches}</a>')
+    old = [Polygon([(0, y + 10), (10, y), (0, y - 10), (-20, y - 10), (-20, y + 10)]) for y in (0, 100)]
+    gpd.GeoDataFrame({"origin": ["register", "own"]}, geometry=old, crs=3067).to_file(tmp_path / "f.gpkg")
+    monkeypatch.setattr(sys, "argv", ["round_outlines", *(str(tmp_path / f) for f in ("f.gpkg", "r.gml", "o.gpkg"))])
+    tool.main()
+    new = gpd.read_file(tmp_path / "o.gpkg")
+    assert abs(new.area[0] - 400 - np.pi * 50) < 4 and new.area[1] == old[1].area                # the hand-made outlines stay
+    assert cli.building_ids(new) == [cli.building_id(cli.clean(g)) for g in old]
