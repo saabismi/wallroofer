@@ -1,37 +1,8 @@
-# Build dirs
-cmake-build-*
-vcpkg_installed
-build*
-
-# CMake
-CMakeUserPresets.json
-CmakeCache.txt
-CMakeFiles/cmake.check_cache
-
 # IDE
 .idea
 .run
 .vscode
 .zed
-
-# Test dirs
-tests/data/*
-!tests/data/README.md
-!tests/data/*.md5
-tests/output/*
-!tests/output/README.md
-tests_local
-
-# Documentation
-docs/_build/*
-docs/xml/*
-docs/cli-options.md
-docs/example_full.toml
-docs/output-attributes.md
-docs/rooferpy/*
-
-# Local build scripts
-build-deps-balazs.sh
 
 # Virtual environments
 .venv
