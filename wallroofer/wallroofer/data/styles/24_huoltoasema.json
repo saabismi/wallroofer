@@ -1,0 +1,61 @@
+{
+ "id": "24_huoltoasema",
+ "title": "Petrol station",
+ "years": "1960-2005",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 24,
+   "d": 14,
+   "wall": "panel_white",
+   "roof": {
+    "type": "flat",
+    "material": "felt_grey",
+    "pitch": 0,
+    "overhang": 0,
+    "thickness": 0.2,
+    "trim": "trim_white"
+   },
+   "storeys": 1,
+   "storey_h": 3.6,
+   "plinth": 0.1,
+   "windows": {
+    "pattern": [
+     "display"
+    ],
+    "bay": 3.2,
+    "sides": [
+     "front"
+    ]
+   },
+   "ends": 0,
+   "doors": {
+    "front": [
+     [
+      2,
+      "glass"
+     ]
+    ],
+    "back": [
+     [
+      1,
+      "steel"
+     ]
+    ]
+   },
+   "fascia": [
+    "trim_red",
+    0.35
+   ]
+  }
+ ],
+ "site": {
+  "entrance": {
+   "type": "glass"
+  },
+  "back_doors": {
+   "type": "steel"
+  }
+ }
+}

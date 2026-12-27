@@ -143,8 +143,8 @@ def main():
     layer["geometry"] = [cli.clean(g) for g in layer.geometry]
     layer = layer[layer.geometry.notna()]
     inside_photo = shapely.box(corner[0], corner[1] - picture.shape[0] * pixel, corner[0] + picture.shape[1] * pixel, corner[1])
-    shapes = [g for g in layer.geometry if inside_photo.contains(g)]
-    ids = ["E{:.0f}_N{:.0f}".format(*np.floor(g.representative_point().coords[0])) for g in shapes]
+    layer = layer[[inside_photo.contains(g) for g in layer.geometry]]
+    shapes, ids = list(layer.geometry), cli.building_ids(layer)
     cloud = cli.read_points(cli.las_files(a.points), shapely.union_all([shapely.box(*g.bounds) for g in shapes]).buffer(90).bounds, {2, 6}, 2)
     building, ground = cli.Points(cloud[6]), cloud[2]
     tree, dark, cameras = cKDTree(ground[:, :2]), shadows(cloud[6], a.sun), np.array(a.camera)

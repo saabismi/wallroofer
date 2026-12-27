@@ -42,6 +42,12 @@
    "sill": 0.7,
    "low": "window_low_white"
   },
+  "stairwell": {
+   "texture": "window_single_white",
+   "width": 1.2,
+   "height": 1.2,
+   "sill": 2.0
+  },
   "small": {
    "texture": "window_single_white",
    "width": 0.6,

@@ -10,11 +10,15 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.geometry.polygon import orient
 from shapely.ops import split, unary_union
 
-from . import domes, doors, parking, tower
+from . import domes, doors, facades, parking, petrol, tower
 from .geometry import CORNER, LOGGIA_H, LOGGIA_W, PIPE_END, PIPE_R, Mesh, Part, tidy_log, triangles
 from .roofs import SKIRT, Cell, Roof, axes, cuts, divide, fit, fit_one, quality
 
 PARAPET = 0.35
+SPOT, SPOT_WALL = 2.5, 1.6      # a door on the map is this close to its wall at most, and the wall at least this long
+INNER = 6.0               # a door in a recess can be given at the edge of the building, this far from its wall
+FLATS = 8.0               # a wall this long gets its windows by stairwells
+ROW_HOUSE = 3             # styles with a door in every third bay or closer have one for each home
 ABOVE_ROOF = 0.3          # a window this much above a lower roof beside it
 ROOM = 1.5                # a window needs a room this deep behind it
 SLIVER = 0.5             # smallest piece of a roof part worth keeping, square metres
@@ -28,6 +32,7 @@ ROAD_REACH = 80           # roads and highways further than this do not affect t
 SHORTEST_FRONT = 3.0      # a short wall needs this length to get the entrance
 LONG = 20, 2.2            # a long building: at least this many metres, and this many times its width
 HIGH_STOREY, SURELY = 4.0, 4   # a low use class does not limit a building this many storeys high, unless they are as high as in a hall
+MORE_STEPS = 12           # steps added at the foot of a stair where the ground falls away, at most
 MOST_STEPS = 0.9          # a door further than this above its usual height is moved down instead of getting steps
 LEAST_PLINTH = 0.3        # visible concrete under a wall that continues down a slope
 ABOVE_DOOR = 0.25         # wall between a door and a window above it
@@ -272,6 +277,7 @@ def outward(wall):
 
 class SitePart(Part):
     """One part of a real building. x and y are metres from the tile centre, z from the ground."""
+    falling_ground = False      # True: steps at a door go on down to where the ground is
 
     def __init__(self, spec, polygon, roof, base, mesh, log, library, terrain):
         self.terrain = terrain                                  # ground height at x, y
@@ -290,6 +296,8 @@ class SitePart(Part):
         self.passages = ()
         self.building = [self]                                  # all parts of the building
         self.under_domes = Polygon()
+        self.tall = 0.0                                         # how much higher the ground floor is than the others
+        self.missed = []                                        # openings from its file that had no room
 
     def world(self, x, y, z):
         return x, y, z + self.base_z
@@ -311,6 +319,22 @@ class SitePart(Part):
             if left.length <= 0.05:
                 return True
         return False
+
+    def floor(self, k):
+        return self.s["plinth"] + k * self.s["storey_h"] + (self.tall if k > 0 else 0.0)
+
+    def storey_at(self, z):
+        """The number of the storey at a height."""
+        s = self.s
+        k = math.floor((z - s["plinth"]) / s["storey_h"])
+        return k if not self.tall or k < 0 else 0 if z < self.floor(1) else math.floor((z - self.tall - s["plinth"]) / s["storey_h"])
+
+    def level(self, k):
+        """What the style or the building's file says about one floor only."""
+        for item in self.s.get("levels") or []:
+            if k in facades.floors_of(item, self.s["storeys"]):
+                return item
+        return {}
 
     def side(self, name):
         w = self.walls[name]
@@ -389,7 +413,114 @@ class SitePart(Part):
         return unary_union(boxes), max(c["lower"] for c in cells)
 
     # -- openings ---------------------------------------------------------
+    def rows(self, name):
+        """The rows of the building's own facades on a wall: (stretch, where the wall begins on it, row, its floors)."""
+        for stretch, at in self.walls[name].get("stretches", ()):
+            for row in facades.rows(stretch.item, self.lib.windows):
+                yield stretch, at, row, facades.floors_of(row, self.s["storeys"])
+
+    def given(self, name, k, c):
+        """True if the building's file tells what is on floor k at a place along a wall."""
+        return any(row["own"] and k in on and -0.01 <= at + c <= stretch.length + 0.01 for stretch, at, row, on in self.rows(name))
+
+    def more_steps(self, name, s, n, ground, rise):
+        if not self.falling_ground or rise < 0.05:
+            return 0
+        for k in range(MORE_STEPS + 1):                         # the ground just in front of the lowest step
+            x, y, _ = self.at(name, s, 0, 1.0 + 0.3 * (n + k - 1) + 0.15)
+            if ground + rise * (1 - k) - (self.terrain(x, y) - self.base_z) <= max(rise, 0.18) + 0.05:
+                return k
+        return MORE_STEPS
+
+    def threshold(self, name, kind, centre, width):
+        """Height of a door on the lowest storey at a place, of the ground there, and True if the door goes down below the floor."""
+        s = self.s
+        near = [c for c in self.cells(name) if c["a"] < centre + width / 2 - 0.01 and c["b"] > centre - width / 2 + 0.01]
+        storey = -min(c["lower"] for c in near) * s["storey_h"]
+        spots = [self.at(name, centre + a, 0, out) for a in (-width / 2, 0, width / 2) for out in (0.1, 1.0)]
+        ground = max(max(self.terrain(x, y) - self.base_z for x, y, _ in spots), 0.4 - s["below"])
+        drive = (kind.startswith("garage") or kind == "dock")
+        z = storey + (0.03 if drive else s["plinth"])
+        moved = storey + min(0.0, s["plinth"]) - ground > (0.1 if drive else MOST_STEPS)    # a small difference is left to the steps
+        return z - (storey - ground) if moved else max(z, ground + 0.05), ground, moved
+
+    def placed(self, name):
+        """Doors and windows at places that are known: first the doors, then those of the building's own facades."""
+        s, w, found = self.s, self.walls[name], []
+        if not w.get("doors") and not w.get("stretches"):
+            return found
+        outline = self.profile(name)
+        if len(outline) < 3:
+            return found
+        wall = Polygon(outline).buffer(1e-4, join_style="mitre")
+
+        def add(shape, o):
+            if not wall.contains(shape) or any(shape.intersection(q).area > 1e-3 for q, _ in found):
+                self.missed.append(dict(kind=o["kind"], side=name, s0=o["s0"], z0=o["z0"]))
+                return
+            found.append((shape, dict(o, side=name)))
+        for d in w.get("doors", ()):
+            tex, width, height = self.lib.doors[d["type"]][:3]
+            width = min(d.get("width", width), w["L"] - 0.1)
+            c = min(max(d["s"], width / 2 + 0.05), w["L"] - width / 2 - 0.05)
+            z, ground, _ = self.threshold(name, d["type"], c, width)
+            if "level" in d:
+                z = max(d["level"] - self.base_z, ground + 0.02)
+            top = min((q[1] for q in outline if q[1] > 0.5), default=0)
+            height = max(1.8, min(d.get("height", height), top - z - 0.08))
+            add(box(c - width / 2, z, c + width / 2, z + height), dict(
+                kind="door", texture=self.lib.opening_texture(tex, s), s0=c - width / 2, s1=c + width / 2, z0=z, z1=z + height, ground=round(min(ground, z), 2),
+                source=d.get("source", "set by hand"), confidence=d.get("confidence", 1.0), **({"canopy": d["canopy"]} if d.get("canopy") else {})))
+        for stretch, at, row, on in self.rows(name):
+            for o in row["openings"]:
+                kind = o["type"]
+                tex, width, height, sill = self.lib.windows[kind][:4] if kind in self.lib.windows else (
+                    s["wall"], LOGGIA_W, LOGGIA_H, 0.0) if kind == "recessed_balcony" else (*self.lib.doors["balcony"], 0.02)
+                sill, height = o.get("sill", sill), o.get("height", height)
+                for a, b in facades.pieces(o, width):
+                    a, b = a * stretch.scale - at, b * stretch.scale - at
+                    lo, hi = max(a, 0.0), min(b, w["L"])
+                    if kind not in self.lib.windows:                # a balcony is not cut at a bend
+                        if not 0 <= (a + b) / 2 < w["L"]:
+                            continue
+                        lo, hi = max(a, 0.02), min(b, w["L"] - 0.02)
+                    if hi - lo < 0.02:
+                        continue
+                    for k in sorted(on):
+                        z = self.floor(k) + sill
+                        item = dict(kind="window" if kind in self.lib.windows else "loggia" if kind == "recessed_balcony" else "balcony_door",
+                                    texture=self.lib.opening_texture(o.get("texture", tex), s) if kind != "recessed_balcony" else tex,
+                                    s0=lo, s1=hi, z0=z, z1=z + height, source="set by hand", confidence=1.0)
+                        if o.get("parapet"):
+                            item["parapet"] = o["parapet"]
+                        if item["kind"] == "window" and (lo > a + 1e-6 or hi < b - 1e-6):
+                            item["share"] = (lo - a) / (b - a) if lo > a + 1e-6 else 0, (hi - a) / (b - a) if hi < b - 1e-6 else 1
+                        add(box(lo, z, hi, z + height), item)
+        return found
+
+    def painted(self, name, pieces):
+        s, L, over = self.s, self.walls[name]["L"], []
+        for item in s.get("levels") or []:
+            if item.get("wall"):
+                over += [(box(-1, self.floor(k) if k else -99, L + 1, self.floor(k + 1)), item["wall"]) for k in facades.floors_of(item, s["storeys"])]
+        for stretch, at, row, on in self.rows(name):
+            for k in on:
+                if row.get("wall"):
+                    over.append((box(-at, self.floor(k), stretch.length - at, self.floor(k + 1)), row["wall"]))
+                over += [(box(o["from"] * stretch.scale - at, self.floor(k) + o.get("bottom", 0.0), o["to"] * stretch.scale - at,
+                              self.floor(k) + o["top"] if "top" in o else self.floor(k + 1)), o["material"]) for o in row["sections"]]
+        for shape, material in over:
+            under = shapely.union_all([p.intersection(shape) for p, mat, _ in pieces if mat != "plinth_concrete" or shape.bounds[1] > s["plinth"] - 0.01])
+            pieces = [(p.difference(shape) if mat != "plinth_concrete" or shape.bounds[1] > s["plinth"] - 0.01 else p, mat, left)
+                      for p, mat, left in pieces] + [(under, material, 0.0)]
+        return pieces
+
     def openings(self, name):
+        placed = self.placed(name)
+        return [o for _, o in placed] + self.usual_openings(name, placed)
+
+    def usual_openings(self, name, placed):
+        """Doors and windows by the rules of the style, where the building's file or a known door doesn't say otherwise."""
         s, w = self.s, self.walls[name]
         win, site = w.get("windows", s.get("windows")), s["site"]
         long = w["long"] or bool(w.get("windows") or w.get("balconies")) and w["L"] >= 3       # windows chosen for this wall
@@ -401,7 +532,7 @@ class SitePart(Part):
         outline = self.profile(name)
         if len(outline) < 3:
             return []
-        L, wall, found = w["L"], Polygon(outline).buffer(-0.04, join_style="mitre"), []
+        L, wall, found = w["L"], Polygon(outline).buffer(-0.04, join_style="mitre"), list(placed)
         corner = CORNER if L > 4 else 0.3
         bands = bool(win and win.get("band"))                   # windows side by side in one long strip on every storey
 
@@ -434,7 +565,7 @@ class SitePart(Part):
             if z < max(c["ground"] for c in near) + 0.15 \
                     or plinth.intersects(box(centre - t[1] / 2, z, centre + t[1] / 2, z + t[2])):
                 return False
-            storey = s["plinth"] + math.floor((z - s["plinth"]) / s["storey_h"]) * s["storey_h"]
+            storey = self.floor(self.storey_at(z))
             low = min(z - ABOVE_DOOR, storey if s.get("under_window") else z)       # with the panel below it
             if any(o["kind"] == "door" and o["s0"] < centre + t[1] / 2 and o["s1"] > centre - t[1] / 2
                    and o["z0"] < z and o["z1"] > low for _, o in found):
@@ -446,15 +577,7 @@ class SitePart(Part):
 
             Returns True if a window may be above the door on the same storey.
             """
-            width = self.lib.doors[kind][1]
-            near = under(centre - width / 2, centre + width / 2)
-            storey = -min(c["lower"] for c in near) * s["storey_h"]
-            spots = [self.at(name, centre + a, 0, out) for a in (-width / 2, 0, width / 2) for out in (0.1, 1.0)]
-            ground = max(max(self.terrain(x, y) - self.base_z for x, y, _ in spots), 0.4 - s["below"])
-            drive = (kind.startswith("garage") or kind == "dock")
-            z = storey + (0.03 if drive else s["plinth"])
-            moved = storey - ground > (0.1 if drive else MOST_STEPS)        # a small difference is left to the steps
-            z = z - (storey - ground) if moved else max(z, ground + 0.05)
+            z, ground, moved = self.threshold(name, kind, centre, self.lib.doors[kind][1])
             if add("door", self.lib.doors[kind], centre, z, confidence):
                 found[-1][1]["ground"] = round(min(ground, z), 2)
                 return moved
@@ -470,6 +593,9 @@ class SitePart(Part):
                 if add("door", (tex, width, height), c, z, 0.4):
                     found[-1][1]["ground"] = round(z, 2)        # no steps
 
+        if w.get("axes") is not None and win:
+            self.by_stairwell(name, win, found, add_window, add_door, add)
+            return [o for _, o in found[len(placed):]]
         doors, balconies = [], []
         rule = None if over else site.get("entrance") if w["role"] == "front" else site.get("back_doors") if w["role"] == "back" else None
         if rule and not (w["main"] or (rule.get("every") and L >= 8)):
@@ -508,6 +634,11 @@ class SitePart(Part):
             add_basement_doors(rule["type"], [bays[i] for i, _ in doors])
             doors = []
         doors = dict(doors)
+        if w.get("no_doors"):                                   # the building's doors are known
+            doors = {}
+        elif w.get("doors"):                                    # a known door takes the place of the nearest one by rule
+            apart = 0.6 * (rule or {}).get("every", 1) * (bays[1] - bays[0] if n > 1 else L)
+            doors = {i: kind for i, kind in doors.items() if all(abs(bays[i] - d["s"]) > apart for d in w["doors"])}
         b = w.get("balconies", site.get("balconies") if w["role"] == "back" and w["long"] and L >= 8 else None)
         if b and s["storeys"] > 1:                          # bays: places chosen by hand, from the left end or, below zero, from the right
             balconies = [i % n for i in b["bays"] if -n <= i < n] if "bays" in b else list(range(b["first"], n, b["every"]))
@@ -519,11 +650,29 @@ class SitePart(Part):
             ends -= 1
         ends = [L * (i + 1) / (ends + 1) for i in range(ends)]
         alone = w.get("wing") and door                          # the door alone, in the middle
+        alone = alone and not w.get("no_doors")
         if alone:
             add_door(rule["type"], L / 2, 0.4)
         for k in range(-max(c["lower"] for c in cells), s["storeys"]):
-            floor = s["plinth"] + k * s["storey_h"]
+            floor = self.floor(k)
             if alone and k == -lower(L / 2):
+                continue
+            own = self.level(k)
+            if "windows" in own:                                # this floor has windows of its own
+                for i, c in enumerate(bays):
+                    if k == -lower(c) and i in doors:
+                        add_door(doors[i], c)
+                if own["windows"] and (long or w["L"] >= 6):
+                    other = own["windows"]
+                    kinds_ = [kinds[p] for p in other["pattern"] if kinds[p][1] <= L - 2 * corner]
+                    room = L - 2 * corner - max([f[1] for f in kinds_] + [0.6])
+                    count = max(1, int(room / other["bay"] + 1e-6) + 1) if room >= 0 and kinds_ else 0
+                    step = min(room / (count - 1), other["bay"] * 1.25) if count > 1 else 0
+                    for i in range(count):
+                        c = L / 2 + (i - (count - 1) / 2) * step
+                        if k >= -lower(c) and not self.given(name, k, c):
+                            t = kinds_[i % len(kinds_)]
+                            add_window(t, c, floor + other.get("sill", t[3]))
                 continue
             for i, c in enumerate(bays):
                 if k < -lower(c):
@@ -531,7 +680,9 @@ class SitePart(Part):
                 if k == -lower(c) and i in doors and not alone:
                     if not add_door(doors[i], c) and not s.get("keep_windows"):
                         continue
-                if i in balconies and recessed:             # a balcony is wider than a window: keep it off the corner
+                if self.given(name, k, c):
+                    continue
+                if i in balconies and recessed and L >= 2 * corner + LOGGIA_W:     # a balcony is wider than a window: keep it off the corner
                     c = min(max(c, corner + LOGGIA_W / 2), L - corner - LOGGIA_W / 2)
                 if i in balconies and recessed and floor > max(q["ground"] for q in under(c - 1, c + 1)) \
                         and add("loggia", (s["wall"], LOGGIA_W, LOGGIA_H), c, floor, 0.2):
@@ -543,6 +694,8 @@ class SitePart(Part):
                     t = fits[i % len(fits)]
                     add_window(t, c, floor + win.get("sill", t[3]))
             for c in ends:
+                if self.given(name, k, c):
+                    continue
                 add_window(fits[0], c, floor + win.get("sill", fits[0][3]))
         places = [(c, fits[i % len(fits)]) for i, c in enumerate(bays)] if fits and long and sides else [(c, fits[0]) for c in ends]
         for c, t in places if not alone else []:                # low windows high up in a tall plinth
@@ -554,9 +707,59 @@ class SitePart(Part):
             t = kinds[s["attic"]]
             ridge = [q for q in outline if q[1] == max(p[1] for p in outline)]
             for aside in (0, 0.4, -0.4, 0.8, -0.8, 1.2, -1.2):  # a porch or a wing can cover the middle
-                if add("window", t, ridge[0][0] + aside, s["plinth"] + s["storeys"] * s["storey_h"] + t[3], 0.2):
+                if add("window", t, ridge[0][0] + aside, self.floor(s["storeys"]) + t[3], 0.2):
                     break
-        return joined([o for _, o in found]) if bands else [o for _, o in found]
+        found = [o for _, o in found[len(placed):]]
+        return joined(found) if bands else found
+
+    def by_stairwell(self, name, win, found, add_window, add_door, add):
+        """The openings of a block of flats: the same flats on both sides of every stairwell, whose windows are between the floors."""
+        s, w, kinds = self.s, self.walls[name], self.lib.windows
+        plan, axes, L, corner = s["rhythm"], sorted(w["axes"]), w["L"], CORNER
+        pattern = win["pattern"]
+        names = dict(main=pattern[0], second=pattern[1 % len(pattern)])
+        recessed = (s.get("balconies") or {}).get("recessed")
+        lower = lambda c: min(q["lower"] for q in self.cells(name) if q["a"] <= c + 0.3 and q["b"] >= c - 0.3)
+        for s_ in w["axis_doors"]:
+            add_door(s["site"]["entrance"]["type"], s_)
+        row = []
+        for i, axis in enumerate(axes):
+            for way, limit in ((-1, (axes[i - 1] + axis) / 2 if i else corner), (1, (axes[i + 1] + axis) / 2 if i + 1 < len(axes) else L - corner)):
+                room = (limit - axis) * way
+                wide = lambda kind: LOGGIA_W if kind == "balcony" else kinds[names.get(kind, kind)][1]
+                items = [(kind, off) for kind, off in plan["balcony" if w["yard"] else "front"] if off + wide(kind) / 2 <= room * 1.1]
+                if items:
+                    k = min(1.12, max(0.9, room / (items[-1][1] + wide(items[-1][0]) / 2 + 0.5)))
+                    row += [(kind, axis + way * off * k) for kind, off in items]
+        doorway = {round(c, 2): max([o["z1"] for _, o in found if o["kind"] == "door" and o["s0"] - 0.5 < c < o["s1"] + 0.5], default=None) for c in axes}
+        for k in range(-max(c["lower"] for c in self.cells(name)), s["storeys"]):
+            floor = self.floor(k)
+            for c in axes if not w["yard"] or w["role"] == "front" else ():
+                t = kinds[plan["stairs"]]                       # over the door and up to the last landing
+                top = doorway[round(c, 2)]
+                if corner < c < L - corner and k + 1 < s["storeys"] and top is not None and not self.given(name, k, c):
+                    z = max(floor + t[3], top + ABOVE_DOOR + 0.1)
+                    if z < floor + s["storey_h"]:
+                        add("window", t, c, z, 0.3)
+            for kind, c in row:
+                if not corner < c < L - corner or k < -lower(c) or self.given(name, k, c):
+                    continue
+                if kind == "balcony":
+                    ground = max(q["ground"] for q in self.cells(name) if q["a"] <= c + 1 and q["b"] >= c - 1)
+                    if recessed and floor > ground and add("loggia", (s["wall"], LOGGIA_W, LOGGIA_H), c, floor, 0.3):
+                        continue
+                    if not recessed and k > -lower(c) and add("balcony_door", self.lib.doors["balcony"], c, floor + 0.02, 0.3):
+                        continue
+                    kind = "main"
+                t = kinds[names.get(kind, kind)]
+                add_window(t, c, floor + (t[3] if kind == "small" else win.get("sill", t[3])))
+        for kind, c in row:                                     # low windows high up in a tall plinth
+            t = kinds[names.get(kind, "small")] if kind != "balcony" else kinds[names["main"]]
+            near = [q for q in self.cells(name) if q["a"] < c + t[1] / 2 - 0.01 and q["b"] > c - t[1] / 2 + 0.01]
+            if near and kind != "small" and t[4]:
+                top = s["plinth"] - max(q["lower"] for q in near) * s["storey_h"]
+                if top - max(q["ground"] for q in near) >= TALL_PLINTH:
+                    add("basement_window", (t[4], t[1], LOW_WINDOW), c, top - BELOW_FLOOR - LOW_WINDOW, 0.2)
 
     # -- roof -------------------------------------------------------------
     def extrude(self, polygon, z0, z1, side, top):
@@ -671,8 +874,11 @@ class SitePart(Part):
         self.balconies()
         front = next((n for n, w in self.walls.items() if w["main"] and w["role"] == "front"), None)
         doors = [o for o in self.log if o["kind"] == "door" and o["side"] == front]
-        if doors and (s.get("canopy") or s.get("porch")) and doors[0]["z1"] + 0.4 < self.H:
+        if doors and (s.get("canopy") or s.get("porch")) and not doors[0].get("canopy") and doors[0]["z1"] + 0.4 < self.H:
             self.door_roof(doors[0])
+        for o in self.log:                                      # canopies that a map shows over doors
+            if o["kind"] == "door" and o.get("canopy"):
+                self.door_roof(o)
         if front and self.flat:
             self.shop_front(front)
         if main and s.get("chimney") and self.fit.kind in ("gable", "hip"):
@@ -1032,8 +1238,130 @@ def passage(mesh, area, height, footprint, ground, below, wall):
                           [(0, -below), (L, -below), (L, height), (0, height)], wall)
 
 
+def useful_spots(spots, style, footprint, neighbours):
+    """The places where a map shows a door, if the style can use them. Garage doors and closed porches have rules of their own."""
+    entrance = style["site"].get("entrance")
+    if not entrance or style["parts"][0].get("one_roof") or entrance["type"].startswith(("garage", "dock")):
+        return []
+    walls = [(None, w) for w in find_walls(footprint, [(n, None) for n in neighbours]) if not w["shared"]]
+    found = []
+    for q in spots:
+        near = facades.nearest(walls, q["at"], SPOT)
+        if near and near[1]["L"] >= SPOT_WALL:
+            found.append(dict(q, wall=near[1]))
+    return found
+
+
+def busiest_side(spots, footprint, neighbours):
+    """The direction in which most of the doors on the map are, or None."""
+    if not spots:
+        return None
+    sides = [outward(q["wall"]) for q in spots]
+    return max(sides, key=lambda n: (sum(q.get("weight", 1.0) for q, m in zip(spots, sides) if n @ m > 0.9), n[0], n[1]))
+
+
+def behind(area, height, item, near, footprint, parts, front, terrain):
+    """The walls behind a recess, as a part of their own without a roof."""
+    s = json.loads(json.dumps(near.s))
+    count = item.get("floors", 1)
+    s.update(plinth=0.15, storeys=count, wall=item.get("wall", s["wall"]), band=None, stripes=None, attic=None)
+    s.pop("gable_wall", None)
+    levels = s.pop("levels", None)
+    if "windows" in item:
+        s["windows"] = item["windows"]
+    elif levels and "windows" in levels[0] and 0 in facades.floors_of(levels[0], near.s["storeys"]):
+        s["windows"] = levels[0]["windows"]
+    s["site"] = dict(s["site"], balconies=None)
+    inner = max(pieces(footprint.difference(area)), key=lambda g: g.area)
+    part = SitePart(s, inner, Roof("flat", height - PARAPET), near.base_z, near.mesh, [], near.lib, terrain)
+    part.building = [part]
+    free, lowest = [w for p in parts for w in p.walls.values() if not w["shared"]], []
+    for i, w in enumerate(find_walls(inner, [])):
+        middle = Point(w["p"] + w["u"] * w["L"] / 2)
+        if area.distance(middle) > 0.02 or footprint.exterior.distance(middle) < 0.05:
+            continue
+        facing = float(outward(w) @ front)
+        w.update(role="front" if facing > 0.7 else "back" if facing < -0.7 else "side", main=False, long=w["L"] >= 3, bottom=-s["below"])
+        for a in free:                                          # the entrance moves in with its wall
+            if a["main"] and outward(a) @ outward(w) > 0.9 and area.distance(Point(a["p"] + a["u"] * a["L"] / 2)) < 0.05 and w["L"] >= 3:
+                w["main"], a["main"] = True, False
+        part.walls[f"inner{i}"] = w
+        lowest += [float(terrain(*(w["p"] + w["u"] * k + outward(w) * 0.3))) - near.base_z for k in np.linspace(0, w["L"], 5)]
+    # the wall comes down to the ground on a slope, without a basement of its own, and its windows are right under the ceiling
+    s["plinth"] = item.get("plinth", max(min(lowest, default=0.0), 0.4 - s["below"]) + 0.15)
+    s["storey_h"], s["cellar"] = (height - s["plinth"]) / count, 99
+    if s["windows"] and count == 1 and "sill" not in s["windows"]:
+        s["windows"] = dict(s["windows"], sill=max(0.3, s["storey_h"] - 0.35 - max(near.lib.windows[p][2] for p in s["windows"]["pattern"])))
+    for k in item.get("facades", ()):
+        q = facades.Stretch(k, inner)
+        for w in part.walls.values():
+            at = q.place(w)
+            if at is not None:
+                w.setdefault("stretches", []).append((q, at))
+    return part
+
+
+def fit_doors(items, by_hand, parts, inside, style, library):
+    """Give every door with a known place to the wall nearest to it."""
+    rule, back = style["site"].get("entrance") or {}, style["site"].get("back_doors") or {}
+    walls = [(p, w) for p in parts for w in p.walls.values() if not w["shared"]]
+    inner = [(p, w) for p in inside for w in p.walls.values()]
+    front, usual = [], rule.get("type") or "steel"
+    for d in items:
+        near = facades.nearest(inner, d["at"], INNER) if inner else None
+        near = near or facades.nearest([q for q in walls if q[1]["L"] >= 0.8], d["at"])
+        if not near:
+            continue
+        _, w, s = near
+        kind = d.get("type") or (usual if w["role"] == "front" or not back else back["type"])
+        w.setdefault("doors", []).append(dict(d, s=s, type=kind))
+        if w["role"] == "front":
+            front.append(w)
+    if by_hand or front and (not rule.get("every") or rule["every"] > ROW_HOUSE):
+        for _, w in walls + inner:
+            if by_hand or w["role"] == "front":
+                w["no_doors"] = True
+
+
+def find_stairwells(parts, by_hand=False):
+    """Where the stairwells of a block of flats are: at the known doors of its front, and evenly where there are none.
+    by_hand: the doors come from the building's file, so none are added."""
+    walls = [(p, w) for p in parts for w in p.walls.values() if not w["shared"] and w["long"] and w["L"] >= FLATS and w["role"] in ("front", "back")
+             and p.s.get("rhythm") and p.s.get("windows") and not p.s["windows"].get("band") and p.s["storeys"] > 1 and "windows" not in w
+             and "bays" not in (w.get("balconies") or {})]
+    front = [w for _, w in walls if w["role"] == "front"]
+    if not front:
+        return
+    base = max(front, key=lambda w: w["L"])
+    front = [w for w in front if w["u"] @ base["u"] > 0.95]
+    along = lambda q: float((np.asarray(q) - base["p"]) @ base["u"])
+    known = sorted(along(w["p"] + w["u"] * d["s"]) for w in front for d in w.get("doors", ()))
+    low, high = min(along(w["p"]) for w in front), max(along(w["p"] + w["u"] * w["L"]) for w in front)
+    each = next(p.s["rhythm"]["spacing"] for p, w in walls)
+    if known:                                                   # doors that the map doesn't show, far from the known ones
+        n, m = max(0, round((known[0] - low) / each - 0.5)), max(0, round((high - known[-1]) / each - 0.5))
+        added = [known[0] - each * (i + 1) for i in range(n)] + [known[-1] + each * (i + 1) for i in range(m)]
+        for a, b in zip(known, known[1:]):
+            count = max(1, round((b - a) / each)) if b - a > 1.6 * each else 1
+            added += [a + (b - a) * i / count for i in range(1, count)]
+        known = [q for i, q in enumerate(known) if not i or q - known[i - 1] > 9]     # two doors to one stairwell
+    else:
+        n = max(1, round((high - low) / each))
+        added = [low + (high - low) * (i + 0.5) / n for i in range(n)]
+    axes = [base["p"] + base["u"] * t for t in known + added]
+    seen = [w for _, w in walls if (w.get("balconies") or {}).get("every")]
+    for p, w in walls:
+        if abs(w["u"] @ base["u"]) < 0.95:
+            continue
+        w["axes"] = [float((q - w["p"]) @ w["u"]) for q in axes]
+        w["axis_doors"] = [s for s in w["axes"][len(known):] if CORNER + 1 < s < w["L"] - CORNER - 1] if w["role"] == "front" and not by_hand else []
+        usual = w["role"] == "back" and p.s["site"].get("balconies") and "balconies" not in w
+        w["yard"] = bool((w.get("balconies") or {}).get("every")) if seen else bool(usual)
+        w["no_doors"] = True
+
+
 def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads, highways, spec, library, rules, passages=(), wall=None, areas=(),
-          known=None, on_top=(), outside=False, floors=None):
+          known=None, on_top=(), outside=False, floors=None, given=None):
     """Geometry and report for one building. All plan coordinates are metres from the tile centre.
 
     cells: fitted roof parts with absolute heights. ground: height of the ground beside the
@@ -1048,9 +1376,11 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
     known: (year, where it comes from, purpose code) from the footprints, or None; they choose the doors.
     outside: see choose.
     floors: number of floors in the building register, or None; "floors" in the specification goes first.
+    given: facades, recesses and doors of the building's file, and door_spots, where a map shows a door (see facades.py),
+    with their coordinates from the tile centre.
     on_top: domes (see domes.py) that stand on the flat roofs, with absolute heights.
     """
-    footprint = tidy(footprint)
+    footprint, given = tidy(footprint), given or {}
     cells = [replace(c, polygon=p) for c in cells for q in cut_areas(c, areas) for p in pieces(q)]
     neighbours = [tidy(n) for n in neighbours]
     closed = [a["outline"] for a in areas if a.get("openings") is False and "facing" not in a]
@@ -1060,13 +1390,21 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
     style = library.resolve(spec)
     age = doors.furnish(style, spec, known, library.door_rules)
     base = style["parts"][0]
+    shown = [] if given.get("doors") or closed else useful_spots(given.get("door_spots", ()), style, footprint, neighbours)
+    towards = busiest_side(shown, footprint, neighbours)
+    if towards is not None:                                 # the front is where the map shows doors
+        entrance = front_wall(footprint, [(n, None) for n in neighbours], roads, highways, facing=towards)
+        front = outward(entrance)
     base["wall"] = wall or usual_wall(spec, style, rule)
     one_colour(base)
     if "highest" in base:
         cells = without_tree_tops(cells, ground, base["highest"])
-    if "water_tower" in base or "parking" in base:
+    if "water_tower" in base or "parking" in base or "petrol" in base:
         mesh = Mesh()
-        if "parking" in base:
+        if "petrol" in base:
+            features, eave = petrol.draw(mesh, footprint, cells, ground, below, terrain, base, library, neighbours, roads)
+            top, measured_roof = eave, bool(cells)
+        elif "parking" in base:
             features, eave = parking.draw(mesh, footprint, cells, ground, below, terrain, style, roads)
             top, measured_roof = eave + base["parking"]["parapet"], bool(cells)
         else:
@@ -1079,7 +1417,7 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
             roof_source="shape set by hand, height from the point cloud" if measured_roof else "assumed from the style", roofs_lifted=0, **dict(age, door=None),
             entrance=dict(bearing=round(math.degrees(math.atan2(*front))) % 360, in_wing=False, faces_highway=entrance["highway"]),
             parts=[dict(shape=footprint, roof="flat", pitch=0.0, eave=round(eave, 2), top=round(top, 2),
-                        storeys=base["parking"].get("levels", 1) + 1 if "parking" in base else base["storeys"], area=round(footprint.area, 1),
+                        storeys=base["parking"].get("levels", 1) + 1 if "parking" in base else base.get("storeys", 1), area=round(footprint.area, 1),
                         features=tidy_log(features))])
     roof_by_hand = "parts.0.roof.type" in spec.get("overrides", {})
     if base["roof"].get("high_side") == "front" and base["roof"]["type"] == "shed":
@@ -1161,6 +1499,10 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
             s["storeys"], s["storey_h"] = storeys(s, part.H, most_storeys(use_class, s, part.H))
         if base.get("one_roof"):                            # one full storey, the next one is inside the roof
             s["storeys"], s["storey_h"] = base["storeys"], min(base["storey_h"], (part.H - s["plinth"]) / base["storeys"])
+        first = next((q["height"] for q in s.get("levels") or [] if q.get("height") and 0 in facades.floors_of(q, s["storeys"])), None)
+        if first and s["storeys"] > 1:                      # a ground floor of another height
+            s["storey_h"] = (part.H - s["plinth"] - first) / (s["storeys"] - 1)
+            part.tall = first - s["storey_h"]
         part.passages = passages
         parts.append(part)
     if porch is not None:
@@ -1204,8 +1546,9 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
             max(same, key=lambda w: w["L"])["main"] = True
     size = max((w["L"] for w in free), default=0)
     main_wall = max(free, key=lambda w: w["L"])["u"] if free else None
+    room = 2.8 if outside and "rhythm" in base else 3
     for w in free:                                          # the rest are short ends
-        w["long"] = w["L"] >= max(0.6 * size, 3) or w["L"] >= 14 or (w["L"] >= 3 and abs(w["u"] @ main_wall) > 0.95)
+        w["long"] = w["L"] >= max(0.6 * size, 3) or w["L"] >= 14 or (w["L"] >= room and abs(w["u"] @ main_wall) > 0.95)
     if base.get("one_roof"):                                # on a nearly square house the gable ends are long too
         for p in parts:
             for w in p.walls.values():
@@ -1214,6 +1557,26 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
         w["long"] = False                                   # above a lower part there can be windows, but not in small houses
         if w["part"] is not None and not base.get("one_roof"):
             w.update(above=True, long=w["L"] >= max(0.6 * size, 3) or w["L"] >= 14 or (w["L"] >= 3 and main_wall is not None and abs(w["u"] @ main_wall) > 0.95))
+    shape = max(parts, key=lambda p: p.polygon.area)
+    inside, hollows = [], []
+    for item in given.get("recesses", ()):                  # the lowest floors stand back, behind columns
+        area, edge = facades.recess(item, footprint)
+        height = item.get("height") or shape.floor(item.get("floors", 1)) - 0.2
+        hollows.append((item, area, edge, height))
+        inside.append(behind(area, height, item, shape, footprint, parts, front, terrain))
+    own = [(area, height) for _, area, _, height in hollows]
+    for part in parts:
+        part.passages = [*part.passages, *own]
+    stretches = [facades.Stretch(item, footprint) for item in given.get("facades", ())]
+    for part in parts:
+        for w in part.walls.values():
+            if not w["shared"]:
+                w["stretches"] = [(q, at) for q in stretches for at in [q.place(w)] if at is not None]
+    fit_doors(given.get("doors") or shown, bool(given.get("doors")), parts, inside, style, library)
+    if outside:
+        for p in parts:
+            p.falling_ground = True
+        find_stairwells(parts, bool(given.get("doors")))
     for area, height in passages:
         passage(mesh, area, height, footprint, ground, below, base["wall"])
     on_top = [d.moved(0, 0, -ground) for d in on_top]
@@ -1228,10 +1591,29 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
         taken.append(part.build_roof(blocked, taken, parts))
         part.pipes()
         part.details(part is biggest)
+    for (item, area, edge, height), part in zip(hollows, inside):
+        for name in part.walls:
+            part.wall(name)
+        features = [dict(kind="recess", depth=item["depth"], height=round(height, 2), source="set by hand", confidence=1.0)]
+        for g in pieces(shapely.intersection(footprint, area, grid_size=0.001)):
+            for t in triangles(g):
+                mesh.face([(x, y, ground + height) for x, y in t[::-1]], t[::-1], item.get("ceiling", "trim_white"))
+        columns = item.get("columns")
+        if columns:
+            for q in columns.get("at") or facades.column_places(edge, columns.get("every", 5.0), columns.get("inset", 0.4)):
+                facades.column(mesh.face, q, ground - below, ground + height, columns)
+                features.append(dict(kind="column", source="set by hand", confidence=1.0))
+        shape.log += part.log + features
+    for part in parts + inside:                             # where the doors are, for stairs, paths and the map
+        for o in part.log:
+            if o["kind"] == "door" and o["side"] in part.walls:
+                w, c = part.walls[o["side"]], (o["s0"] + o["s1"]) / 2
+                o.update(at=[round(float(v), 2) for v in w["p"] + w["u"] * c], bearing=round(facades.compass(outward(w))), level=round(o["z0"] + ground, 2))
     for d in on_top:
         under = [p for p in parts if p.polygon.intersection(d.outline).area > 0.5]
         foot = min([p.H if p.flat else float(min(p.fit.z(*q) for q in d.ring(1.0))) for p in under] + [d.base])
         domes.draw(mesh, d, foot - 0.05, max(under or parts, key=lambda p: p.polygon.intersection(d.outline).area).r["material"], ground)
+    missed = [o for p in parts + inside for o in p.missed]
     report = dict(
         id=spec["id"], style=spec["style"], style_reason=rule["why"] if spec["style"] == rule["style"] else "set by hand",
         style_confidence=rule["confidence"] if spec["style"] == rule["style"] else 1.0, use_class=use_class or None, wall=base["wall"],
@@ -1247,6 +1629,8 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
                     **(dict(porch=True) if p.porch else {}),
                     features=tidy_log([{k: v for k, v in o.items() if k != "texture"} for o in p.log]))
                for i, p in enumerate(parts)])
+    if missed:
+        report["no_room"] = tidy_log(missed)
     if on_top:
         report["domes"] = [dict(length=round(2 * d.half[0], 1), width=round(2 * d.half[1], 1), base=round(d.base, 2), height=round(d.height, 2),
                                 **(d.fit or {})) for d in on_top]

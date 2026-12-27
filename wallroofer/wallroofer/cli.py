@@ -29,6 +29,10 @@ TERRAIN_EDGE, TERRAIN_STEP = 25, 1.25     # metres
 DENSE = 3.0                               # a file with more points than this for every square metre is a dense one
 FAR_GROUND = 30.0                         # metres to the nearest ground point: farther than this, the ground is a guess
 YEAR, PURPOSE, FLOORS = "VALMISTUNUTYYYYMMDD", "KAYTTOTARKOITUS_KOODI", "KERROSLUKU"         # building register of the city of Espoo
+ID = "wallroofer_id"                      # footprint attribute: the building's id, when the outline has changed since the id was given
+SURVEY, OLD_SURVEY = "points", "2008"     # footprint attribute: which survey the roof comes from. The old one is for buildings that are gone now
+GONE = 0.6                                # share of the outline that roof points must cover, or the building was gone in the old survey too
+ROOF_FIT = 0.45                           # share of the old survey's points that must be on the fitted roof, or they are trees
 ORIGIN, OWN = "origin", "own"             # footprint attribute: where it comes from. The usual rules were made for the area of the "own" ones
 USAGE = """wallroofer [options] <pointcloud-path>... <polygon-source> <output-directory>
        wallroofer [options] -c <config-file> [<pointcloud-path>... <polygon-source>] <output-directory>"""
@@ -55,6 +59,7 @@ def parser():
                    help=f"footprint attribute with the purpose code (building classification 2018); default {PURPOSE}, if there is one")
     g.add_argument("--stairs-source", help="list of outdoor stairs and retaining walls, the same file as in roader; those with builder = building are drawn")
     g.add_argument("--floors-attribute", help=f"footprint attribute with the number of floors; default {FLOORS}, if there is one")
+    g.add_argument("--door-source", help="points where a map shows a door, made with tools/door_spots.py")
     g.add_argument("--road-source", help="road lines; entrances face a nearby road; highways are ignored")
     g.add_argument("--road-attribute", help="road class attribute; default LUOKKA")
     g.add_argument("--highway-class", type=int, action="append",
@@ -108,7 +113,7 @@ def settings(argv):
     for key, what in (("clouds", "point cloud"), ("polygon_source", "footprints"), ("output_directory", "output directory")):
         if not s.get(key):
             p.error(f"no {what} given")
-    for key in ("polygon_source", "use_source", "road_source", "stairs_source", "scans", "manifest", "library"):
+    for key in ("polygon_source", "use_source", "road_source", "stairs_source", "door_source", "scans", "manifest", "library"):
         if s.get(key) and not Path(s[key]).exists():
             p.error(f"{key.replace('_', '-')}: {s[key]} does not exist")
     if s.get("manifest") and not s.get("map_origin"):
@@ -208,6 +213,41 @@ def read_layer(path, crs=None, **kw):
     return g.to_crs(crs) if crs is not None and g.crs is not None and g.crs != crs else g
 
 
+def building_id(geometry):
+    return "E{:.0f}_N{:.0f}".format(*np.floor(geometry.representative_point().coords[0]))
+
+
+def building_ids(layer):
+    """The id of every footprint: the one it already has, or else the coordinates of a point inside it."""
+    given = layer[ID] if ID in layer else [None] * len(layer)
+    return [i if isinstance(i, str) and i else building_id(g) for i, g in zip(given, layer.geometry)]
+
+
+def old_survey(source, i):
+    return SURVEY in source and str(source[SURVEY][i]) == OLD_SURVEY
+
+
+def poor_roof(cells):
+    """Whether most of the points are away from the fitted roof parts, as they are when they come from trees."""
+    if isinstance(cells, Exception) or not cells:
+        return False
+    fits = [c.fit for c in cells if c.fit.get("points") and "within_30cm" in c.fit]
+    count = sum(f["points"] for f in fits)
+    return bool(count) and sum(f["points"] * f["within_30cm"] for f in fits) < ROOF_FIT * count
+
+
+def was_gone(source, i, points, shape):
+    """Whether a building that is gone now was gone, or being torn down, already in the old survey.
+
+    What the survey has there instead is an empty lot with a few high points of trees or cranes.
+    """
+    if not old_survey(source, i) or not len(points):
+        return False
+    size = 2.0
+    cells = len(np.unique(np.floor(points[:, :2] / size), axis=0))
+    return cells * size ** 2 < GONE * shape.area
+
+
 def clean(geometry):
     """Largest valid polygon of a footprint without nearly straight corners."""
     parts = [g for g in shapely.get_parts(shapely.make_valid(shapely.force_2d(geometry))) if g.geom_type == "Polygon"]
@@ -285,6 +325,17 @@ def read_roads(s, crs):
         return layer.geometry.tolist(), []
     high = pd.to_numeric(layer[name], errors="coerce").isin(s["highway_class"])
     return layer.geometry[~high].tolist(), layer.geometry[high].tolist()
+
+
+def read_doors(s, crs):
+    """Places where a map shows a door: {building id: items for site.build}."""
+    out = {}
+    for row in read_layer(s["door_source"], crs).itertuples():
+        item = dict(at=row.geometry.coords[0], source=row.source, weight=float(row.weight), confidence=float(row.confidence))
+        if row.width == row.width and row.depth == row.depth and row.width and row.depth:
+            item["canopy"] = float(row.width), float(row.depth)
+        out.setdefault(row.building, []).append(item)
+    return out
 
 
 def nearby(lines, tree, shape):
@@ -454,9 +505,21 @@ def build_job(job):
             c.roof = c.roof.moved(*-middle)
         areas = [dict(a, outline=local(shapely.Polygon(a["outline"]).buffer(0) if "outline" in a else shape)) for a in spec.get("areas", [])]
         passages = [(local(shapely.Polygon(p["outline"])), p["height"]) for p in spec.get("passages", [])]
+        at = lambda q: (np.array(q[:2]) - middle).tolist()
+        place = lambda item: {k: at(v) if k in ("from", "to", "at") else v for k, v in item.items()}
+        given = {k: [place(item) for item in spec.get(k, [])] for k in ("facades", "recesses", "doors")}
+        for item in given["recesses"]:
+            if "columns" in item and "at" in item["columns"]:
+                item["columns"] = dict(item["columns"], at=[at(q) for q in item["columns"]["at"]])
+            item["facades"] = [place(k) for k in item.get("facades", [])]
+        given["door_spots"] = [place(d) for d in job["doors"]]
         mesh, facts = site.build(local(shape), cells, job["level"], job["below"], surface(job["ground"], middle), job["use"],
                                  [local(g) for g in job["near"]], *(local(g) if g else None for g in (job["road"], job["highway"])),
-                                 spec, LIBRARY, RULES, passages, job["wall"], areas, job["known"], on_top, job["outside"], job["floors"])
+                                 spec, LIBRARY, RULES, passages, job["wall"], areas, job["known"], on_top, job["outside"], job["floors"], given)
+        for part in facts["parts"]:
+            for o in part["features"]:
+                if "at" in o:
+                    o["at"] = [round(float(v), 2) for v in np.array(o["at"]) + middle]
         if spec.get("extras"):
             extras.add(mesh, spec["extras"], middle, facts["ground"], LIBRARY)
             facts["extras"] = [e["kind"] for e in spec["extras"]]
@@ -552,7 +615,7 @@ def run(s):
     if s.get("id_attribute"):
         names = [str(v) for v in source[s["id_attribute"]]]
     else:
-        names = ["E{:.0f}_N{:.0f}".format(*np.floor(g.representative_point().coords[0])) for g in source.geometry]
+        names = building_ids(source)
     models = scans.read(s["scans"], grid.origin) if s.get("scans") else {}
     own = [georef.Placement(m["name"], m["file"], m["points"], grid.origin, m["scale"], m["terrain-fit"]) for m in s["own_model"]]
     placed = scans.earlier(out / "tiles" / "models.json")
@@ -605,9 +668,13 @@ def run(s):
                                                                .buffer(-0.25, join_style="mitre").buffer(0.25, join_style="mitre")) if p.area > 2])
             if spec.get("roofs") else g for g, spec in zip(shapes, specs)]
     # a building that was demolished before the survey is made without the points, which belong to something else
-    inside = lambda g, spec: building.inside(g) if spec.get("use_points", True) else building.xyz[:0]
-    every = [inside(g, spec) for g, spec in zip(shapes, specs)]
-    jobs = [(g, inside(g, spec)) for g, spec in zip(left, specs)]
+    gone = [not spec.get("use_points", True) or was_gone(source, i, building.inside(g), g) for i, g, spec in zip(chosen, shapes, specs)]
+    for n in np.flatnonzero(gone[:built]):
+        if specs[n].get("use_points", True):
+            log.info("building %s was already gone when it was surveyed: its points are ignored", ids[n])
+    inside = lambda g, away: building.xyz[:0] if away else building.inside(g)
+    every = [inside(g, away) for g, away in zip(shapes, gone)]
+    jobs = [(g, inside(g, away)) for g, away in zip(left, gone)]
     for n, spec in enumerate(specs):                            # a round hall or a canopy on the roof is not part of the roof
         on_roof = extras.on_roof(spec.get("extras"))
         if on_roof is not None:
@@ -618,12 +685,20 @@ def run(s):
             fitted = list(pool.map(fit_job, jobs, chunksize=4))
     else:
         fitted = [fit_job(j) for j in jobs]
+    for n, i in enumerate(chosen):                              # trees that grew on the lot of a building that is gone
+        if old_survey(source, i) and len(jobs[n][1]) and poor_roof(fitted[n]):
+            log.info("the old survey shows no roof on building %s: its points are ignored", ids[n])
+            every[n] = every[n][:0]
+            fitted[n] = fit_job((left[n], every[n]))
     log.info("roofs fitted")
 
     levels = [ground_level(g, ground, ground_tree) for g in shapes]
     outside = [bool(source[ORIGIN][i] != OWN) if ORIGIN in source else False for i in chosen]
     walls = connected_walls([links[i] for i in chosen], chosen, shapes, fitted, levels, classes, specs, library, rules, outside, [k and k[0] for k in map(known.__getitem__, chosen)])
     footprint_tree = shapely.STRtree(source.geometry.values)
+    # a canopy on columns doesn't hide the wall beside it
+    open_air = {i for i, spec in zip(chosen, specs) if spec.get("style") and "petrol" in library.styles[spec["style"]]["parts"][0]}
+    spots = read_doors(s, source.crs) if s.get("door_source") else {}
     absent = {i for i, spec in zip(chosen, specs) if spec.get("leave_out")}
     tiles, covered, report, pieces = {}, {}, [], []
     (out / "buildings").mkdir(parents=True, exist_ok=True)
@@ -636,13 +711,13 @@ def run(s):
             log.info("building %s is left out, as its file says", ids[n])
             continue
         shape, scan = shapes[n], models.get(hidden.get(chosen[n]))
-        near = [source.geometry[i] for i in footprint_tree.query(shape.buffer(1)) if i != chosen[n] and i not in absent]
+        near = [source.geometry[i] for i in footprint_tree.query(shape.buffer(1)) if i != chosen[n] and i not in absent | open_air]
         work.append((n, dict(
             middle=scan.middle if scan else grid.middle(keys[chosen[n]]), spec=specs[n], shape=shape, cells=cells,
             points=points if specs[n].get("roofs") else None, level=levels[n][0], below=levels[n][1],
             ground=around(shape, ground, ground_tree), use=classes[n], near=near + ([halls[n]] if halls[n] is not None else []),
             road=nearby(roads, road_tree, shape), highway=nearby(highways, highway_tree, shape), wall=walls.get(n, (None,))[0],
-            known=known[chosen[n]], outside=outside[n], floors=floors[chosen[n]])))
+            known=known[chosen[n]], outside=outside[n], floors=floors[chosen[n]], doors=spots.get(ids[n], []))))
     if s["jobs"] > 1 and len(work) > 8:
         with ProcessPoolExecutor(s["jobs"], initializer=start_worker, initargs=(library.dir,)) as pool:
             made = list(pool.map(build_job, [job for _, job in work], chunksize=4))

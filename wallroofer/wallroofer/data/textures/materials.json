@@ -149,6 +149,21 @@
   "width_m": 3.2,
   "height_m": 3.2
  },
+ "fibre_cement_white": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "fibre_waves_white": {
+  "group": "wall",
+  "width_m": 1.62,
+  "height_m": 1.62
+ },
+ "grille_wood_dark": {
+  "group": "wall",
+  "width_m": 1.28,
+  "height_m": 1.28
+ },
  "metal_sheet_blue": {
   "group": "wall",
   "width_m": 3.2,
