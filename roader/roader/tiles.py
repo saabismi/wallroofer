@@ -144,6 +144,10 @@ class Plan:
         whole = whole.union(beside).buffer(-1.4).buffer(1.4 + 0.6).buffer(-0.6)                             # no spikes, and round corners as kerbs have
         whole = shapes.opened(shapes.polygons(shapely.simplify(whole, 0.15).difference(shapely.union_all([roads, roofs]))), 0.5)
         self.lots["asphalt"] = shapes.polygons(whole.difference(self.zone("main", "foot")))
+        paved = shapes.polygons(shapely.union_all([whole, shapes.around(roads, whole.buffer(6)), self.zone("main", "foot"), self.islands]).buffer(0.02))
+        gaps = [q for g in shapely.get_parts(paved) for q in map(shapely.Polygon, g.interiors) if q.area < 8 and q.dwithin(whole, 0.1)]
+        if gaps:                                                                                              # scraps of grass between paved areas
+            self.lots["asphalt"] = shapes.polygons(self.lots["asphalt"].union(shapely.union_all(gaps).buffer(0.03)).difference(shapely.union_all([roads, self.zone("main", "foot"), self.islands])))
         for k in [k for k in self.parts if k[:2] == ("main", "lane")]:                          # pointed tips of a road beside a lot
             lane = self.parts[k]
             tips = [p for p in shapely.get_parts(shapes.polygons(lane.difference(lane.buffer(-0.9).buffer(0.95)))) if 0.5 < p.area < 15 and p.dwithin(whole, 6)

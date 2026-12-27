@@ -288,6 +288,22 @@ def test_lines_between_parking_spots(tmp_path):
     assert not bays.find(clear, marks.Detail([tmp_path / "photo.tif"]), shapely.box(5, 26, 55, 55), shapely.Polygon())
 
 
+def test_parking_lines_lie_on_the_painted_ones(tmp_path):
+    n = 300
+    gx, gy = np.meshgrid((np.arange(n) + 0.5) / 5, 60 - (np.arange(n) + 0.5) / 5)
+    grey = 120 + np.random.default_rng(3).normal(0, 3, (n, n))
+    grey[(gy > 14) & (gy < 24) & (np.abs((gx - 11.05) % 2.5) < 0.2) & (gx > 10) & (gx < 50)] = 170          # two rows back to back
+    with rasterio.open(tmp_path / "photo.tif", "w", driver="GTiff", width=n, height=n, count=1, dtype="uint8", crs="EPSG:3067",
+                       transform=rasterio.transform.from_origin(0, 60, 0.2, 0.2)) as f:
+        f.write(np.clip(grey, 0, 255).astype("u1"), 1)
+    clear = SimpleNamespace(shade=0, covered=np.zeros(1), sample=lambda layer, at: np.zeros(at.shape[:-1]))
+    lot = shapely.box(5, 8, 55, 50)
+    (found,) = bays.find(clear, marks.Detail([tmp_path / "photo.tif"]), lot, shapely.Polygon())
+    x0, y0, x1, y1 = shapely.bounds(np.array(found)).T
+    assert len(found) >= 15 and np.allclose(y0, 14, atol=1) and np.allclose(y1, 24, atol=1) and (x1 - x0 < 0.6).all()
+    assert all(lot.covers(g) for g in found)
+
+
 def lawn(tmp_path, *drawn):
     """A photo of a lawn of 80 x 80 m with asphalt in the given shapes."""
     with rasterio.open(tmp_path / "lawn.tif", "w", driver="GTiff", width=400, height=400, count=3, dtype="uint8", crs="EPSG:3067",
