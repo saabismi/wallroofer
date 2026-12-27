@@ -1,4 +1,4 @@
-"""The roofer command: point cloud + footprints in, textured glTF tiles out."""
+"""The wallroofer command: point cloud + footprints in, textured glTF tiles out."""
 import argparse
 import json
 import logging
@@ -24,7 +24,7 @@ from . import __version__, domes, doors, extras, georef, qgis, roofs, scans, sit
 from .geometry import Library
 from .gltf import Gltf, save
 
-log = logging.getLogger("roofer")
+log = logging.getLogger("wallroofer")
 TERRAIN_EDGE, TERRAIN_STEP = 25, 1.25     # metres
 DENSE = 3.0                               # a file with more points than this for every square metre is a dense one
 FAR_GROUND = 30.0                         # metres to the nearest ground point: farther than this, the ground is a guess

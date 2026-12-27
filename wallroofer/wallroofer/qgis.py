@@ -5,7 +5,7 @@ import os
 import geopandas as gpd
 import pandas as pd
 
-log = logging.getLogger("roofer")
+log = logging.getLogger("wallroofer")
 GOOD_FIT, POOR_PART = 0.8, 0.6      # share of points within 0.3 m of the roof: whole building, one part of it
 UNSURE = 0.3                        # style confidence at or below this is worth a look
 OUTBUILDING = 40                    # a lifted roof on anything smaller is not worth a look, square metres
