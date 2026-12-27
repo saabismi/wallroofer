@@ -30,6 +30,7 @@ class Photo:
         self.green = (2 * rgb[1] - rgb[0] - rgb[2]) / total
         self.warm = (rgb[0] - rgb[2]) / total
         self.hard = self.dark = self.shade = None
+        self.strips = None                                     # clearly visible grass and hedges, as polygons
         self.covered = np.zeros(shape, bool)                   # under trees or roofs
 
     def pixels(self, xy):

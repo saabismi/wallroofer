@@ -3,6 +3,8 @@ import numpy as np
 import shapely
 from scipy import ndimage
 
+from . import shapes
+
 LENGTH = 5.0            # metres of a line
 WIDTH = 0.10
 SPOT = (2.3, 2.5, 2.7, 2.9)        # metres between two lines
@@ -105,12 +107,29 @@ def follow(view, free, hidden, u, v, du, dv):
     return one_way(-1)[::-1] + [(u, v, True, False)] + one_way(1)
 
 
+def straightened(middle, seen):
+    """The lines of a row at even distances: along a straight line or one gentle curve through those that are seen."""
+    k = np.arange(len(middle))
+    if seen.sum() < 4:
+        return middle
+    bend = 2 if seen.sum() >= 9 else 1
+    fit = np.polynomial.Polynomial.fit
+    on = seen.copy()
+    for _ in range(2):
+        out = np.column_stack([fit(k[on], middle[on, i], bend, domain=(0, max(len(k) - 1, 1)))(k) for i in (0, 1)])
+        off = np.hypot(*(middle - out).T)
+        on = seen & (off < max(0.6, 2 * np.median(off[seen])))
+        if on.sum() < 4:
+            return out
+    return out
+
+
 def find(photo, detail, lot, taken):
-    """Lines between the parking spots of one lot, as thin polygons. `taken`: areas that stay free, such as crossings."""
+    """Lines between the parking spots of one lot, as thin polygons, a list for each row. `taken`: areas that stay free, such as crossings."""
     layer = next(iter(detail.sharp()), None)
     if layer is None or lot.area < 100:
         return []
-    room = lot.difference(taken).buffer(0.4)
+    room = shapes.polygons(lot.difference(taken))
     def inside(view):
         h, w = view.shape
         at = view.place(*np.meshgrid(np.arange(w), np.arange(h)))
@@ -124,7 +143,7 @@ def find(photo, detail, lot, taken):
         view.groups(free)
         view.fit[hidden] = -9
         views.append((view, free, hidden, at))
-    out, used, first, angles = [], shapely.Polygon(), None, []
+    out, used, first, angles = [], shapely.Polygon(), None, []           # one list of lines for each row
     for _ in range(80):
         view, free, hidden, _ = max(views, key=lambda v: v[0].fit.max())
         value, u, v, du, dv = view.best()
@@ -134,18 +153,20 @@ def find(photo, detail, lot, taken):
         row = follow(view, free, hidden, u, v, du, dv)
         middle = view.place(np.array([p[0] for p in row]), np.array([p[1] for p in row]))
         seen, clear = np.array([p[2] for p in row]), ~np.array([p[3] for p in row])
+        middle = straightened(middle, seen)
         half = view.ahead * LENGTH / 2
         lines = shapely.linestrings(np.stack((middle - half, middle + half), 1))
         good = seen.sum() >= LEAST and seen.sum() > 0.6 * max(clear.sum(), 1)
         good &= value > 0.75 * first or any(abs((view.angle - a + 90) % 180 - 90) <= 15 for a in angles)      # weak rows only beside clear ones
         area = shapely.union_all(shapely.buffer(lines, 1.4, cap_style="flat")) if good else shapely.Point(middle[seen.argmax()]).buffer(1.5)
         if good:
+            out.append([])
             for g in lines:
                 whole = g.intersection(room)
                 kept = whole.difference(used)
                 kept = max((q for q in shapely.get_parts(kept) if q.geom_type == "LineString"), key=lambda q: q.length, default=None)
-                if kept is not None and kept.length > max(0.6 * LENGTH, 0.8 * whole.length):
-                    out.append(kept.buffer(WIDTH / 2, cap_style="flat"))
+                if kept is not None and kept.length > 0.85 * LENGTH:
+                    out[-1].append(kept.buffer(WIDTH / 2, cap_style="flat"))
             used = used.union(area)
             angles.append(view.angle)
         near = area.buffer(1.0) if good else area                          # a row needs room to drive in and out, so no other begins right beside it
@@ -154,4 +175,4 @@ def find(photo, detail, lot, taken):
         for other, on, _, at in views:
             other.fit[shapely.contains_xy(near, at[..., 0], at[..., 1])] = -9
             on &= ~shapely.contains_xy(area, at[..., 0], at[..., 1])
-    return out
+    return [row for row in out if len(row) >= LEAST]
