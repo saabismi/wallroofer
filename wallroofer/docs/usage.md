@@ -79,6 +79,7 @@ wallroofer -c wallroofer/examples/otaniemi_dense.toml output_dense
 | `--use-source` | recommended | Building use class. Use the building polygons of the Finnish Topographic Database (MTK), attribute `LUOKKA` |
 | `--year-attribute`, `--purpose-attribute` | automatic with Espoo's footprints | Year of completion and purpose code of each building, from the footprint file. They choose doors of the right period. Default: `VALMISTUNUTYYYYMMDD` and `KAYTTOTARKOITUS_KOODI`, if the file has them |
 | `--floors-attribute` | automatic with Espoo's footprints | Number of floors of each building, from the footprint file. Default: `KERROSLUKU`, if the file has it |
+| `--door-source` | optional | Points where a map shows a door, made with `tools/door_spots.py`, see [doors](#doors-in-the-right-places) |
 | `--road-source` | optional | Entrances face a nearby road. Highways are ignored |
 | `--manifest` and `--map-origin` | for tapio-ota-viewer | The viewer's tile grid and terrain. The map origin is `crs x` and `crs y` of the Blender scene |
 | `--scans` | optional | The viewer's `tiles/models.json`. Buildings that are at least half inside a scan go into a file of their own, `swap_<scan>_buildings.gltf`, which the viewer hides while the scan shows |
@@ -184,6 +185,7 @@ The finished examples for Otaniemi are [wallroofer/examples/otaniemi.toml](../ex
 | Orthophoto in summer (GeoTIFF) | | **`orthophoto`** | **`orthophoto`** |
 | Building footprints | **`polygon-source`** | `polygon-source` | `building-source` |
 | Road lines (MTK tieviiva) | `road-source` | **`road-source`** | |
+| Places of doors (from `tools/door_spots.py`) | `door-source` | | |
 | Building use (MTK buildings) | `use-source` | | |
 | Parking areas (MTK autoliikennealue) | | `parking-source` | |
 | Sea areas (MTK meri) | | `sea-source` | `sea-source` |
@@ -217,6 +219,7 @@ Use the same coordinate system in all files. ETRS-TM35FIN (EPSG:3067) is the saf
 polygon-source = "my_area/footprints.gpkg"          # required: building outlines
 use-source = "my_area/mtk_buildings.gpkg"           # recommended: what each building is used for
 road-source = "my_area/mtk_roads.gpkg"              # entrances face a nearby road
+# door-source = "my_area/doors.gpkg"                # where a map shows doors, from tools/door_spots.py
 # scans = "../viewer/tiles/models.json"             # the viewer hides the buildings under these scans
 
 # use-attribute = "LUOKKA"                          # the attribute with the use class
@@ -469,6 +472,9 @@ More entries in the same file are for buildings that need to look like one parti
 | `auditorium` | A fan-shaped hall with a roof that rises outwards in curved rows. It replaces the walls and the roof that would be there | `at` (the middle of the fan); `from` and `to`, angles in degrees anticlockwise from the east; `profile`: radius, height and texture up to the next point, from the inner edge to the outer; `side_top`: radius and height along the top of the side walls; `bottom`, `material`, `trim`; optional `shorter`: angle and outer radius up to that angle. Example: the building file `E379658_N6674139.json` |
 | `drum` | A round hall on the roof, with an upright wall | `at`, `radius`, `bottom`, `top` (height of the wall under the middle of the roof), `material`, `roof`, `trim`; optional `tilt` (compass bearing where the roof rises, and its slope in degrees), `rise` (height of a `shape` `dome` or `cone` on top) and `slots`, upright windows all round: `material`, `width`, `count`, `low`, `high` |
 | `canopy` | A thin curved roof on top of a building | `at`, `bearing` (the compass direction of the curve), `length` (its size across the curve: one number, or that of the middle and of the ends), `material`, `trim`; `span`, `height` (of the ends) and `rise`, or a `profile` of points, each the distance from the middle and the height; optional `thickness`, `under` and `walls` under it: `material`, `bottom`, `inset`, `half` (how far from the middle they reach) |
+| `columns` | Free-standing columns | `at` (list of points), `bottom`, `top`, `material`, and `radius` or `size` with `bearing` |
+| `petrol_canopy` | The canopy of a petrol station with its pumps | `at`, `bearing` (of its long side), `length`, `width`; optional `top`, `colour` |
+| `price_sign` | The price sign of a petrol station | `at`, `bearing`, `height`, `colour` |
 
 The measured points of a drum or a canopy are left out when the roof is fitted, so the roof goes on under it.
 
@@ -481,6 +487,45 @@ The measured points of a drum or a canopy are left out when the roof is fitted, 
 Doors belong to `site.entrance` (the side facing the road) and `site.back_doors` (the opposite side). Set either one to `null` to leave that side without doors. Two more settings work in both: `"site.back_doors.bays": [0, 3, 6]` chooses the window places that get a door, counted from 0 at the left end seen from outside, and `"site.back_doors.basement": true` puts the doors at the basement floor, without steps. If such a door is too low or too high for the basement windows, change `parts.0.plinth`.
 
 To make a building without automatic windows and doors, set `"parts.0.windows"`, `"site.entrance"` and `"site.back_doors"` to `null` in `overrides`.
+
+#### Doors in the right places
+
+`doors` in a building's file replaces all its automatic doors. Each has `at` (a point at the wall) and, if you like, `type` (from `openings.json`), `width`, `height`, `canopy` (width and depth of a small roof over it) and `level` (the height of its threshold). `source` is free text for your own notes; it is shown in the report.
+
+`python wallroofer/tools/door_spots.py FOOTPRINTS OUT.gpkg STRUCTURES...` finds doors for many buildings at once from the base map of the city of Espoo: small canopies, steps and ramps at a wall, and footpaths that end at one. Give the result as `door-source`. Buildings with nothing in the map keep the automatic doors, and so do those whose `origin` is `own`.
+
+#### Facades floor by floor
+
+The next three go in a building's file too. They tell a stretch of its outer wall with `from` and `to`, two points on the outline from left to right as seen from outside, or with `facing`, two compass bearings: then it is the longest wall that faces that way. A stretch may go round bends and corners. Distances along it are metres from its left end. Floors are counted from 1, the ground floor, and -1 is the top one.
+
+`facades` gives the windows of a stretch where they really are. Each has `rows`, and each row has:
+
+| Value | Meaning |
+|---|---|
+| `floors` | One floor or `[first, last]`. Without it, all |
+| `wall` | Wall material of those floors |
+| `openings` | Windows and recessed balconies: `type` (a window from `openings.json`, `recessed_balcony` or `balcony`), and `at`, a list of distances, or `from` and `to`. Optional `width`, `height`, `sill`, and `parapet`: material and height |
+| `strips` | A strip of windows and wall panels: `from`, `to`, `sill`, `height` and `series`, a list of `[window type or material, width]`. The series is repeated until the strip is full, or used one time with `"once": true` |
+| `sections` | A piece of wall of another material: `from`, `to`, `bottom`, `top`, `material` |
+
+A row with openings or strips replaces the automatic windows of its floors. An empty `openings` list leaves them bare. `length` is the length of the stretch in your own measurements, if it differs a little from the footprint.
+
+`recesses` moves a wall inwards under the building above it: `depth`, `floors` or `height`, and optional `wall`, `windows`, `ceiling`, `facades` and `columns`. Without `from` or `facing` it goes all the way round. `columns` stand along the outer edge: `every` (metres) or `at`, `radius` for round or `size` for rectangular ones, `inset`, `material`.
+
+To give a floor its own look all the way round, use `"parts.0.levels": [{"floors": 1, "wall": "brick_red", "height": 4.2}]` in `overrides`. A level can also have its own `windows`.
+
+```json
+"facades": [{"facing": [225, 315], "rows": [
+  {"floors": [2, -1], "strips": [{"from": 0.4, "to": 18, "sill": 0.95, "height": 1.3, "series": [["small", 1.5], ["small", 1.5], ["grille_wood_dark", 2.0]]}]}]}],
+"recesses": [{"facing": [225, 315], "depth": 2.4, "floors": 1, "columns": {"every": 5, "radius": 0.2, "material": "render_white"}}],
+"doors": [{"at": [377683.5, 6673118.5], "type": "glass", "canopy": [2.4, 1.2]}]
+```
+
+If something does not fit, for example a window over a door, it is left out and listed under `no_room` in the report.
+
+#### Petrol stations
+
+Give the canopy the style `23_huoltoasema_katos` and the shop `24_huoltoasema`. The canopy gets its height from the point cloud, and pumps, columns and a price sign beside the road. The colours of the chain are `"parts.0.petrol.colour"` for the canopy and `"parts.0.fascia": ["trim_red", 0.35]` for the shop. If the canopy and the shop are one footprint, or the canopy is missing from it, add it with `extras`.
 
 ### A style, or a new one
 

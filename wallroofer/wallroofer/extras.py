@@ -10,6 +10,7 @@ import shapely
 from scipy.interpolate import PchipInterpolator
 from shapely.geometry import Point, Polygon
 
+from . import facades, petrol
 from .geometry import triangles
 
 SIDES = 16
@@ -21,7 +22,8 @@ ON_ROOF = "drum", "canopy"      # these stand on a roof, which goes on under the
 
 def add(mesh, items, middle, ground, library):
     """Draw the items into a mesh whose origin is the map point `middle` at height zero."""
-    draw = dict(chimney=chimney, pipe=pipe, block=block, panel=panel, auditorium=auditorium, drum=drum, canopy=canopy)
+    draw = dict(chimney=chimney, pipe=pipe, block=block, panel=panel, auditorium=auditorium, drum=drum, canopy=canopy, columns=columns,
+                petrol_canopy=petrol_canopy, price_sign=price_sign)
     for i, item in enumerate(items):
         kind = item.get("kind")
         if kind not in draw:
@@ -359,3 +361,24 @@ def canopy(face, item, local, _):
     for k, p, q in ((keep[0], 2, 3), (keep[-1], 3, 2)):
         L = float(np.hypot(*(at(k, q) - at(k, p))))
         face([(*at(k, p), foot), (*at(k, q), foot), (*at(k, q), top(k)), (*at(k, p), top(k))], [(0, foot), (L, foot), (L, top(k)), (0, top(k))], w["material"])
+
+
+def columns(face, item, local, library):
+    """Columns at given places: at (one place or a list), bottom, top, material, and radius or size (see facades.py)."""
+    known(item.get("material", "concrete_smooth"), library)
+    a = math.radians(item.get("bearing", 0))
+    for q in item["at"] if isinstance(item["at"][0], (list, tuple)) else [item["at"]]:
+        facades.column(face, local(q), item["bottom"], item["top"], item, (math.cos(a), -math.sin(a)))
+
+
+def petrol_canopy(face, item, local, library):
+    """The canopy, pumps and columns of a petrol station whose canopy is not in the footprints."""
+    petrol.extra(face, item, local, library, library.styles["23_huoltoasema_katos"]["parts"][0]["petrol"])
+
+
+def price_sign(face, item, local, library):
+    """The sign of a petrol station: at, bearing (the way one of its faces looks), and height and colour if not the usual ones."""
+    sizes = library.styles["23_huoltoasema_katos"]["parts"][0]["petrol"]
+    a = math.radians(item["bearing"])
+    petrol.sign(face, local(item["at"]), (math.cos(a), -math.sin(a)), item.get("bottom", 0.0),
+                dict(sizes, sign=item.get("height", sizes["sign"]), colour=item.get("colour", sizes["colour"])))

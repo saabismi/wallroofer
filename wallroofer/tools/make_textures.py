@@ -135,6 +135,26 @@ def corrugated(name, rgb):
     return paint(rgb, np.tile(wave, (N, 1)) + 1.2 * noise(rng_for(name), 10))
 
 
+def fibre_cement(name, rgb):
+    """Smooth fibre cement boards, 1.2 m wide, with narrow upright joints."""
+    rng = rng_for(name)
+    x = np.tile(np.arange(N), (N, 1)) % (N // 2)
+    return paint(rgb, 1.6 * noise(rng, 20) + 1.2 * noise(rng, 0.8) - 38 * (x < 1))
+
+
+def fibre_waves(name, rgb):
+    """Corrugated fibre cement, its waves upright and about 18 cm wide."""
+    x = np.arange(N)
+    return paint(rgb, np.tile(11 * np.sin(2 * np.pi * x * 9 / N), (N, 1)) + 2 * noise(rng_for(name), 3, 20))
+
+
+def grille(name, rgb):
+    """Level wooden slats with dark gaps between them."""
+    rng, y = rng_for(name), np.mgrid[:N, :N][0] % 16
+    shade = np.where(y < 5, -30, np.where(y == 5, 16, 0)) + 4 * noise(rng, 20, 0.7)
+    return paint(rgb, shade)
+
+
 def seam_metal(name, rgb):
     """Peltikatto: standing seams run down the slope (vertical in the image)."""
     rng = rng_for(name)
@@ -364,6 +384,9 @@ TEXTURES = {
     "planks_vertical_white": ("wall", 2.4, 2.4, planks, ((224, 222, 212), True)),
     "metal_sheet_grey": ("wall", 3.2, 3.2, corrugated, ((172, 178, 181),)),
     "metal_sheet_white": ("wall", 3.2, 3.2, corrugated, ((214, 217, 217),)),
+    "fibre_cement_white": ("wall", 2.4, 2.4, fibre_cement, ((226, 226, 220),)),
+    "fibre_waves_white": ("wall", 1.62, 1.62, fibre_waves, ((214, 215, 211),)),
+    "grille_wood_dark": ("wall", 1.28, 1.28, grille, ((72, 58, 48),)),
     "metal_sheet_blue": ("wall", 3.2, 3.2, corrugated, ((98, 130, 158),)),
     "plinth_concrete": ("wall", 2.0, 2.0, plain, ((150, 148, 143),)),
     "concrete_light": ("wall", 4.0, 4.0, boards, ((198, 196, 189), True)),

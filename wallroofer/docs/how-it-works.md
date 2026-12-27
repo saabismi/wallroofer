@@ -43,6 +43,8 @@ wallroofer aims at something else: buildings that look right when you walk or fl
    - *In the closed porch (kuisti).* A detached house from the 1940s or 1950s (style `01_rintamamiestalo`) with a small closed porch has its door there.
    - *Under the high side of a garage roof.* When the points show which way the roof of a garage slopes, its doors go in the wall on the high side, even when the road is on another side, and the floor is level with the ground in front of them. Without points the road decides, and the roof rises towards the doors. This applies to styles with `"high_side": "front"`, such as `12_talousrakennus`.
 
+   - *Where a map shows doors.* With a `door-source`, the front is the side with the most known doors, and the doors go in the places the map shows.
+
    Walls against another building get no windows.
 
 6. **Dress the walls.** Windows are spaced evenly on the long walls and kept away from corners. Short ends get one or two, or none, depending on the style. Windows and doors are cut into the wall and set 0.1 m deep. 
@@ -53,11 +55,15 @@ wallroofer aims at something else: buildings that look right when you walk or fl
 
    **Detached houses of the 1940s and 1950s** (style `01_rintamamiestalo`) follow their own rule. The whole main part gets one gable roof at one height, and the closed porch gets a lower gable of its own. There is always one full storey, and the second storey is inside the roof, with a window in each gable. In a style file this is `"one_roof": true`, and `porch_part` says which part describes the porch.
 
+   **Blocks of flats** outside your own footprints get their windows by stairwell. The stairwells are at the known doors, or evenly spaced where none are known. On both sides of each one come the same windows and balconies, in mirror image, and the stairwell itself has small windows between the floors. The order is under `rhythm` in the style.
+
    **On a slope** the plinth reaches down to the ground. Where it would be taller than a whole storey, the wall continues down with normal windows and at least 0.3 m of plinth stays visible below it. A plinth over about 1 m tall gets low basement windows that match the windows above. Entrances are at ground level, and no window is placed below the ground.
 
    **Above lower parts.** Where a wall rises above a lower part of the same building, it gets windows on the storeys that are clear of the lower roof. Small houses with a closed porch are an exception.
 
    **No room, no windows.** A wall gets windows only where there is at least 1.5 m of building behind it at that height. A thin wall or a narrow raised strip on a roof stays bare.
+
+   **Steps end on the ground.** A door above the ground gets a landing and steps down from it. Where the ground falls away in front of the lowest step, more steps are added until they reach it.
 
    **Doors of the period.** The style says what kind of door goes where, and the building's year and purpose turn it into a door of its own time: an oak door with a large window for a block of flats from the 1950s, a brown metal door with two windows for one from the 1970s, vertical planks for a detached or row house. A building without a year in the register gets that of the nearest one within 50 m, and otherwise the middle of its style's years. The register's year 1900 means that the year is unknown. `year_from` in the report tells which it was.
 
@@ -180,6 +186,8 @@ wallroofer is a separate Python program in the [wallroofer](..) folder. It does 
 | `parking.py` | Parking garages with an open top deck |
 | `domes.py` | Domes |
 | `doors.py` | Doors of the right period |
+| `facades.py` | Facades, recesses, columns and doors given in a building's file |
+| `petrol.py` | Canopies, pumps and price signs of petrol stations |
 | `extras.py` | Chimneys, canopies and other things added by hand |
 | `geometry.py` | Geometry of windows, balconies and other details |
 | `georef.py` | Placing your own models with control points, and fitting them to the terrain |

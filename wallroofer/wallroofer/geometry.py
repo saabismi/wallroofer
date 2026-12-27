@@ -16,6 +16,7 @@ from shapely.ops import unary_union
 RECESS = 0.1          # window and door depth behind the wall surface
 CORNER = 0.8          # no opening closer than this to a corner
 PIPE_R, PIPE_END = 0.05, 0.2
+NO_POSTS = 1.6        # a canopy on the map that reaches out less than this hangs on the wall
 LOGGIA_W, LOGGIA_H, LOGGIA_D = 2.9, 2.45, 1.4   # recessed balcony
 
 
@@ -142,6 +143,13 @@ class Part:
         return (a + da * s + db * out, b + db * s - da * out, z)
 
     # -- openings ---------------------------------------------------------
+    def floor(self, k):
+        """Height of a floor; 0 is the ground floor."""
+        return self.s["plinth"] + k * self.s["storey_h"]
+
+    def storey_at(self, z):
+        return math.floor((z - self.s["plinth"]) / self.s["storey_h"])
+
     def openings(self, name):
         s, long_wall = self.s, name in ("front", "back")
         L, corner = self.side(name)[2], s.get("corner", CORNER)
@@ -244,12 +252,16 @@ class Part:
             out += [(piece.intersection(b), s["material"], a) for a, b in zip(lefts, boxes)]
         return out
 
+    def painted(self, name, pieces):
+        """The pieces of a wall after sections of other materials have taken their place."""
+        return pieces
+
     def bands(self, wall, lower=0):
         """Wall materials by height, bottom up."""
         s, z = self.s, self.s["plinth"] - lower * self.s["storey_h"]
         out, band = [], s.get("band")
         for k in range(-lower, s["storeys"] if band else -lower):
-            f = s["plinth"] + k * s["storey_h"]
+            f = self.floor(k)
             out += [(z, f + band["low"], wall), (max(z, f + band["low"]), f + band["high"], band["material"])]
             z = f + band["high"]
         eave = self.H if "gable_wall" in s else 999
@@ -280,10 +292,10 @@ class Part:
             layers += [(shape.intersection(box(-1, z0, L + 1, z1)).difference(plinth), mat) for z0, z1, mat in self.bands(self.facade(name), lower)]
         if self.s.get("under_window"):                          # coloured panel from the sill to the floor
             s = self.s
-            floor = lambda z: s["plinth"] + math.floor((z - s["plinth"]) / s["storey_h"]) * s["storey_h"]
+            floor = lambda z: self.floor(self.storey_at(z))
             panels = unary_union([box(o["s0"], floor(o["z0"]), o["s1"], o["z0"]) for o in ops if o["kind"] == "window"])
             layers = [(p.difference(panels), mat) for p, mat in layers] + [(panels, s["under_window"])]
-        for piece, mat, left in self.striped(name, layers):
+        for piece, mat, left in self.painted(name, self.striped(name, layers)):
             for poly in getattr(piece, "geoms", [piece]):
                 if poly.geom_type != "Polygon" or poly.is_empty:
                     continue
@@ -304,19 +316,27 @@ class Part:
         if o["kind"] == "loggia":
             return self.loggia(name, o)
         n = o.get("repeat", 1)                                  # a long strip of windows
-        full = [(0, 0), (n, 0), (n, 1), (0, 1)]
+        u0, u1 = o.get("share", (0, n))                         # one that goes round a bend is drawn in pieces
+        full = [(u0, 0), (u1, 0), (u1, 1), (u0, 1)]
         self.quad([P(s0, z0, r), P(s1, z0, r), P(s1, z1, r), P(s0, z1, r)], o["texture"], full)
         lining = next((f"trim_{c}" for c in ("dark", "red", "blue") if o["texture"].endswith(f"_{c}") or c == "dark" and c in o["texture"]), "trim_white")
         self.quad([P(s0, z0, 0), P(s1, z0, 0), P(s1, z0, r), P(s0, z0, r)], lining)
         self.quad([P(s0, z1, r), P(s1, z1, r), P(s1, z1, 0), P(s0, z1, 0)], lining)
-        self.quad([P(s0, z0, 0), P(s0, z0, r), P(s0, z1, r), P(s0, z1, 0)], lining)
-        self.quad([P(s1, z0, r), P(s1, z0, 0), P(s1, z1, 0), P(s1, z1, r)], lining)
+        if u0 == 0:
+            self.quad([P(s0, z0, 0), P(s0, z0, r), P(s0, z1, r), P(s0, z1, 0)], lining)
+        if u1 == n:
+            self.quad([P(s1, z0, r), P(s1, z0, 0), P(s1, z1, 0), P(s1, z1, r)], lining)
         ground = o.get("ground", 0.0)
         if o["kind"] == "door" and z0 - ground > 0.2:
             n = max(1, round((z0 - ground) / 0.18))             # a landing and steps down from it
-            for i in range(n):
+            rise = (z0 - ground - 0.03) / n
+            for i in range(n + self.more_steps(name, (s0 + s1) / 2, n, ground, rise)):
                 self.outside_box(name, s0 - 0.2, s1 + 0.2, 0 if i == 0 else 0.7 + 0.3 * i, 1.0 + 0.3 * i,
-                                 -self.s.get("below", 0), ground + (z0 - ground - 0.03) * (n - i) / n, "plinth_concrete")
+                                 -self.s.get("below", 0), ground + rise * (n - i), "plinth_concrete")
+
+    def more_steps(self, name, s, n, ground, rise):
+        """How many steps to add at the foot of a stair whose ground falls away in front of it."""
+        return 0
 
     def loggia(self, name, o):
         """Recessed balcony: an open room in the wall with a door at the back and a parapet."""
@@ -331,7 +351,8 @@ class Part:
         self.quad([P(s0, z1, r), P(s1, z1, r), P(s1, z1, 0), P(s0, z1, 0)], "trim_white")
         self.quad([P(s0, z0, 0), P(s0, z0, r), P(s0, z1, r), P(s0, z1, 0)], wall)
         self.quad([P(s1, z0, r), P(s1, z0, 0), P(s1, z1, 0), P(s1, z1, r)], wall)
-        self.outside_box(name, s0, s1, -0.1, 0, z0, z0 + 1.0, "render_white")
+        material, height = o.get("parapet") or ("render_white", 1.0)
+        self.outside_box(name, s0, s1, -0.1, 0, z0, z0 + height, material)
 
     def outside_box(self, name, s0, s1, d0, d1, z0, z1, mat, top=None):
         """A box against a wall: s along it, d outwards from it (negative is inside)."""
@@ -410,10 +431,10 @@ class Part:
     def door_roof(self, door):
         """A canopy on posts (wide) or a small porch roof above a door."""
         s, side = self.s, door["side"]
-        w, d = (s["canopy"], 2.0) if s.get("canopy") else (2.0, 1.3)
+        w, d = door.get("canopy") or ((s["canopy"], 2.0) if s.get("canopy") else (2.0, 1.3))
         c, z = (door["s0"] + door["s1"]) / 2, door["z1"] + 0.15
         self.outside_box(side, c - w / 2, c + w / 2, 0, d, z, z + 0.18, s["roof"]["trim"], "felt_black")
-        for e in (c - w / 2 + 0.1, c + w / 2 - 0.2):
+        for e in (c - w / 2 + 0.1, c + w / 2 - 0.2) if d > NO_POSTS or not door.get("canopy") else ():
             self.outside_box(side, e, e + 0.1, d - 0.15, d - 0.05, -s.get("below", 0), z, s["roof"]["trim"])
 
     def shop_front(self, side):

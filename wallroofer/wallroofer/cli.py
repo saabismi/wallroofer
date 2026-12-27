@@ -58,6 +58,7 @@ def parser():
     g.add_argument("--purpose-attribute",
                    help=f"footprint attribute with the purpose code (building classification 2018); default {PURPOSE}, if there is one")
     g.add_argument("--floors-attribute", help=f"footprint attribute with the number of floors; default {FLOORS}, if there is one")
+    g.add_argument("--door-source", help="points where a map shows a door, made with tools/door_spots.py")
     g.add_argument("--road-source", help="road lines; entrances face a nearby road; highways are ignored")
     g.add_argument("--road-attribute", help="road class attribute; default LUOKKA")
     g.add_argument("--highway-class", type=int, action="append",
@@ -111,7 +112,7 @@ def settings(argv):
     for key, what in (("clouds", "point cloud"), ("polygon_source", "footprints"), ("output_directory", "output directory")):
         if not s.get(key):
             p.error(f"no {what} given")
-    for key in ("polygon_source", "use_source", "road_source", "scans", "manifest", "library"):
+    for key in ("polygon_source", "use_source", "road_source", "door_source", "scans", "manifest", "library"):
         if s.get(key) and not Path(s[key]).exists():
             p.error(f"{key.replace('_', '-')}: {s[key]} does not exist")
     if s.get("manifest") and not s.get("map_origin"):
@@ -325,6 +326,17 @@ def read_roads(s, crs):
     return layer.geometry[~high].tolist(), layer.geometry[high].tolist()
 
 
+def read_doors(s, crs):
+    """Places where a map shows a door: {building id: items for site.build}."""
+    out = {}
+    for row in read_layer(s["door_source"], crs).itertuples():
+        item = dict(at=row.geometry.coords[0], source=row.source, weight=float(row.weight), confidence=float(row.confidence))
+        if row.width == row.width and row.depth == row.depth and row.width and row.depth:
+            item["canopy"] = float(row.width), float(row.depth)
+        out.setdefault(row.building, []).append(item)
+    return out
+
+
 def nearby(lines, tree, shape):
     """The lines close enough to affect the entrance, as one geometry, or None."""
     found = tree.query(shape, predicate="dwithin", distance=site.ROAD_REACH + 5)
@@ -492,9 +504,21 @@ def build_job(job):
             c.roof = c.roof.moved(*-middle)
         areas = [dict(a, outline=local(shapely.Polygon(a["outline"]).buffer(0) if "outline" in a else shape)) for a in spec.get("areas", [])]
         passages = [(local(shapely.Polygon(p["outline"])), p["height"]) for p in spec.get("passages", [])]
+        at = lambda q: (np.array(q[:2]) - middle).tolist()
+        place = lambda item: {k: at(v) if k in ("from", "to", "at") else v for k, v in item.items()}
+        given = {k: [place(item) for item in spec.get(k, [])] for k in ("facades", "recesses", "doors")}
+        for item in given["recesses"]:
+            if "columns" in item and "at" in item["columns"]:
+                item["columns"] = dict(item["columns"], at=[at(q) for q in item["columns"]["at"]])
+            item["facades"] = [place(k) for k in item.get("facades", [])]
+        given["door_spots"] = [place(d) for d in job["doors"]]
         mesh, facts = site.build(local(shape), cells, job["level"], job["below"], surface(job["ground"], middle), job["use"],
                                  [local(g) for g in job["near"]], *(local(g) if g else None for g in (job["road"], job["highway"])),
-                                 spec, LIBRARY, RULES, passages, job["wall"], areas, job["known"], on_top, job["outside"], job["floors"])
+                                 spec, LIBRARY, RULES, passages, job["wall"], areas, job["known"], on_top, job["outside"], job["floors"], given)
+        for part in facts["parts"]:
+            for o in part["features"]:
+                if "at" in o:
+                    o["at"] = [round(float(v), 2) for v in np.array(o["at"]) + middle]
         if spec.get("extras"):
             extras.add(mesh, spec["extras"], middle, facts["ground"], LIBRARY)
             facts["extras"] = [e["kind"] for e in spec["extras"]]
@@ -627,6 +651,9 @@ def run(s):
     outside = [bool(source[ORIGIN][i] != OWN) if ORIGIN in source else False for i in chosen]
     walls = connected_walls([links[i] for i in chosen], chosen, shapes, fitted, levels, classes, specs, library, rules, outside, [k and k[0] for k in map(known.__getitem__, chosen)])
     footprint_tree = shapely.STRtree(source.geometry.values)
+    # a canopy on columns doesn't hide the wall beside it
+    open_air = {i for i, spec in zip(chosen, specs) if spec.get("style") and "petrol" in library.styles[spec["style"]]["parts"][0]}
+    spots = read_doors(s, source.crs) if s.get("door_source") else {}
     absent = {i for i, spec in zip(chosen, specs) if spec.get("leave_out")}
     tiles, covered, report, pieces = {}, {}, [], []
     (out / "buildings").mkdir(parents=True, exist_ok=True)
@@ -639,13 +666,13 @@ def run(s):
             log.info("building %s is left out, as its file says", ids[n])
             continue
         shape, scan = shapes[n], models.get(hidden.get(chosen[n]))
-        near = [source.geometry[i] for i in footprint_tree.query(shape.buffer(1)) if i != chosen[n] and i not in absent]
+        near = [source.geometry[i] for i in footprint_tree.query(shape.buffer(1)) if i != chosen[n] and i not in absent | open_air]
         work.append((n, dict(
             middle=scan.middle if scan else grid.middle(keys[chosen[n]]), spec=specs[n], shape=shape, cells=cells,
             points=points if specs[n].get("roofs") else None, level=levels[n][0], below=levels[n][1],
             ground=around(shape, ground, ground_tree), use=classes[n], near=near + ([halls[n]] if halls[n] is not None else []),
             road=nearby(roads, road_tree, shape), highway=nearby(highways, highway_tree, shape), wall=walls.get(n, (None,))[0],
-            known=known[chosen[n]], outside=outside[n], floors=floors[chosen[n]])))
+            known=known[chosen[n]], outside=outside[n], floors=floors[chosen[n]], doors=spots.get(ids[n], []))))
     if s["jobs"] > 1 and len(work) > 8:
         with ProcessPoolExecutor(s["jobs"], initializer=start_worker, initargs=(library.dir,)) as pool:
             made = list(pool.map(build_job, [job for _, job in work], chunksize=4))

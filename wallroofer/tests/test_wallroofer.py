@@ -1246,7 +1246,8 @@ def test_floors_from_the_register():
     assert make(15.9, 5)["style"] == "22_kerrostalo_1960"
     assert (count(make(15.9, None)), count(make(15.9, 5)), count(make(15.9, 5, floors=6))) == (6, 5, 6)
     assert count(make(6.0, 9)) == 2                         # a new tower in the register where a low house still stands
-    rows = {round(f["z1"], 1) for f in make(15.9, 5)["parts"][0]["features"] if f["kind"] == "window"}
+    windows = [f for f in make(15.9, 5)["parts"][0]["features"] if f["kind"] == "window"]
+    rows = {round(f["z1"], 1) for f in windows if f["s1"] - f["s0"] > 1.3}                          # not those of the stairwells
     assert len(rows) == 5
     source = gpd.GeoDataFrame({"KERROSLUKU": [5, "3", None, 4], "origin": ["register", "register", "register", "own"]}, geometry=[shape] * 4)
     assert cli.floor_counts({}, source) == [5, 3, None, None]
@@ -1298,3 +1299,100 @@ def test_round_outlines_follow_the_arcs_and_keep_the_ids(tmp_path, monkeypatch):
     new = gpd.read_file(tmp_path / "o.gpkg")
     assert abs(new.area[0] - 400 - np.pi * 50) < 4 and new.area[1] == old[1].area                # the hand-made outlines stay
     assert cli.building_ids(new) == [cli.building_id(cli.clean(g)) for g in old]
+
+
+def building(shape=None, height=9.0, terrain=lambda x, y: 0.0, given=None, style="06_elementtitalo", **options):
+    """One building with a flat roof, on its own: (mesh, report)."""
+    shape = shape or box(0, 0, 40, 11)
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    rules = json.loads((library.dir / "style_rules.json").read_text(encoding="utf-8"))["rules"]
+    cell = roofs.Cell(shape, np.arange(900), roofs.Roof("flat", height), 0.0, height, dict(points=900, within_30cm=1.0))
+    spec = dict(id="t", style=style, overrides=options.pop("overrides", {}))
+    return site.build(shape, [cell], 0.0, options.pop("below", 1.0), terrain, "42212", [], None, None, spec, library, rules, outside=True, given=given, **options)
+
+
+def found(report, *kinds):
+    return [f for p in report["parts"] for f in p["features"] if f["kind"] in kinds]
+
+
+SOUTH = {"from": [0, 0], "to": [40, 0]}
+
+
+def test_windows_go_where_the_file_says():
+    row = {"floors": 2, "openings": [{"type": "small", "at": [5.0, 21.5]}, {"type": "recessed_balcony", "from": 30, "to": 34}]}
+    given = dict(facades=[dict(SOUTH, rows=[row, {"floors": 3, "openings": []}])], doors=[{"at": [12, 0], "type": "glass"}])
+    report = building(given=given)[1]
+    south = [f for f in found(report, "window", "loggia") if f["side"] == "wall0" and f["source"] == "set by hand"]
+    assert sorted((f["kind"], round((f["s0"] + f["s1"]) / 2, 1)) for f in south) == [("loggia", 32.0), ("window", 5.0), ("window", 21.5)]
+    top = max(f["z1"] for f in south)
+    assert not [f for f in found(report, "window", "loggia") if f["side"] == "wall0" and f["z0"] > top]
+    assert [f["at"] for f in found(report, "door")] == [[12.0, 0.0]]
+
+
+def test_a_strip_repeats_its_series():
+    from wallroofer import facades
+    strip = {"from": 0, "to": 12.4, "sill": 1.0, "height": 1.2, "series": [["small", 2], ["panel_white", 1]]}
+    openings, sections = facades.series(strip, {"small": 0})
+    assert len(openings) == len(sections) == 4 and sections[-1]["to"] == pytest.approx(12.4)
+    assert facades.floors_of({"floors": [2, -1]}, 5) == {1, 2, 3, 4} and facades.floors_of({}, 2) == {0, 1}
+
+
+def test_a_stretch_goes_round_a_bend():
+    from wallroofer import facades
+    bent = Polygon([(0, 0), (10, -2), (20, 0), (20, 10), (0, 10)])
+    whole = facades.Stretch({"facing": [160, 200]}, bent)
+    assert whole.length == pytest.approx(2 * math.hypot(10, 2))
+    second = dict(p=np.array([10.0, -2.0]), u=np.array([10, 2]) / math.hypot(10, 2), L=math.hypot(10, 2))
+    assert whole.place(second) == pytest.approx(math.hypot(10, 2))
+    with pytest.raises(ValueError):
+        facades.Stretch({"facing": [100, 101]}, bent)
+
+
+def test_recess_has_columns_and_a_wall_behind():
+    given = dict(recesses=[dict(SOUTH, depth=2.0, floors=1, columns={"every": 5, "radius": 0.2, "material": "render_white"})], doors=[{"at": [20, 0], "type": "glass"}])
+    mesh, report = building(given=given)
+    assert found(report, "recess")[0]["depth"] == 2.0 and len(found(report, "column")) >= 7
+    assert found(report, "door")[0]["at"] == [20.0, 2.0]
+
+
+def test_doors_from_the_map_choose_the_front():
+    spots = [dict(at=[x, 11], source="canopy", weight=1.0) for x in (8, 20, 32)]
+    doors_ = [f for f in found(building(given=dict(door_spots=spots))[1], "door") if f["source"] != "rule"]
+    assert sorted(f["at"] for f in doors_) == [[8.0, 11.0], [20.0, 11.0], [32.0, 11.0]]
+
+
+def test_flats_are_mirrored_at_every_stairwell():
+    spots = [dict(at=[x, 11], source="canopy", weight=1.0) for x in (10, 30)]
+    report = building(given=dict(door_spots=spots))[1]
+    side = found(report, "door")[0]["side"]
+    middles = {round((f["s0"] + f["s1"]) / 2, 1) for f in found(report, "window") if f["side"] == side}
+    assert {10.0, 30.0} <= middles                          # the small windows of the stairwells
+    sides = [sum(0 < (m - 10) * way < 8 for m in middles) for way in (-1, 1)]
+    assert sides[0] == sides[1] > 1
+
+
+def test_steps_go_on_until_they_reach_the_ground():
+    fall = lambda x, y: min(0.0, 0.5 * (y + 1.1)) if y < 0 else 0.0
+    def reach(terrain):                                     # how far out from the wall the steps come
+        mesh = building(terrain=terrain, given=dict(doors=[{"at": [20, 0], "type": "glass", "level": 0.7}]), below=6.0)[0]
+        return -min(mesh.v[i][1] for f, m in zip(mesh.f, mesh.m) if m == "plinth_concrete" for i in f)
+    level, sloping = reach(lambda x, y: 0.0), reach(fall)
+    foot = fall(0, -sloping - 0.15)
+    assert sloping > level + 0.5 and foot > -6              # more steps on the slope
+
+
+def test_petrol_station_has_pumps_and_a_sign():
+    mesh, report = building(box(0, 0, 22, 16), 5.6, style="23_huoltoasema_katos")
+    assert len(found(report, "pump")) >= 2 and found(report, "column") and not found(report, "window", "door")
+
+
+def test_door_spots_from_a_base_map(tmp_path):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    import door_spots
+    wall = box(0, 0, 20, 10)
+    middle, width, depth = door_spots.contact(box(8, -1.5, 10, 0), wall.exterior)
+    assert (middle.x, middle.y) == pytest.approx((9, 0), abs=0.05) and width == pytest.approx(2, abs=0.1) and depth == pytest.approx(1.5)
+    assert door_spots.contact(box(8, -5, 10, -3), wall.exterior) is None
+    path = [np.array([(4, -9), (4, -0.1)]), np.array([(6, -9), (6, -0.1)])]
+    ends = door_spots.path_ends(path, [wall], shapely.STRtree([wall]))
+    assert [(i, round(p.x, 1)) for i, p in ends] == [(0, 5.0)]

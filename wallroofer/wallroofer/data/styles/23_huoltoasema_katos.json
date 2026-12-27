@@ -1,0 +1,49 @@
+{
+ "id": "23_huoltoasema_katos",
+ "title": "Petrol station canopy",
+ "years": "1970-2005",
+ "parts": [
+  {
+   "x": 0,
+   "y": 0,
+   "w": 22,
+   "d": 18,
+   "wall": "trim_white",
+   "roof": {
+    "type": "flat",
+    "material": "metal_blue_grey",
+    "pitch": 0,
+    "overhang": 0,
+    "thickness": 0.2,
+    "trim": "trim_white"
+   },
+   "storeys": 1,
+   "storey_h": 4.5,
+   "plinth": 0.1,
+   "petrol": {
+    "height": 5.2,
+    "least": 4.2,
+    "thick": 0.9,
+    "parapet": 0.15,
+    "stripe": [
+     0.1,
+     0.35
+    ],
+    "edge": "trim_white",
+    "colour": "trim_red",
+    "ceiling": "trim_white",
+    "roof": "metal_blue_grey",
+    "row": 8.0,
+    "column": 8.0,
+    "lane": 5.0,
+    "radius": 0.18,
+    "post": "trim_white",
+    "pump": "trim_white",
+    "sign": 6.0
+   }
+  }
+ ],
+ "site": {
+  "entrance": null
+ }
+}
