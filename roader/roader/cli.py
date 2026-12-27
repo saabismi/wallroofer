@@ -24,6 +24,7 @@ CELL = 1.2              # metres; see `thin`
 FILL = 6.0              # metres; a place of this size without points is filled from the next cloud
 DENSE = 1.5             # points per square metre from which a cloud is thinned
 NO_GROUND = 4.0         # metres without any ground point: a roof or a bridge, not a road on the ground
+LEAVE = ("surface", "playground", "pool", "allotment", "bed")      # kinds of landcoverer's drawn places
 USAGE = "roader [options] -c <config-file> <output-directory>\n       roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>"
 
 
@@ -38,6 +39,7 @@ def parser():
     g.add_argument("--parking-source", help="map areas for parking; they say where to look, the photo gives the shape")
     g.add_argument("--polygon-source", help="building footprints, so that roofs are not taken for paved yards, and every house gets its driveway")
     g.add_argument("--yard-source", help="yards drawn by hand, where the photo shows something newer or older; attribute surface: asphalt or gravel")
+    g.add_argument("--leave-source", action="append", help="sports fields, playgrounds, pools and gardens that landcoverer makes, so that they are not taken for parking or yards; can be repeated")
     g.add_argument("--no-yards", action="store_true", default=None, help="leave out driveways and yards")
     g.add_argument("--tree-source", help="point cloud with trees, so that a treetop over a road is not taken for grass")
     g.add_argument("--tree-class", type=int, action="append", help="LAS class of trees; default 3, 4 and 5")
@@ -188,7 +190,7 @@ def read_lines(s, crs):
     return shapely.force_2d(g.geometry.values), pd.to_numeric(g[s["road_class"]]).astype(int).values, level, names, g.crs
 
 
-def find_lots(s, photo, network, library, built, specs, crs, drawn=None):
+def find_lots(s, photo, network, library, built, specs, crs, drawn=None, leave=None):
     """Parking areas with their surface, after the changes made by hand."""
     known = shapely.Polygon()
     if s.get("parking_source"):
@@ -200,7 +202,18 @@ def find_lots(s, photo, network, library, built, specs, crs, drawn=None):
     if drawn is not None:                                         # a yard drawn by hand replaces what the photo shows there
         by_hand = shapely.union_all(shapely.force_2d(drawn.geometry.values))
         lots = [(g if g.disjoint(by_hand) else shapes.opened(shapes.polygons(g.difference(by_hand)), 1.5), facts) for g, facts in lots]
+    if leave is not None:                                         # sports fields look like lots; what sticks out of them is their edge
+        beside = leave.buffer(4)
+        lots = [(g if g.disjoint(leave) else shapes.opened(shapes.polygons(g.difference(beside)), 2.5), facts) for g, facts in lots if g.intersection(leave).area < 0.5 * g.area]
     return described([(g, facts) for g, facts in lots if not g.is_empty], photo, library, specs)
+
+
+def left_alone(s, crs):
+    """Places that another program makes: sports fields, playgrounds, pools and gardens."""
+    places = [gpd.read_file(f).to_crs(crs) for f in np.atleast_1d(s.get("leave_source") or []).tolist()]
+    places = [t[t["kind"].isin(LEAVE)] if "kind" in t else t for t in places]
+    found = [shapely.force_2d(g) for t in places for g in t.geometry if g is not None and g.geom_type in ("Polygon", "MultiPolygon")]
+    return shapes.polygons(shapely.union_all(shapely.make_valid(found))) if found else None
 
 
 def described(areas, photo, library, specs):
@@ -293,7 +306,8 @@ def run(s):
     network.rise(points)
     network.fields()
     drawn = gpd.read_file(s["yard_source"]).to_crs(crs) if s.get("yard_source") and not s.get("no_yards") else None
-    lots = find_lots(s, photo, network, library, built, specs, crs, drawn)
+    leave = left_alone(s, crs)
+    lots = find_lots(s, photo, network, library, built, specs, crs, drawn, leave)
     log.info("%d parking areas and yards, %d bridges (%.0f s)", len(lots), len(network.bridges), time.time() - started)
     if s.get("tree_source"):
         photo.covered = trees | photo.covered
@@ -303,7 +317,7 @@ def run(s):
         detail = None
     plan = tiles.Plan(network, lots, detail)
     if s.get("polygon_source") and not s.get("no_yards"):
-        found = described(yards.find(photo, shapely.get_parts(shapes.polygons(shapely.union_all(shapely.make_valid(prints)))), plan, built, drawn), photo, library, specs)
+        found = described(yards.find(photo, shapely.get_parts(shapes.polygons(shapely.union_all(shapely.make_valid(prints)))), plan, built, drawn, leave), photo, library, specs)
         plan.add(found)
         lots += found
         log.info("%d yards and driveways (%.0f s)", len(found), time.time() - started)

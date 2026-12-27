@@ -368,3 +368,14 @@ def test_a_yard_drawn_by_hand_wins_over_the_photo(tmp_path):
     p = lawn(tmp_path, street)
     ((g, facts),) = yards.find(p, [shapely.box(15, 15, 25, 25)], plan_with(street), np.zeros(p.hard.shape, bool), drawn)
     assert facts["drawn"] == "gravel" and abs(g.area - (30 * 23 - 10.6**2)) < 1
+
+
+def test_sports_fields_are_left_to_landcoverer(tmp_path):
+    street, field = shapely.box(0, 0, 80, 7), shapely.box(10, 7, 60, 40)
+    p = lawn(tmp_path, street, field.buffer(2))
+    house = shapely.box(62.5, 20, 72, 30)
+    found = yards.find(p, [house], plan_with(street), p.paint(house), leave=field)
+    assert all(g.intersection(field).area < 0.1 for g, _ in found)
+    gpd.GeoDataFrame(dict(kind=["surface", "ground"]), geometry=[field, street], crs="EPSG:3067").to_file(tmp_path / "places.geojson", driver="GeoJSON")
+    assert cli.left_alone(dict(leave_source=[str(tmp_path / "places.geojson")]), "EPSG:3067").equals_exact(field, 0.01) or \
+        cli.left_alone(dict(leave_source=[str(tmp_path / "places.geojson")]), "EPSG:3067").symmetric_difference(field).area < 0.1

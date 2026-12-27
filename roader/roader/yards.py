@@ -139,15 +139,18 @@ def driveways(photo, houses, pieces, streets, foot, built):
     return out
 
 
-def find(photo, houses, plan, built, drawn=None):
+def find(photo, houses, plan, built, drawn=None, leave=None):
     """Yards as (polygon, facts): paved ground beside houses that a street or a driveway reaches, and the driveways themselves.
 
     `drawn`: yards drawn by hand, a table with an attribute `surface`; they win over what the photo shows.
+    `leave`: places that stay free, such as sports fields and pools.
     """
     zone = lambda *kinds: plan.zone("main", *kinds)
     streets, foot = zone("lane", "lot"), zone("foot", "walk")
     taken = shapely.union_all([streets, foot, plan.islands, plan.zone("low", "lane", "walk", "foot"), plan.decks])
     roofs = shapely.union_all(shapely.buffer(houses, 0.3, join_style="mitre"))
+    leave = shapely.Polygon() if leave is None else leave
+    built = built | photo.paint(leave.buffer(1.0))
     by_hand = []
     if drawn is not None:
         for g, surface in zip(drawn.geometry, drawn["surface"]):
@@ -159,7 +162,7 @@ def find(photo, houses, plan, built, drawn=None):
     whole = shapely.union_all([drives, *pieces])
     whole = shapes.polygons(whole.buffer(2.0).buffer(-2.0))                                # round inner corners where a driveway meets a yard
     beside = shapes.polygons(whole.buffer(1.5).intersection(taken.buffer(1.5)))
-    whole = shapes.polygons(shapely.union_all([whole, beside]).buffer(-0.7).buffer(0.7).difference(shapely.union_all([taken, roofs])))
+    whole = shapes.polygons(shapely.union_all([whole, beside]).buffer(-0.7).buffer(0.7).difference(shapely.union_all([taken, roofs, leave])))
     whole = shapes.opened(shapely.simplify(whole, 0.2), 0.8)
     thin = whole.difference(shapes.opened(whole, 1.2).buffer(0.05)).intersection(shapely.union_all([streets, foot]).buffer(2.5))
     whole = shapes.opened(shapes.polygons(whole.difference(thin)), 0.8)                     # no strips along streets and paths
@@ -167,8 +170,10 @@ def find(photo, houses, plan, built, drawn=None):
     ways = shapely.union_all([streets, foot]).buffer(0.3)
     shapely.prepare(ways)
     out = [(g, dict(mapped=0.0, visible=1.0, yard="drawn", drawn=surface)) for g, surface in by_hand if not g.is_empty]
+    passage = drives.buffer(0.6).difference(shapely.union_all(houses)).intersection(shapely.union_all([taken, roofs.buffer(0.7)]))      # a tight place between two houses
+    whole = shapes.polygons(shapely.union_all([whole, shapes.polygons(passage.difference(taken))]))
     for g in shapely.get_parts(whole):
-        if g.area < 0.5 * AREA or not (g.intersects(ways) or g.intersects(drives)):
+        if g.area < 0.5 * AREA or not g.intersects(ways):                                  # nothing without a way to it
             continue
         on = g.intersection(drives).area / g.area if not drives.is_empty else 0
         at = np.random.default_rng(0).uniform(g.bounds[:2], g.bounds[2:], (1500, 2))
