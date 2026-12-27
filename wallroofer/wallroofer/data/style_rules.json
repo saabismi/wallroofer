@@ -48,6 +48,32 @@
      "42212"
     ],
     "min_outside": 1,
+    "min_year": 1955,
+    "max_year": 1967,
+    "max_pitch": 22
+   },
+   "style": "22_kerrostalo_1960",
+   "walls": [
+    "render_white",
+    "render_white",
+    "render_white",
+    "render_white",
+    "render_cream",
+    "render_yellow",
+    "render_light_brown",
+    "brick_red",
+    "brick_red",
+    "brick_white"
+   ],
+   "why": "block of flats of around 1960 with a low roof, outside the area of the own footprints",
+   "confidence": 0.5
+  },
+  {
+   "when": {
+    "class_starts": [
+     "42212"
+    ],
+    "min_outside": 1,
     "min_pitch": 22
    },
    "style": "05_kerrostalo_1950",

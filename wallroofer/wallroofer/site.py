@@ -42,6 +42,8 @@ PORCH_AREA = 3, 16        # and this big, square metres
 ONE_ROOF = 0.55, 30       # share of points within 0.3 m, and slope, that one gable over the whole house needs
 TREE = 0.7, 20           # a part far too high for its style is a tree over the roof with a smaller share of points within 0.3 m, or fewer points
 READ = {"parts.0.roof.material", "parts.0.roof.sloped_material"}      # what tools/roof_colours.py writes, with a "source"
+KNOWN = 0.82, 1.4, 1.1   # a known number of floors is used when a storey is this many times as high as in the style; the third: at most
+BASEMENT, CELLAR = 1.0, 0.8     # with it: highest plinth, and how much more room a storey below the lowest one needs
 LOW_CLASSES = "42211", "42221", "42231", "42241", "42251", "42261"      # one or two storeys
 TOUCH = 0.2               # walls closer than this to another building are shared walls
 
@@ -280,7 +282,7 @@ class SitePart(Part):
         corners = np.vstack(rings(polygon))
         self.H = float(roof.z(*corners.T).min()) - (0 if self.flat else self.r["thickness"])
         self.highest = float(roof.z(*corners.T).max())
-        if roof.kind in ("gable", "hip", "arch"):
+        if roof.kind in ("gable", "hip", "arch") or roof.kind == "mansard" and roof.inner != "shed":
             self.highest = roof.a
         self.top = self.H + (PARAPET if self.flat else 0)
         self.walls = {}
@@ -367,7 +369,7 @@ class SitePart(Part):
             for a, b in zip(stops[:-1], stops[1:]):
                 spots = [self.at(name, k, 0, 1.0) for k in (a, (a + b) / 2, b)] + [self.at(name, (a + b) / 2, 0, 0.1)]
                 ground = max(max(self.terrain(x, y) - self.base_z for x, y, _ in spots), 0.4 - s["below"])
-                room = s["plinth"] - ground - LEAST_PLINTH
+                room = s["plinth"] - ground - LEAST_PLINTH - s.get("cellar", 0)
                 cells.append(dict(a=float(a), b=float(b), ground=ground, lower=max(0, int(room / s["storey_h"]))))
             spare = lambda c, n: s["plinth"] - n * s["storey_h"] - LEAST_PLINTH - c["ground"]
             for i, c in enumerate(cells):                       # no single deep piece between shallower ones
@@ -791,7 +793,7 @@ def cut_areas(cell, areas):
 def by_hand(spec):
     """Whether somebody has changed a building's specification."""
     changed = set(spec.get("overrides") or ()) - (READ if "source" in spec else set())
-    return bool(changed or any(spec.get(k) for k in ("outline", "extras", "roofs", "passages", "areas", "year", "purpose")) or not spec.get("use_points", True)
+    return bool(changed or any(spec.get(k) for k in ("outline", "extras", "roofs", "passages", "areas", "year", "purpose", "floors")) or not spec.get("use_points", True)
                 or spec.get("style") not in (None, spec.get("suggested_style")))
 
 
@@ -835,6 +837,29 @@ def most_storeys(use_class, style, height):
     if use_class not in LOW_CLASSES or style["storey_h"] < HIGH_STOREY and height - style["plinth"] >= SURELY * style["storey_h"]:
         return None
     return 2
+
+
+def known_storey(style, heights, floors):
+    """Height of one storey in a building whose number of floors is known, or None if its walls are far too low or high for that number.
+
+    heights: (height of the eave, area) of its roof parts. A small part above the others does not count.
+    """
+    if not floors or not heights:
+        return None
+    total = sum(a for _, a in heights)
+    each = (max(h for h, a in heights if a >= min(0.2 * total, max(q for _, q in heights))) - style["plinth"]) / floors
+    return each if KNOWN[0] * style["storey_h"] <= each <= KNOWN[1] * style["storey_h"] else None
+
+
+def count_known(style, height, each):
+    """Plinth, number of storeys and their height under an eave, when the register tells how high a storey is at most.
+
+    What is left over is a basement that shows, or else wall above the top windows. It never becomes one more floor.
+    """
+    n = max(1, int((height - style["plinth"]) / each + 0.25))
+    storey = min((height - style["plinth"]) / n, KNOWN[2] * style["storey_h"])
+    spare = height - style["plinth"] - n * storey
+    return style["plinth"] + min(spare, max(0.0, BASEMENT - style["plinth"])), n, storey
 
 
 def storeys(style, height, limit):
@@ -1008,7 +1033,7 @@ def passage(mesh, area, height, footprint, ground, below, wall):
 
 
 def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads, highways, spec, library, rules, passages=(), wall=None, areas=(),
-          known=None, on_top=(), outside=False):
+          known=None, on_top=(), outside=False, floors=None):
     """Geometry and report for one building. All plan coordinates are metres from the tile centre.
 
     cells: fitted roof parts with absolute heights. ground: height of the ground beside the
@@ -1022,6 +1047,7 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
     openings=False leaves the parts inside without windows and doors.
     known: (year, where it comes from, purpose code) from the footprints, or None; they choose the doors.
     outside: see choose.
+    floors: number of floors in the building register, or None; "floors" in the specification goes first.
     on_top: domes (see domes.py) that stand on the flat roofs, with absolute heights.
     """
     footprint = tidy(footprint)
@@ -1110,6 +1136,8 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
         roofs = [(footprint, usual.moved(0, 0, max(0.0, LOWEST_EAVE - lowest)))]
         lifted = int(lowest < LOWEST_EAVE)
     mesh, parts = Mesh(), []
+    eaves = [(float(r.z(*np.vstack(rings(p)).T).min()) - base["roof"]["thickness"] * (r.kind != "flat"), p.area) for p, r in roofs]
+    each = None if base.get("one_roof") else known_storey(base, eaves, spec.get("floors") or floors)
     for polygon, roof in roofs:
         s = json.loads(json.dumps(base))
         s.update(site=style["site"], below=below)
@@ -1126,7 +1154,11 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
         s["roof"]["overhang"] = SKIRT["over"] if roof.kind == "mansard" else min(s["roof"]["overhang"], 0.1 * longest(polygon))
         part = SitePart(s, polygon, roof, ground, mesh, [], library, terrain)
         s["plinth"] = min(s["plinth"], max(0.05, part.H - 2.0))
-        s["storeys"], s["storey_h"] = storeys(s, part.H, most_storeys(use_class, s, part.H))
+        if each:
+            s["plinth"], s["storeys"], s["storey_h"] = count_known(s, part.H, each)
+            s["cellar"] = CELLAR
+        else:
+            s["storeys"], s["storey_h"] = storeys(s, part.H, most_storeys(use_class, s, part.H))
         if base.get("one_roof"):                            # one full storey, the next one is inside the roof
             s["storeys"], s["storey_h"] = base["storeys"], min(base["storey_h"], (part.H - s["plinth"]) / base["storeys"])
         part.passages = passages

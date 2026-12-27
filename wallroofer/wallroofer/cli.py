@@ -28,7 +28,7 @@ log = logging.getLogger("roofer")
 TERRAIN_EDGE, TERRAIN_STEP = 25, 1.25     # metres
 DENSE = 3.0                               # a file with more points than this for every square metre is a dense one
 FAR_GROUND = 30.0                         # metres to the nearest ground point: farther than this, the ground is a guess
-YEAR, PURPOSE = "VALMISTUNUTYYYYMMDD", "KAYTTOTARKOITUS_KOODI"         # building register of the city of Espoo
+YEAR, PURPOSE, FLOORS = "VALMISTUNUTYYYYMMDD", "KAYTTOTARKOITUS_KOODI", "KERROSLUKU"         # building register of the city of Espoo
 ORIGIN, OWN = "origin", "own"             # footprint attribute: where it comes from. The usual rules were made for the area of the "own" ones
 USAGE = """wallroofer [options] <pointcloud-path>... <polygon-source> <output-directory>
        wallroofer [options] -c <config-file> [<pointcloud-path>... <polygon-source>] <output-directory>"""
@@ -54,6 +54,7 @@ def parser():
     g.add_argument("--purpose-attribute",
                    help=f"footprint attribute with the purpose code (building classification 2018); default {PURPOSE}, if there is one")
     g.add_argument("--stairs-source", help="list of outdoor stairs and retaining walls, the same file as in roader; those with builder = building are drawn")
+    g.add_argument("--floors-attribute", help=f"footprint attribute with the number of floors; default {FLOORS}, if there is one")
     g.add_argument("--road-source", help="road lines; entrances face a nearby road; highways are ignored")
     g.add_argument("--road-attribute", help="road class attribute; default LUOKKA")
     g.add_argument("--highway-class", type=int, action="append",
@@ -397,6 +398,21 @@ def register(s, source):
     return doors.register(source.geometry.tolist(), *columns)
 
 
+def floor_counts(s, source):
+    """Number of floors of every footprint in the building register, None where it is not known.
+
+    The buildings of the "own" footprints were checked one by one without it, so they keep their floors.
+    """
+    name = s.get("floors_attribute") or FLOORS
+    if s.get("floors_attribute") and name not in source:
+        sys.exit(f"wallroofer: the footprints have no attribute {name}; they have {', '.join(c for c in source.columns if c != 'geometry')}")
+    if name not in source:
+        return [None] * len(source)
+    count = pd.to_numeric(source[name], errors="coerce").fillna(0)
+    own = source[ORIGIN] == OWN if ORIGIN in source else [False] * len(source)
+    return [int(n) if n >= 1 and not mine else None for n, mine in zip(count, own)]
+
+
 def fit_job(job):
     """The roof parts of one building, or the error, so that one building cannot stop the others."""
     shape, points = job
@@ -440,7 +456,7 @@ def build_job(job):
         passages = [(local(shapely.Polygon(p["outline"])), p["height"]) for p in spec.get("passages", [])]
         mesh, facts = site.build(local(shape), cells, job["level"], job["below"], surface(job["ground"], middle), job["use"],
                                  [local(g) for g in job["near"]], *(local(g) if g else None for g in (job["road"], job["highway"])),
-                                 spec, LIBRARY, RULES, passages, job["wall"], areas, job["known"], on_top, job["outside"])
+                                 spec, LIBRARY, RULES, passages, job["wall"], areas, job["known"], on_top, job["outside"], job["floors"])
         if spec.get("extras"):
             extras.add(mesh, spec["extras"], middle, facts["ground"], LIBRARY)
             facts["extras"] = [e["kind"] for e in spec["extras"]]
@@ -543,7 +559,7 @@ def run(s):
     built = len(chosen)
     # connected buildings share their wall, so those in other tiles are studied too, but not built
     links = site.connected(source.geometry.values)
-    known = register(s, source)
+    known, floors = register(s, source), floor_counts(s, source)
     chosen += sorted(set(site.spread(chosen, links)) - set(chosen))
     shapes, ids = [source.geometry[i] for i in chosen], [names[i] for i in chosen]
     if len(set(ids)) < len(ids):
@@ -621,7 +637,7 @@ def run(s):
             points=points if specs[n].get("roofs") else None, level=levels[n][0], below=levels[n][1],
             ground=around(shape, ground, ground_tree), use=classes[n], near=near + ([halls[n]] if halls[n] is not None else []),
             road=nearby(roads, road_tree, shape), highway=nearby(highways, highway_tree, shape), wall=walls.get(n, (None,))[0],
-            known=known[chosen[n]], outside=outside[n])))
+            known=known[chosen[n]], outside=outside[n], floors=floors[chosen[n]])))
     if s["jobs"] > 1 and len(work) > 8:
         with ProcessPoolExecutor(s["jobs"], initializer=start_worker, initargs=(library.dir,)) as pool:
             made = list(pool.map(build_job, [job for _, job in work], chunksize=4))
