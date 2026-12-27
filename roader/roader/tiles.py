@@ -374,9 +374,9 @@ def rim(areas, box, height, reach=16):
 def terrain(s, z, ground, bridges, roads, edge, edge_height):
     i = s.nodes_of("terrain")
     at, h = s.xy[i], ground(s.xy[i])
-    hard = np.full(len(s.xy), -np.inf)
+    hard = np.full(len(s.xy), np.inf)
     for v in z.values():
-        hard = np.fmax(hard, v)
+        hard = np.fmin(hard, v)               # where several surfaces meet, the ground joins the lowest: walls close the rest
     if len(edge):
         h += heights.toward(at, edge, edge_height - ground(edge))
     for b in bridges:
