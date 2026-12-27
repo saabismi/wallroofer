@@ -128,7 +128,8 @@ def straightened(middle, seen):
 
 
 def measured(detail, layer, middle, seen, angle):
-    """Where the lines of a row really begin and end, and in which direction they run: (direction, start, end) along the lines from `middle`.
+    """Where the lines of a row really begin and end, and in which direction they run: (direction, start, end, own) along the
+    lines from `middle`; `own`: how far each seen line itself lies from its place.
 
     Two rows back to back often share one line of double length.
     """
@@ -148,14 +149,14 @@ def measured(detail, layer, middle, seen, angle):
         shape = ndimage.uniform_filter1d(each.mean(0), 3)
         score = shape[np.abs(along) < 2.5].sum()
         if best is None or score > best[0]:
-            best = score, ahead, shape
-    _, ahead, shape = best
+            best = score, ahead, shape, each
+    _, ahead, shape, each = best
     window = int(3 / 0.25)
     sums = np.where(np.abs(along) <= 3, ndimage.uniform_filter1d(shape, window), -99)
     k = int(sums.argmax())
     on = ndimage.binary_closing(shape > 0.4 * sums[k], np.ones(5)) if sums[k] > 1 else np.zeros(len(shape), bool)
     if not on[k]:
-        return ahead, -LENGTH / 2, LENGTH / 2
+        return ahead, -LENGTH / 2, LENGTH / 2, np.zeros(len(each))
     first = k - np.argmin(on[k::-1]) + 1 if not on[:k].all() else 0
     last = k + np.argmin(on[k:]) - 1 if not on[k:].all() else len(on) - 1
     start, end = along[first], along[last]
@@ -163,7 +164,10 @@ def measured(detail, layer, middle, seen, angle):
         start, end = (start + end - LENGTH) / 2, (start + end + LENGTH) / 2
     elif end - start > 2 * LENGTH + 1.5:
         start, end = -LENGTH / 2, LENGTH / 2
-    return ahead, start, end
+    size = max(int((end - start) / 0.25), 1)
+    near = np.abs(along - (start + end) / 2) <= 3
+    own = np.where(near, ndimage.uniform_filter1d(each, size, axis=1), -99).argmax(1)
+    return ahead, start, end, along[own] - (start + end) / 2
 
 
 def find(photo, detail, lot, taken):
@@ -195,7 +199,12 @@ def find(photo, detail, lot, taken):
         middle = view.place(np.array([p[0] for p in row]), np.array([p[1] for p in row]))
         seen, clear = np.array([p[2] for p in row]), ~np.array([p[3] for p in row])
         middle = straightened(middle, seen)
-        ahead, start, end = measured(detail, layer, middle, seen, view.angle) if seen.sum() >= LEAST else (view.ahead, -LENGTH / 2, LENGTH / 2)
+        ahead, start, end = view.ahead, -LENGTH / 2, LENGTH / 2
+        if seen.sum() >= LEAST:
+            ahead, _, _, own = measured(detail, layer, middle, seen, view.angle)
+            middle[seen] += own[:, None] * ahead                          # each line to its own place, then all in one even row again
+            middle = straightened(middle, seen)
+            ahead, start, end, _ = measured(detail, layer, middle, seen, view.angle)
         lines = shapely.linestrings(np.stack((middle + start * ahead, middle + end * ahead), 1))
         good = seen.sum() >= LEAST and seen.sum() > 0.6 * max(clear.sum(), 1)
         score = value * seen.sum()**0.5
