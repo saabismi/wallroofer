@@ -612,9 +612,12 @@ A staircase is one feature made of lines that lie across it, from the bottom to 
 | `handrail` | `auto`, `none`, `left`, `right`, `both` or `middle`, looking up the stairs |
 | `step` | Height of one step in metres; default 0.16 |
 | `ground` | `shape`: the ground is fitted under the stairs. `leave`: the stairs stand free, for example up to a balcony. `auto`: decided from the point cloud |
+| `platform` | `auto`: a platform where the top would end in the air. `none`: no platform and no added steps. A number: depth of the platform in metres |
 | `material` | `concrete`, or another material that the program has |
 | `flights` | Number of lines in each flight, for example `2,2`. A level landing is made between flights. Leave it empty for one flight |
 | `bottom`, `top` | Heights in metres, for lines that have none of their own |
+
+No staircase ends in the air. If its top is more than 25 cm above the ground, it gets a platform that reaches the wall of a building up to 5 m away, or ground of the same height up to 6 m away; otherwise the platform is 1.5 m deep. High platforms stand on posts, and open edges get a railing. If the lowest step hangs above the ground, steps are added below it.
 
 With `auto`, stairs of up to four steps have no handrail, longer ones have one on one side, those over 3 m wide on both sides and those over 8 m wide in the middle. An open side of free-standing stairs gets a full railing, and a handrail beside a high retaining wall is fixed to the wall.
 

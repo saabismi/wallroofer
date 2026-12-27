@@ -315,6 +315,11 @@ def under_stairs(plan, ground, wide):
     for f in steps:
         for k, (g, h) in enumerate(f.bed if not f.free else ()):      # one area for each flat piece, so that no triangle spans two
             out["stairs", "ground", f.id, k] = g, h
+        for k, p in enumerate(f.platforms):
+            corners = shapely.get_coordinates(p.area)
+            if (ground(np.vstack((corners, corners.mean(0)))) < p.z - stairs.SINK).all():       # nothing to dig away, so a path can go on below
+                continue
+            out["stairs", "ground", f.id, len(f.bed) + k] = p.area, lambda at, z=p.z: np.fmin(ground(at), z - stairs.SINK)
     pieces = [(g, h) for g, h in out.values()]
 
     def beside(w, at):                         # each side has its own height and the step is inside the wall, which holds the higher side

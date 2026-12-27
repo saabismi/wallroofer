@@ -103,7 +103,7 @@ roader makes roads, sidewalks, kerbs, parking areas, bridges and the terrain. Th
 
 8. **Terrain.** The road areas are cut out of the terrain, and the terrain shares its edge points with them. It can't come through the road, and there is no gap. With sea areas, the ground under the sea is flat, 1.5 m below zero.
 
-9. **Stairs.** The list of outdoor stairs gives the position, the width and the heights of the bottom and the top. roader makes the steps, landings, retaining walls and handrails of the stairs on paths. The ground is shaped to all stairs of the list, also to those that wallroofer draws beside buildings, and a footpath that runs up stairs follows them. At a retaining wall the ground steps inside the wall.
+9. **Stairs.** The list of outdoor stairs gives the position, the width and the heights of the bottom and the top. roader makes the steps, landings, retaining walls and handrails of the stairs on paths. Where the top would end in the air, there is a platform to the nearest wall or level ground, and missing steps are added at the foot. The ground is shaped to all stairs of the list, also to those that wallroofer draws beside buildings, and a footpath that runs up stairs follows them. At a retaining wall the ground steps inside the wall.
 
 10. **Write the tiles.** The photo is studied for the whole area on every run, so a road looks the same on both sides of a tile border.
 
