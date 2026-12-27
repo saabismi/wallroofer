@@ -78,6 +78,7 @@ wallroofer -c wallroofer/examples/otaniemi_dense.toml output_dense
 | Footprints (.gpkg or similar) | yes | The outline of each building |
 | `--use-source` | recommended | Building use class. Use the building polygons of the Finnish Topographic Database (MTK), attribute `LUOKKA` |
 | `--year-attribute`, `--purpose-attribute` | automatic with Espoo's footprints | Year of completion and purpose code of each building, from the footprint file. They choose doors of the right period. Default: `VALMISTUNUTYYYYMMDD` and `KAYTTOTARKOITUS_KOODI`, if the file has them |
+| `--floors-attribute` | automatic with Espoo's footprints | Number of floors of each building, from the footprint file. Default: `KERROSLUKU`, if the file has it |
 | `--road-source` | optional | Entrances face a nearby road. Highways are ignored |
 | `--manifest` and `--map-origin` | for tapio-ota-viewer | The viewer's tile grid and terrain. The map origin is `crs x` and `crs y` of the Blender scene |
 | `--scans` | optional | The viewer's `tiles/models.json`. Buildings that are at least half inside a scan go into a file of their own, `swap_<scan>_buildings.gltf`, which the viewer hides while the scan shows |
@@ -223,6 +224,7 @@ road-source = "my_area/mtk_roads.gpkg"              # entrances face a nearby ro
 # highway-class = [12111, 12112]                    # road classes that are ignored when entrances are placed
 # year-attribute = "year"                           # year of completion, in the footprint file; for doors of the right period
 # purpose-attribute = "purpose"                     # purpose code, in the footprint file
+# floors-attribute = "floors"                       # number of floors, in the footprint file
 # id-attribute = "my_id"                            # default: the id is made from the location
 # filter = "height > 3"                             # build only these footprints
 # bld-class = 6                                     # point class of buildings
@@ -428,6 +430,8 @@ Window frames follow the style. To change them in one building, set `"parts.0.fr
 
 Doors follow the building's year and purpose; see [door_rules.json](../wallroofer/data/door_rules.json). If the register is wrong, add `"year": 1955` to the building's file, beside `style`, or `"purpose"` with a code or one of `home`, `flats`, `public` and `outbuilding`. To choose the door yourself, set `"site.entrance.type"` to a door type from `openings.json`: `oak_glass` and `oak_glass_double` (1950s), `oak_planks`, `white_planks`, `metal_brown` and `metal_brown_double` (1970s), `garage_planks`, `garage_dark_wood`. The types `wood`, `glass`, `steel` and `garage` are the general ones that the rules replace.
 
+If a building gets the wrong number of floors, add `"floors": 4` to its file, beside `style`.
+
 To leave a building out, for example one that was built later than the time you model, add `"leave_out": true` to its file.
 
 Buildings that share a wall get the same wall material. They follow the largest of them, or the ones whose wall or style you have set: those keep their own wall, and the buildings joined to them follow. To give one of them another material, set its `"parts.0.wall"`. `wall_from` in `report.json` and in the QGIS layer names the building a wall was taken from.
@@ -497,7 +501,7 @@ In `style_rules.json`, a rule can have `walls`: a building then gets one of them
 
 `wallroofer/tools/roof_colours.py` reads roof materials from an orthophoto into the building files. It never touches a file that you have changed. Run it with `--help` to see what it needs.
 
-`wallroofer/tools/photo_looks.py looks.json <output folder>/buildings --write` adds walls and styles that were read from photos to the building files. It keeps the roof material that is already there and also leaves the files you have changed alone.
+`wallroofer/tools/photo_looks.py looks.json <output folder>/buildings --write` adds walls and styles that were read from photos to the building files. It keeps the roof material that is already there, except that twins (the same `roof_like`) with grey or brown roofs get the most common one among them. It also leaves the files you have changed alone.
 
 In a style with a flat roof, `sloped_material` under `roof` is the texture of the parts whose roof turns out to slope.
 

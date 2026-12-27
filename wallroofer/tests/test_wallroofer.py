@@ -1212,3 +1212,50 @@ def test_photo_looks_keep_roofs_and_hand_edits():
     read = {"id": "a", "style": None, "overrides": roof, "source": "roof material: orthophoto"}
     assert photo_looks.merge(read, look)["overrides"] == {**roof, "parts.0.wall": "brick_red"}
     assert photo_looks.merge({"id": "a", "style": None, "overrides": {"parts.0.wall": "brick_white"}}, look) is None
+
+
+def test_low_hip_roof_with_steep_skirts():
+    shape = box(0, 0, 20, 17)
+    height = lambda x, y: np.where((x > 0.6) & (x < 19.4) & (y > 0.6) & (y < 16.4),
+                                   15 - 0.15 * np.maximum(np.abs(y - 8.5), np.abs(x - 10) - 1.5), 12.0)
+    points = cloud(shape, height, 12, 0.02)
+    r = roofs.fit(shape, points)[0].roof
+    assert (r.kind, r.inner) == ("mansard", "hip") and r.foot == pytest.approx(12, abs=0.1)
+    assert r.z(10, 8.5) == pytest.approx(15, abs=0.1) and r.z(3, 8.5) == pytest.approx(float(height(np.array(3), np.array(8.5))), abs=0.1)
+    moved = r.moved(100, 50, 2)
+    assert moved.z(110, 58.5) == pytest.approx(r.z(10, 8.5) + 2) and moved.z(104, 55) == pytest.approx(r.z(4, 5) + 2)
+    covered = shapely.union_all([f for f, _ in r.faces()])
+    assert covered.area == pytest.approx(Polygon(r.eaves).area, rel=0.01)        # no gaps between the low roof and the skirts
+    # a low wing does not hide the skirts of the main part
+    both = Polygon([(0, 0), (20, 0), (20, 5), (28, 5), (28, 12), (20, 12), (20, 17), (0, 17)])
+    wing = lambda x, y: np.where(x > 20, 3.0, height(x, y))
+    kinds = {c.roof.kind for c in roofs.fit(both, cloud(both, wing, 12, 0.02))}
+    assert "mansard" in kinds and "hip" not in kinds
+
+
+def test_floors_from_the_register():
+    library = geometry.Library(Path(cli.__file__).parent / "data")
+    rules = json.loads((library.dir / "style_rules.json").read_text(encoding="utf-8"))["rules"]
+    shape = box(0, 0, 45, 11)
+    def make(height, register, **spec):
+        cell = roofs.Cell(shape, np.arange(900), roofs.Roof("flat", height), 0.0, height, dict(points=900, within_30cm=1.0))
+        return site.build(shape, [cell], 0.0, 1.0, lambda x, y: 0.0, "42212", [], None, None, dict(id="f", style=None, **spec), library, rules,
+                          known=(1964, "register", "0121"), outside=True, floors=register)[1]
+    count = lambda facts: facts["parts"][0]["storeys"]
+    assert make(15.9, 5)["style"] == "22_kerrostalo_1960"
+    assert (count(make(15.9, None)), count(make(15.9, 5)), count(make(15.9, 5, floors=6))) == (6, 5, 6)
+    assert count(make(6.0, 9)) == 2                         # a new tower in the register where a low house still stands
+    rows = {round(f["z1"], 1) for f in make(15.9, 5)["parts"][0]["features"] if f["kind"] == "window"}
+    assert len(rows) == 5
+    source = gpd.GeoDataFrame({"KERROSLUKU": [5, "3", None, 4], "origin": ["register", "register", "register", "own"]}, geometry=[shape] * 4)
+    assert cli.floor_counts({}, source) == [5, 3, None, None]
+    with pytest.raises(SystemExit):
+        cli.floor_counts({"floors_attribute": "FLOORS"}, source)
+
+
+def test_twins_share_a_dull_roof():
+    import photo_looks as looks
+    roof = lambda a, b: dict(overrides={"parts.0.roof.material": a, "parts.0.roof.sloped_material": b})
+    files = dict(a=roof("gravel_grey", "felt_grey"), b=roof("gravel_grey", "felt_grey"), c=roof("gravel_brown", "felt_brown"), d=roof("felt_red", "tile_red"))
+    looks.same_roofs(files, {"g": list(files)})
+    assert files["c"] == files["a"] and files["d"] == roof("felt_red", "tile_red")

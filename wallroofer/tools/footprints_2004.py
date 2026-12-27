@@ -19,7 +19,7 @@ import numpy as np
 import pandas as pd
 import shapely
 
-CRS, KEEP = 3067, ["VALMISTUNUTYYYYMMDD", "KAYTTOTARKOITUS_KOODI"]
+CRS, KEEP = 3067, ["VALMISTUNUTYYYYMMDD", "KAYTTOTARKOITUS_KOODI", "KERROSLUKU"]
 SAME = 0.5              # share of a footprint that another one covers when the two are the same building
 SMALL = 6.0             # smaller buildings are left out, square metres
 
@@ -44,7 +44,7 @@ def covered(shapes, others):
 
 def years(g):
     y = pd.to_numeric(g["VALMISTUNUTYYYYMMDD"].astype(str).str[:4], errors="coerce")
-    unknown = (y == 1900) | (g["VALMISTUNUTYYYYMMDD"].astype(str) == "19650101") & g["KAYTTOTARKOITUS_KOODI"].isna()    # placeholders
+    unknown = (y == 1900) | (g["VALMISTUNUTYYYYMMDD"].astype(str) == "19650101") & g["KAYTTOTARKOITUS_KOODI", "KERROSLUKU"].isna()    # placeholders
     return y.where((y > 1700) & ~unknown)
 
 

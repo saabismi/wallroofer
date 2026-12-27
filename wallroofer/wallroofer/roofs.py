@@ -34,21 +34,23 @@ ARCH_STRIPS = 16              # flat strips that an arched roof is drawn with
 ARCH = 8.0, 1.0, (0.06, 0.5), 10.0      # least span and rise in metres, rise as a share of the span, evidence needed for the shape
 THIN = 1.2               # a strip of a roof part narrower than this can belong to the part beside it
 BEYOND = 2.5              # how far above or below its highest and lowest point a sloping roof may continue
-SKIRT = dict(over=0.3, off=1.8, plane=0.15, share=0.75, below=0.45, drop=0.7, level=0.6, round=0.6, strip=0.02)      # mansard roofs, see mansard()
+SKIRT = dict(over=0.3, off=1.8, plane=0.15, share=0.75, below=0.45, drop=0.7, level=0.6, round=0.6, strip=0.02,
+             gentle=14, some=0.25)      # mansard roofs, see mansard()
 SHED_SLOPE, GABLE_SLOPE = (5, 40), (5, 62)      # allowed slopes, degrees
 
 
 @dataclass
 class Roof:
     """Height z = a + b * f, where f depends on the distance t along `across`."""
-    kind: str                       # flat, shed, gable, hip, arch (a barrel vault: f is t squared) or mansard (a plane inside steep skirts)
+    kind: str                       # flat, shed, gable, hip, arch (a barrel vault: f is t squared) or mansard (a low roof inside steep skirts)
     a: float
     b: float = 0.0
     across: tuple = (0.0, 1.0)      # unit vector across the eaves
     ridge: float = 0.0              # position of the ridge along `across`
     middle: float = 0.0             # hip only: middle of the ridge, measured along it
     half: float = 0.0               # hip only: half the length of the ridge; arch only: half the span
-    upper: tuple = ()               # mansard only: corners of the upper plane; between them and the eaves are the skirts
+    inner: str = "shed"             # mansard only: the kind of the low roof inside the skirts: shed (one plane), gable or hip
+    upper: tuple = ()               # mansard only: corners of the low roof; between them and the eaves are the skirts
     eaves: tuple = ()               # mansard only: corners of the outline at the eaves
     foot: float = 0.0               # mansard only: height of the eaves, the same all round
 
@@ -59,10 +61,14 @@ class Roof:
     def along(self):
         return -self.across[1], self.across[0]
 
+    def within(self):
+        """Mansard only: the low roof inside the skirts."""
+        return replace(self, kind=self.inner)
+
     def z(self, x, y):
         t = self.t(x, y)
         if self.kind == "mansard":
-            plane = self.a + self.b * t
+            plane = self.within().z(x, y)
             low = np.full(np.shape(plane), self.foot)
             for face, up, (k, h) in self.skirts():
                 low = np.where(shapely.intersects_xy(face.buffer(1e-6), x, y), np.asarray(x) * k[0] + np.asarray(y) * k[1] + h, low)
@@ -82,16 +88,17 @@ class Roof:
         if self.kind == "mansard":
             shift = lambda corners: tuple((float(x + dx), float(y + dy)) for x, y in corners)
             return replace(self, a=self.a + dz, foot=self.foot + dz, ridge=self.ridge + float(d @ np.array(self.across)),
-                           upper=shift(self.upper), eaves=shift(self.eaves))
+                           middle=self.middle + float(d @ np.array(self.along)), upper=shift(self.upper), eaves=shift(self.eaves))
         return replace(self, a=self.a + dz, ridge=self.ridge + float(d @ np.array(self.across)),
                        middle=self.middle + float(d @ np.array(self.along)))
 
     def skirts(self):
-        """Mansard only: the triangles between the eaves and the upper plane: (polygon, uphill direction, (slope in x and y, height at 0, 0))."""
+        """Mansard only: the triangles between the eaves and the low roof: (polygon, uphill direction, (slope in x and y, height at 0, 0))."""
         known = self.__dict__.get("_skirts")
         if known is None:
             upper, eaves = Polygon(self.upper), Polygon(self.eaves)
-            known, plane = [], lambda q: self.a + self.b * float(self.t(*q))
+            known, within = [], self.within()
+            plane = lambda q: float(within.z(*q))
             for g in shapely.get_parts(shapely.constrained_delaunay_triangles(shapely.difference(eaves, upper))):
                 c = np.asarray(g.exterior.coords)[:3]
                 z = [plane(q) if upper.distance(shapely.Point(q)) < 1e-6 else self.foot for q in c]
@@ -116,7 +123,8 @@ class Roof:
         if self.kind == "shed":
             return [(Polygon([at(-m, -m), at(m, -m), at(m, m), at(-m, m)]), v * math.copysign(1, self.b))]
         if self.kind == "mansard":
-            return [(Polygon(self.upper), v * math.copysign(1, self.b))] + [(g, up) for g, up, _ in self.skirts()]
+            low, upper = self.within().faces(), Polygon(self.upper)
+            return [(shapely.intersection(upper, g), up) for g, up in low] + [(g, up) for g, up, _ in self.skirts()]
         if self.kind == "gable":
             return [(Polygon([at(-m, 0), at(m, 0), at(m, k * m), at(-m, k * m)]), -v * k) for k in (1, -1)]
         h = self.half
@@ -255,7 +263,7 @@ def fit_one(xy, z, polygon, weight, middle_gable=False, only=None):
 
 
 def mansard(polygon, xy, z):
-    """A roof of one nearly flat plane with steep skirts down to a level eave all round, or None if the points show something else.
+    """A nearly flat roof with steep skirts down to a level eave all round, or None if the points show something else.
 
     The skirts are seen from above as a narrow strip, so only a dense cloud shows them. Roofs like this were built
     on many flat-roofed blocks when they were repaired.
@@ -267,8 +275,9 @@ def mansard(polygon, xy, z):
     if inner.sum() < 30:
         return None
     _, roof = fit_one(xy[inner], z[inner], polygon, 1.0)
-    if roof.kind not in ("flat", "shed"):
+    if roof.kind == "arch" or roof.pitch > k["gentle"]:
         return None
+    roof = replace(roof, kind="shed") if roof.kind == "flat" else roof
     miss = z - roof.z(*xy.T)
     on, low = np.abs(miss) < k["plane"], miss < -k["below"]
     if on.sum() < k["share"] * len(z) or on[inner].mean() < 0.85 or low.mean() < k["strip"] or low[inner].mean() > 0.03:
@@ -286,11 +295,17 @@ def mansard(polygon, xy, z):
     stops = shapely.get_coordinates(shapely.line_interpolate_point(ring, np.arange(0, ring.length, 1.0)))
     seen = cKDTree(xy[low]).query(stops)[0] < 1.5     # how much of the outline has low points beside it
     drop = float(np.median(roof.z(*stops.T))) - foot
-    if seen.mean() < k["round"] or level.mean() < 0.6 or drop < k["drop"] or low[inside].mean() > 0.02:
+    # trees hide part of some skirts; the points of a low hip roof end beside them, so fewer are enough there
+    if seen.mean() < (k["some"] if roof.kind == "hip" else k["round"]) or level.mean() < 0.6 or drop < k["drop"] or low[inside].mean() > 0.02:
         return None
     eaves = polygon.buffer(k["over"], join_style="mitre")
     corners = lambda p: tuple((float(x), float(y)) for x, y in shapely.geometry.polygon.orient(p.simplify(0.01)).exterior.coords[:-1])
-    return replace(roof, kind="mansard", upper=corners(upper), eaves=corners(eaves), foot=foot)
+    upper = Polygon(corners(upper))
+    bends = [q for face, _ in roof.faces() for q in shapely.get_coordinates(shapely.intersection(upper.exterior, face.exterior))]
+    ring = np.unique(np.round([upper.exterior.project(shapely.Point(q)) for q in [*upper.exterior.coords[:-1], *bends]], 3))
+    ring = ring[np.diff(ring, prepend=-1) > 0.02]           # the outline also bends where a ridge or a hip ends at it
+    upper = tuple(tuple(map(float, q)) for q in shapely.get_coordinates(shapely.line_interpolate_point(upper.exterior, ring)))
+    return replace(roof, kind="mansard", inner=roof.kind, upper=upper, eaves=corners(eaves), foot=foot)
 
 
 def without_trees(polygon, points):
@@ -781,6 +796,12 @@ def fit(polygon, points, max_parts=None):
         out = join_alike(arched, xy, z, weight)
     out = join_level(out)
     out = join_ridges(out, xy, z, weight)
+    if len(out) > 1:                                        # the main part can have skirts although a low wing has none
+        every = local[:, :2]
+        for c in out:
+            if c.roof.kind == "hip" and c.roof.pitch <= SKIRT["gentle"]:
+                own = shapely.contains_xy(c.polygon, *every.T)
+                c.roof = mansard(c.polygon, every[own], local[own, 2]) or c.roof
     for c in out:
         c.median = float(np.median(z[c.index])) if len(c.index) else float(c.roof.z(*c.polygon.centroid.coords[0]))
         c.fit = quality(xy[c.index], z[c.index], c.roof)
