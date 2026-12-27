@@ -319,7 +319,7 @@ def under_stairs(plan, ground, wide):
             corners = shapely.get_coordinates(p.area)
             if (ground(np.vstack((corners, corners.mean(0)))) < p.z - stairs.SINK).all():       # nothing to dig away, so a path can go on below
                 continue
-            out["stairs", "ground", f.id, len(f.bed) + k] = p.area, lambda at, z=p.z: np.fmin(ground(at), z - stairs.SINK)
+            out["stairs", "ground", f.id, len(f.bed) + k] = p.area, lambda at, z=p.z: room_for(ground(at), z)
     pieces = [(g, h) for g, h in out.values()]
 
     def beside(w, at):                         # each side has its own height and the step is inside the wall, which holds the higher side
@@ -334,6 +334,11 @@ def under_stairs(plan, ground, wide):
     for w in slabs:
         out["stairs", "wall", w.id, id(w)] = w.area, lambda at, w=w: beside(w, at)
     return {k: (shapes.polygons(shapes.around(g, wide).intersection(wide)), h) for k, (g, h) in out.items() if g.intersects(wide)}, steps, slabs
+
+
+def room_for(low, z):
+    """Ground under a platform at height z. A bank much higher than the platform stays."""
+    return np.where(low < z + 0.6, np.fmin(low, z - stairs.SINK), low)
 
 
 def slope(b, roads, lower, at):

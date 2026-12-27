@@ -29,6 +29,8 @@ HANG = 0.25             # metres above the ground: from here the top of the stai
 DEPTH = 1.5             # metres; depth of a platform
 REACH = 5.0             # metres from the stairs to a wall that a platform reaches
 BRIDGE = 6.0            # metres to ground of the same height that a platform reaches
+AT_WALL = 1.5           # metres from the top of the stairs to a wall that they lead to
+TOUCH = 0.05            # metres between a platform and the wall it touches
 LEG = 0.05              # metres; radius of the posts under a high platform
 GROUND = ("auto", "shape", "leave")
 RAILS = ("auto", "none", "left", "right", "both", "middle")
@@ -103,6 +105,16 @@ class Platform:
     def __init__(self, top, area, house=None):
         self.top, self.area, self.house, self.z = top, area, house, float(top[-1, :, 2].mean())
         self.edge = shapely.LineString(top[-1, :, :2])
+
+    def ring(self):
+        """Corners of the outline, counterclockwise, with the two ends of the top step among them."""
+        ring = [q for q in shapely.get_coordinates(shapely.orient_polygons(self.area))[:-1]]
+        for end in shapely.get_coordinates(self.edge):
+            if min(np.hypot(*(q - end)) for q in ring) > 0.05:
+                away = [shapely.LineString((ring[k], ring[(k + 1) % len(ring)])).distance(shapely.Point(end)) for k in range(len(ring))]
+                if min(away) < 0.05:
+                    ring.insert(int(np.argmin(away)) + 1, end)
+        return np.array(ring)
 
     def closed(self, a, b):
         """Does an edge need no railing, because it is along a wall or at the top of the steps?"""
@@ -353,7 +365,7 @@ class Builder:
 
     def deck(self, s, p):
         """A platform: a block down to the ground, or a slab on posts where it is high, with a railing along its open edges."""
-        ring = shapely.get_coordinates(shapely.orient_polygons(p.area))[:-1]
+        ring = p.ring()
         put = lambda xy, z: np.column_stack((xy, np.broadcast_to(z, len(xy))))
         ground = self.ground(ring)
         ground = np.where(np.isfinite(ground), ground, p.z - 0.5)
@@ -364,8 +376,10 @@ class Builder:
             self.face(s.material, *put(c, p.z))
             if high:
                 self.face(s.material, *put(c, p.z - 0.2)[::-1])
+        open_ = [not p.closed(ring[k - 1], ring[k]) for k in range(len(ring))]        # the edge before each corner
+        first = next((k for k in range(len(ring)) if not open_[k]), 0)                 # so that no railing is cut in two where the outline begins
         run = []
-        for k in range(len(ring)):
+        for k in np.roll(np.arange(len(ring)), -first):
             m, a, b = (k + 1) % len(ring), ring[k], ring[(k + 1) % len(ring)]
             self.face(s.material, (*a, low[k]), (*b, low[m]), (*b, p.z), (*a, p.z))
             out = np.array((b[1] - a[1], a[0] - b[0])) / max(np.hypot(*(b - a)), 1e-9)
@@ -381,7 +395,7 @@ class Builder:
                 joined.append([a, b])
             last = out
         for line in joined:
-            self.rail(put(np.array(line), p.z), "safe", ends=0.0)
+            self.rail(put(np.array(line), p.z), "safe", ends=0.0, level=True)
         if high:
             inner = p.area.buffer(-0.2, join_style="mitre")
             for x, y in shapely.get_coordinates(inner)[:-1] if inner.geom_type == "Polygon" else ():
@@ -443,11 +457,12 @@ class Builder:
                 return True
         return False
 
-    def rail(self, line, kind, ends=0.3):
+    def rail(self, line, kind, ends=0.3, level=False):
         """Round tubes along the front edges of the steps: the handrail, and posts or the brackets of a wall."""
         high = SAFE if kind == "safe" else HAND
         bend = [0] + [k for k in range(1, len(line) - 1) if off_line(line, k) > 0.06] + [len(line) - 1]
-        bend = [k for n, k in enumerate(bend) if n in (0, len(bend) - 1) or k - bend[n - 1] > 1]
+        if not level:                                              # uneven steps are no reason for a bend, corners of a platform are
+            bend = [k for n, k in enumerate(bend) if n in (0, len(bend) - 1) or k - bend[n - 1] > 1]
         base = line[bend]
         way = lambda a, b: np.append((b - a)[:2], 0) / max(np.linalg.norm((b - a)[:2]), 1e-9)
         out = np.vstack((base[0] - ends * way(base[0], base[1]), base, base[-1] + ends * way(base[-2], base[-1])))
@@ -457,8 +472,8 @@ class Builder:
             for part in (0.36, 0.7):
                 self.tube(base + up * high * part, POST)
         length = np.r_[0, np.cumsum(np.linalg.norm(np.diff(base, axis=0), axis=1))]
-        many = max(2, int(np.ceil(length[-1] / 1.5)) + 1)
-        for s in np.linspace(0, length[-1], many):
+        parts = zip(length, length[1:]) if level else [(0, length[-1])]       # a platform has a post at each corner
+        for s in sorted({x for lo, hi in parts for x in np.linspace(lo, hi, max(2, int(np.ceil((hi - lo) / 1.5)) + 1))}):
             p = np.array([np.interp(s, length, base[:, k]) for k in range(3)])
             if kind == "wall":
                 self.tube((p + up * (high - 0.07), p + up * high), 0.010, 6)
@@ -520,10 +535,12 @@ def settle(stairs, points, tree):
     return stairs
 
 
-def finish(stairs, points, tree, houses=()):
+def finish(stairs, points, tree, houses=(), room=False):
     """No staircase ends in the air: steps are added at the foot down to the ground, and a platform at the top.
 
     A platform reaches the wall of a building, or ground of the same height. points, tree: as in `settle`; houses: outlines of buildings.
+    room: stairs that wallroofer draws get a platform at a wall in any case, so that the ground leaves room for it: wallroofer may
+    have other ground points and decides for itself.
     """
     houses = np.asarray(houses, object)
     near = shapely.STRtree(houses)
@@ -548,9 +565,38 @@ def finish(stairs, points, tree, houses=()):
             if any(a == m for a, _ in s.follows):
                 continue
             made = platform(f, s, ground, around)
+            if made is None and room and s.builder == "building":
+                made = platform(f, s, ground, around, sure=True)
+                made = made if made is not None and made.house is not None else None
             if made is not None:
                 s.platforms.append(made)
     return stairs
+
+
+def doors(stairs, houses):
+    """Where stairs or their platforms meet the wall of a building: (number of the building, dict of at, level, width, source)."""
+    houses = np.asarray(houses, object)
+    near, out = shapely.STRtree(houses), []
+    for s in stairs:
+        for m, f in enumerate(s.flights):
+            if any(a == m for a, _ in s.follows):
+                continue
+            edge, z = shapely.LineString(f[-1, :, :2]), float(f[-1, :, 2].mean())
+            decks = [p.area for p in s.platforms if p.top is f]
+            reach = [(g, TOUCH) for g in decks] or [(shapely.Polygon([*f[-1, :, :2], *(f[-1, ::-1] + ahead(f) * AT_WALL)[:, :2]]).buffer(0), 0.0)]
+            best = None
+            for area, slack in reach:
+                for i in near.query(area.buffer(slack + 0.01), predicate="intersects"):
+                    line = houses[i].boundary.intersection(area.buffer(slack)).simplify(0.1)
+                    c = [shapely.get_coordinates(g) for g in shapely.get_parts(shapely.line_merge(line) if line.geom_type == "MultiLineString" else line)]
+                    for a, b in (q for g in c for q in zip(g, g[1:])):                # straight pieces of the wall
+                        size, middle = float(np.hypot(*(b - a))), (a + b) / 2
+                        if size > 0.3 and (best is None or (decks and size > best[0]) or not decks and edge.distance(shapely.Point(middle)) < best[3]):
+                            best = size, i, middle, edge.distance(shapely.Point(middle))
+            if best:
+                size, i, middle, _ = best
+                out.append((int(i), dict(at=middle.tolist(), level=round(z, 2), width=round(min(1.0, max(size - 0.1, 0.8)), 2), source="stairs", confidence=0.8)))
+    return out
 
 
 def flat(f):
@@ -575,16 +621,16 @@ def lower(f, step, ground, others):
     return f
 
 
-def platform(f, s, ground, houses):
+def platform(f, s, ground, houses, sure=False):
     """The platform at the top of a flight, or None where the ground or a path goes on from it."""
     top, go = f[-1], ahead(f)
     z, middle = top[:, 2].mean(), top.mean(0)
     size = max(np.linalg.norm((top[1] - top[0])[:2]), 0.1)
     side = np.append((top[1] - top[0])[:2], 0) / size
     given = None if s.platform == "auto" else float(s.platform)
-    if given is None and not z - np.nanmax(np.r_[ground([middle + go * 0.6, middle + go * 1.2]), -np.inf]) > HANG:
+    if given is None and not sure and not z - np.nanmax(np.r_[ground([middle + go * 0.6, middle + go * 1.2]), -np.inf]) > HANG:
         return None
-    if not np.isfinite(ground([middle + go * 0.6])).any() and given is None:
+    if not np.isfinite(ground([middle + go * 0.6])).any() and given is None and not sure:
         return None
 
     def wall(start, way, reach):

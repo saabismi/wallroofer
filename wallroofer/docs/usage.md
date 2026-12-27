@@ -668,6 +668,8 @@ A staircase is one feature made of lines that lie across it, from the bottom to 
 
 No staircase ends in the air. If its top is more than 25 cm above the ground, it gets a platform that reaches the wall of a building up to 5 m away, or ground of the same height up to 6 m away; otherwise the platform is 1.5 m deep. High platforms stand on posts, and open edges get a railing. If the lowest step hangs above the ground, steps are added below it.
 
+Where the stairs or their platform meet the wall of a building, wallroofer makes a door at that height, also when roader draws the stairs. It has no steps of its own. If the building's file has a door within 2.5 m without a `level`, that door gets the height of the stairs instead. A wall that is too low gets no door, for example where stairs lead up to a roof.
+
 With `auto`, stairs of up to four steps have no handrail, longer ones have one on one side, those over 3 m wide on both sides and those over 8 m wide in the middle. An open side of free-standing stairs gets a full railing, and a handrail beside a high retaining wall is fixed to the wall.
 
 ### A forest area

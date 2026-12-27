@@ -512,7 +512,7 @@ def build_job(job):
             if "columns" in item and "at" in item["columns"]:
                 item["columns"] = dict(item["columns"], at=[at(q) for q in item["columns"]["at"]])
             item["facades"] = [place(k) for k in item.get("facades", [])]
-        given["door_spots"] = [place(d) for d in job["doors"]]
+        given["door_spots"], given["stair_doors"] = ([place(d) for d in job[k]] for k in ("doors", "stair_doors"))
         mesh, facts = site.build(local(shape), cells, job["level"], job["below"], surface(job["ground"], middle), job["use"],
                                  [local(g) for g in job["near"]], *(local(g) if g else None for g in (job["road"], job["highway"])),
                                  spec, LIBRARY, RULES, passages, job["wall"], areas, job["known"], on_top, job["outside"], job["floors"], given)
@@ -652,7 +652,12 @@ def run(s):
     if not len(ground):
         sys.exit("wallroofer: no ground points in the selected area; check --grnd-class")
     ground_tree = cKDTree(ground[:, :2])
-    listed = listed_stairs(s, ground, ground_tree, source.geometry.values, source.crs)
+    houses = dict(zip(names, source.geometry.values)) | dict(zip(ids, shapes))              # those that are drawn, with the outlines they get
+    houses = {i: g for i, g in houses.items() if i not in {i for i, spec in zip(ids, specs) if spec.get("leave_out")}}
+    listed = listed_stairs(s, ground, ground_tree, list(houses.values()), source.crs)
+    at_stairs = {}
+    for house, door in stairs.doors(listed[0], list(houses.values())):
+        at_stairs.setdefault(list(houses)[house], []).append(door)
     classes = [""] * len(shapes)
     if s.get("use_source"):
         classes = use_classes(shapes, read_layer(s["use_source"], source.crs), s["use_attribute"])
@@ -717,7 +722,7 @@ def run(s):
             points=points if specs[n].get("roofs") else None, level=levels[n][0], below=levels[n][1],
             ground=around(shape, ground, ground_tree), use=classes[n], near=near + ([halls[n]] if halls[n] is not None else []),
             road=nearby(roads, road_tree, shape), highway=nearby(highways, highway_tree, shape), wall=walls.get(n, (None,))[0],
-            known=known[chosen[n]], outside=outside[n], floors=floors[chosen[n]], doors=spots.get(ids[n], []))))
+            known=known[chosen[n]], outside=outside[n], floors=floors[chosen[n]], doors=spots.get(ids[n], []), stair_doors=at_stairs.get(ids[n], []))))
     if s["jobs"] > 1 and len(work) > 8:
         with ProcessPoolExecutor(s["jobs"], initializer=start_worker, initargs=(library.dir,)) as pool:
             made = list(pool.map(build_job, [job for _, job in work], chunksize=4))

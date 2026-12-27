@@ -279,7 +279,7 @@ def run(s):
     network.crossings()
     flights = stairs.read(s["stairs_source"], crs) if s.get("stairs_source") else ([], [])
     tree = cKDTree(points[:, :2])
-    stairs.finish(stairs.settle(flights[0], points, tree), points, tree, prints)
+    stairs.finish(stairs.settle(flights[0], points, tree), points, tree, prints, room=True)
     network.rise(points, flights[0])
     network.fields()
     lots = find_lots(s, photo, network, library, built, specs, crs)

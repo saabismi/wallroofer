@@ -468,3 +468,33 @@ def test_an_open_platform_has_a_railing_but_not_at_the_wall():
         rail = np.concatenate(tubes[name, stairs.RAIL])
         assert rail[..., 2].max() == pytest.approx(6.6 + stairs.SAFE + stairs.RADIUS, abs=0.01)
         assert ((rail[..., 0].min(1) < middle) & (rail[..., 0].max(1) > middle)).any() == crossing
+
+
+def test_the_railing_follows_the_edge_of_the_platform():
+    walls = dict(open=(), ahead=[shapely.box(0, 25, 30, 35)], left=[shapely.box(0, 10, 6, 35)], right=[shapely.box(13, 10, 30, 35)])
+    for name, houses in walls.items():
+        s = finished(houses=houses)
+        p = s.platforms[0]
+        corners = shapely.get_coordinates(p.area)[:-1]
+        for turn in range(len(corners)):                           # wherever the outline begins
+            p.area, lines = shapely.Polygon(np.roll(corners, turn, 0)), []
+            make = stairs.Builder(lambda *_: None, lambda at: np.full(len(at), 5.0))
+            make.rail = lambda line, kind, **_: lines.append(line[:, :2])
+            make.deck(s, p)
+            rails = shapely.union_all([shapely.LineString(q) for q in lines])
+            assert shapely.hausdorff_distance(shapely.union(rails, p.area.boundary), p.area.boundary, 0.1) < 1.5 * stairs.INSET, name
+            assert rails.intersection(p.edge.buffer(0.2)).length < 0.5, name           # the way up is open
+            closed = shapely.union_all([p.edge.buffer(0.15), *(h.buffer(0.15) for h in houses)])
+            assert p.area.boundary.difference(closed).difference(rails.buffer(0.15)).length < 0.05, name
+            assert len(lines) == (1 if name == "open" else 2), name
+
+
+def test_a_door_where_stairs_meet_a_wall():
+    ahead_of, beside = shapely.box(0, 25, 30, 35), shapely.box(12, 10, 30, 35)
+    for house in (ahead_of, beside):
+        (number, door), = stairs.doors([finished(houses=[house])], [house])
+        assert number == 0 and door["level"] == pytest.approx(6.6) and house.exterior.distance(shapely.Point(door["at"])) < 0.01
+    close = shapely.box(0, 23.5, 30, 35)                           # the top step itself is at the wall
+    s = finished(platform="none")
+    assert [d["at"] for _, d in stairs.doors([s], [close])] == [pytest.approx([10, 23.5])]
+    assert not stairs.doors([finished()], [shapely.box(0, 35, 30, 45)])

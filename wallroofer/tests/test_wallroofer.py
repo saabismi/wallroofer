@@ -1413,3 +1413,18 @@ def test_door_spots_from_a_base_map(tmp_path):
     path = [np.array([(4, -9), (4, -0.1)]), np.array([(6, -9), (6, -0.1)])]
     ends = door_spots.path_ends(path, [wall], shapely.STRtree([wall]))
     assert [(i, round(p.x, 1)) for i, p in ends] == [(0, 5.0)]
+
+
+def test_a_door_at_the_top_of_outdoor_stairs(area):
+    houses = gpd.read_file(next(area.glob("*.gpkg")))
+    x0, y0, x1, y1 = houses.geometry[0].bounds
+    x = (x0 + x1) / 2
+    across = lambda y, z: [(x - 1, y, z), (x + 1, y, z)]
+    line = shapely.MultiLineString([across(y0 - 5, 10.0), across(y0 - 2, 11.6)])
+    gpd.GeoDataFrame([dict(id="a", keep="yes", kind="stairs", builder="path")], geometry=[line], crs=houses.crs).to_file(area / "stairs.geojson", driver="GeoJSON")
+    run(area, "--stairs-source", str(area / "stairs.geojson"))
+    report = json.loads((area / "out/report.json").read_text(encoding="utf-8"))
+    found = [o for b in (report["buildings"] if isinstance(report, dict) else report) for p in b.get("parts", []) for o in p["features"] if o.get("source") == "stairs"]
+    assert len(found) == 1 and found[0]["level"] == pytest.approx(11.6, abs=0.02)
+    assert found[0]["at"] == [pytest.approx(x, abs=0.1), pytest.approx(y0, abs=0.05)]
+    assert found[0]["ground"] == pytest.approx(found[0]["z0"], abs=0.011)                 # so it has no steps of its own
