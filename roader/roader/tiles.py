@@ -1,4 +1,5 @@
 """Builds one tile: the ground with everything on it, and the bridges over it."""
+import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 
@@ -8,6 +9,8 @@ from scipy.spatial import cKDTree
 
 from . import bays, heights, islands, marks, refine, second, shapes, stairs
 from .mesh import Mesh, Surface
+
+log = logging.getLogger("roader")
 
 TERRAIN = 1.5           # metres between terrain points
 UNDER = 0.35            # metres that ground stays below a bridge
@@ -24,7 +27,7 @@ TAPER = 2.0             # metres over which ground beside a raised sidewalk come
 class Plan:
     """Areas of the whole region, one geometry per kind and surface. Made once, used by all tiles."""
 
-    def __init__(self, roads, lots, detail=None, flights=((), ())):
+    def __init__(self, roads, lots, detail=None, flights=((), ()), only=None):
         self.roads = roads
         self.stairs, self.stone_walls = flights
         self.stair_tree, self.wall_tree = (shapely.STRtree([f.area for f in fs]) for fs in flights)
@@ -60,6 +63,7 @@ class Plan:
         added, self.crossings = second.halves(roads, detail, self.crossings, lanes) if detail else (shapely.Polygon(), [])
         self.other_halves(added, lots)
         self.from_photo(roads, lots, places)
+        log.info("islands and the curves of junctions found")
         # round the corners of junctions
         lanes = shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[:2] == ("main", "lane")]))
         walks = shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[:2] == ("main", "walk")]))
@@ -105,12 +109,14 @@ class Plan:
         if detail:
             lanes = shapes.polygons(self.zone("main", "lane").union(self.zone("low", "lane")))
             self.marks, self.mark_rows = marks.paint(roads, detail, lanes, self.islands, self.one_way, self.crossings)
+            log.info("crossings and lane markings found")
             areas = shapely.get_parts(self.lots.get("asphalt", shapely.Polygon()))
             taken = shapely.union_all([self.zone("main", "lane", "walk"), self.zone("low", "lane", "walk", "foot"), self.decks])
             wide = [shapes.polygons(g.buffer(ROW_OUT)) for g in areas]
             covered = roads.photo.covered.astype("f4")
             with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
-                rows = list(pool.map(lambda g: bays.find(roads.photo, detail, g, shapes.around(taken, g), covered), wide))
+                rows = list(pool.map(lambda g: bays.find(roads.photo, detail, g, shapes.around(taken, g), covered) if only is None or only.intersects(g) else [], wide))
+            log.info("lines between parking spots found on %d of %d parking areas", sum(map(bool, rows)), len(areas))
             for spots in self.fitted(areas, rows, taken):
                 self.marks += [("marking_white", "main", p) for p in spots]
                 self.mark_rows.append(("parking spots", "photo", 0.7, shapely.union_all(spots)))

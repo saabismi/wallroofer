@@ -1,6 +1,8 @@
 """Lines between parking spots, read from a sharp photo: thin pale lines side by side at the width of a car."""
 import numpy as np
 import shapely
+from rasterio import features
+from rasterio.transform import Affine
 from scipy import ndimage
 
 from . import shapes
@@ -48,17 +50,29 @@ class View:
     def place(self, u, v):
         return self.origin + (np.asarray(u) * CELL + self.u0)[..., None] * self.right + (np.asarray(v) * ALONG + self.v0)[..., None] * self.ahead
 
+    def inside(self, area):
+        """Where the places lie inside an area: (rows and columns, mask), only around it."""
+        xy = shapely.get_coordinates(area) - self.origin
+        c, r = (xy @ self.right - self.u0) / CELL, (xy @ self.ahead - self.v0) / ALONG
+        r0, r1, c0, c1 = max(int(r.min()), 0), min(int(r.max()) + 2, self.shape[0]), max(int(c.min()), 0), min(int(c.max()) + 2, self.shape[1])
+        if r1 <= r0 or c1 <= c0:
+            return np.s_[0:0, 0:0], np.zeros((0, 0), bool)
+        x, y = self.right / CELL, self.ahead / ALONG
+        at = shapely.transform(area, lambda p: np.column_stack(((p - self.origin) @ x - self.u0 / CELL, (p - self.origin) @ y - self.v0 / ALONG)))
+        return np.s_[r0:r1, c0:c1], features.rasterize([at], (r1 - r0, c1 - c0), transform=Affine.translation(c0 - 0.5, r0 - 0.5)).astype(bool)
+
     def groups(self, free):
         """How well seven lines at a regular distance fit around each place, and which distance and slant fits best."""
-        line = np.where(free, self.line, -1).astype("f4")
+        line = np.where(free, self.line, -1).astype("f4") + 1                    # outside the lot there is nothing: 0
+        half = -0.5 * line
         self.fit, self.kind = np.full(self.shape, -9, "f4"), np.zeros(self.shape, "u1")
         for n, (spot, slant) in enumerate(self.kinds):
-            total = np.zeros(self.shape, "f4")
+            total = np.full(self.shape, -4, "f4")                                # seven lines less six times half the ground between
             for k in range(-3, 4):
                 du, dv = k * spot / CELL, k * spot * slant / ALONG
-                total += moved(line, du, dv)
+                add(total, line, du, dv)
                 if k < 3:
-                    total -= 0.5 * moved(line, du + spot / 2 / CELL, dv + spot / 2 * slant / ALONG)
+                    add(total, half, du + spot / 2 / CELL, dv + spot / 2 * slant / ALONG)
             better = total > self.fit * 7
             self.fit[better], self.kind[better] = total[better] / 7, n
         self.fit[~free] = -9
@@ -72,14 +86,12 @@ class View:
         return float(self.fit.flat[at]), at % self.shape[1], at // self.shape[1], spot / CELL, spot * slant / ALONG
 
 
-def moved(a, du, dv):
-    """The array shifted so that each place holds the value `du` columns and `dv` rows further on."""
-    out = np.full_like(a, -1)
+def add(total, a, du, dv):
+    """Add to each place the value of `a` that lies `du` columns and `dv` rows further on."""
     du, dv = int(round(du)), int(round(dv))
     h, w = a.shape
     if abs(du) < w and abs(dv) < h:
-        out[max(0, -dv):h - max(0, dv), max(0, -du):w - max(0, du)] = a[max(0, dv):h - max(0, -dv), max(0, du):w - max(0, -du)]
-    return out
+        total[max(0, -dv):h - max(0, dv), max(0, -du):w - max(0, du)] += a[max(0, dv):h - max(0, -dv), max(0, du):w - max(0, -du)]
 
 
 def follow(view, free, hidden, u, v, du, dv):
@@ -183,20 +195,29 @@ def find(photo, detail, lot, taken, covered=None):
     if room.is_empty:
         return []
     covered = photo.covered.astype("f4") if covered is None else covered
-    shapely.prepare(room)
     views = []
     for view in (View(detail, layer, lot, angle) for angle in range(0, 180, TURN)):
         at = view.place(*np.meshgrid(np.arange(view.shape[1]), np.arange(view.shape[0])))
-        free = shapely.contains_xy(room, at[..., 0], at[..., 1])
+        free = np.zeros(view.shape, bool)
+        where, mask = view.inside(room)
+        free[where] = mask
         hidden = (photo.sample(photo.shade, at) > 0.5) | (photo.sample(covered, at) > 0.5)
         view.line[hidden] = 0                                               # nothing is read from the shade, but rows go on through it
         view.groups(free)
         view.fit[hidden] = -9
-        if view.fit.max() >= SEED:
-            views.append((view, free, hidden, at))
+        view.closed, view.top = [], view.fit.max()                        # areas that are taken since, and the best fit
+        if view.top >= SEED:
+            views.append((view, free, hidden))
     out, used, angles = [], shapely.Polygon(), []           # one list of lines for each row
     for _ in range(80 if views else 0):
-        view, free, hidden, _ = max(views, key=lambda v: v[0].fit.max())
+        while True:                                                        # a view is brought up to date only when it seems to be the best
+            view, free, hidden = max(views, key=lambda v: v[0].top)
+            if not view.closed:
+                break
+            for areas, layer_of, value in zip(zip(*view.closed), (view.fit, free), (-9, False)):
+                where, mask = view.inside(shapely.union_all(areas))
+                layer_of[where][mask] = value
+            view.closed, view.top = [], view.fit.max()
         value, u, v, du, dv = view.best()
         if value < SEED:
             break
@@ -228,12 +249,6 @@ def find(photo, detail, lot, taken, covered=None):
             used = used.union(area)
             angles.append(view.angle)
         near = area.buffer(1.0) if good else area                          # a row needs room to drive in and out, so no other begins right beside it
-        shapely.prepare(area)
-        shapely.prepare(near)
-        for other, on, _, at in views:
-            x0, y0, x1, y1 = near.bounds
-            k = np.nonzero((at[..., 0] >= x0) & (at[..., 0] <= x1) & (at[..., 1] >= y0) & (at[..., 1] <= y1))
-            xy = at[k]
-            other.fit[tuple(v[shapely.contains_xy(near, xy)] for v in k)] = -9
-            on[tuple(v[shapely.contains_xy(area, xy)] for v in k)] = False
+        for other, *_ in views:
+            other.closed.append((near, area))
     return [row for row in out if len(row) >= LEAST]

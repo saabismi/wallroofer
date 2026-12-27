@@ -114,9 +114,9 @@ def driveways(photo, houses, pieces, streets, foot, built):
         return []
     shapely.prepare(streets)
     shapely.prepare(foot)
-    far = [g for g in houses if g.area > HOUSE and not g.dwithin(streets, REACHED) and not g.dwithin(foot, DOOR)]
+    far = [g for g in houses if g.area > HOUSE and not streets.dwithin(g, REACHED) and not foot.dwithin(g, DOOR)]
     far = [shapely.Polygon(g.exterior).buffer(2.5, join_style="mitre") for g in far]
-    far += [g for g in pieces if g.area > 2 * AREA and not g.dwithin(streets, 1.5) and not g.dwithin(foot, 1.5)]
+    far += [g for g in pieces if g.area > 2 * AREA and not streets.dwithin(g, 1.5) and not foot.dwithin(g, 1.5)]
     ways = Ways(photo, streets, foot, built)
     far = [g for h in far for g in shapely.get_parts(shapes.polygons(h)) if g.area > 1]
     waiting = {n: ways.to(g)[1] for n, g in enumerate(far)}                   # the nearest first; the next houses go on from its driveway
@@ -151,6 +151,7 @@ def find(photo, houses, plan, built, drawn=None, leave=None):
     roofs = shapely.union_all(shapely.buffer(houses, 0.3, join_style="mitre"))
     leave = shapely.Polygon() if leave is None else leave
     built = built | photo.paint(leave.buffer(1.0))
+    houses = [g for g in houses if g.intersects(shapely.box(*photo.bounds))]
     by_hand = []
     if drawn is not None:
         for g, surface in zip(drawn.geometry, drawn["surface"]):
