@@ -10,6 +10,7 @@ autumn = "testdata/leafless_2008.tif"                                          #
 building-source = "previews/2026-12-25_larger_area/footprints_2004.gpkg"
 map-source = ["../../Aineistoa/Paikkatietoa/mtk_maasto_2026_tapiola.gpkg", "../../Aineistoa/Paikkatietoa/mtk_hydrografia.gpkg"]
 sea-source = "testdata/meri_2009.gpkg"                                         # the same outline as roader's
+stairs-source = "roader/examples/larger_area_stairs.geojson"                  # nothing grows on the stairs
 terrain-tiles = "../Godot_projects/tapio-ota-viewer/tiles_roader"              # plants stand on this ground
 features = ["landcoverer/examples/otaniemi_features.geojson", "landcoverer/examples/tapiola_keilaniemi_features.geojson"] # sports fields, flower beds, piers; edit it in QGIS
 scans = "../Godot_projects/tapio-ota-viewer/tiles/models.json"                 # plants under these are hidden with the scan

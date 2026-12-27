@@ -95,6 +95,24 @@ def measure(chain, photo, usual, widest, blind, prior=PULL):
     return Edges(outer, outer.copy(), seen, shift)
 
 
+def narrowest(chain, photo, k, widest, least=3.0, window=3):
+    """The narrowest place of a stretch where the photo shows both edges: metres to the right (negative) and left of the line, or None."""
+    across = np.arange(-widest.max() - 1, widest.max() + 1 + OFFSET / 2, OFFSET) if len(k) else np.zeros(0)
+    if len(k) < window:
+        return None
+    at = chain.xy[k][:, None] + chain.side[k][:, None] * across[None, :, None]
+    hard = uniform_filter1d(photo.sample(photo.hard, at), window, axis=0, mode="nearest")
+    hidden = photo.sample(photo.shade, at) > 0.5
+    found = []
+    for row, dark in zip(hard > 0, hidden):
+        spans = [(a, b) for a, b in runs(row) if across[a] < 1.5 and across[b - 1] > -1.5 and a > 0 and b < len(row) and not dark[[a - 1, b]].any()]
+        found += [(across[a] - OFFSET / 2, across[b - 1] + OFFSET / 2) for a, b in spans if (b - a) * OFFSET >= least]
+    if len(found) < window:
+        return None
+    found.sort(key=lambda s: s[1] - s[0])
+    return tuple(np.median(found[:max(window, len(found) // 4)], 0))
+
+
 WALK = (1.4, 4.2)       # metres, narrowest and widest sidewalk
 USUAL_WALK = 2.5
 PALER = 7               # how much paler than the lane a sidewalk must look, of 255

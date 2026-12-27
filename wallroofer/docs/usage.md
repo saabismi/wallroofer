@@ -79,6 +79,7 @@ wallroofer -c wallroofer/examples/otaniemi_dense.toml output_dense
 | `--use-source` | recommended | Building use class. Use the building polygons of the Finnish Topographic Database (MTK), attribute `LUOKKA` |
 | `--year-attribute`, `--purpose-attribute` | automatic with Espoo's footprints | Year of completion and purpose code of each building, from the footprint file. They choose doors of the right period. Default: `VALMISTUNUTYYYYMMDD` and `KAYTTOTARKOITUS_KOODI`, if the file has them |
 | `--road-source` | optional | Entrances face a nearby road. Highways are ignored |
+| `--stairs-source` | optional | The list of [outdoor stairs](#outdoor-stairs). wallroofer draws those that touch a building |
 | `--manifest` and `--map-origin` | for tapio-ota-viewer | The viewer's tile grid and terrain. The map origin is `crs x` and `crs y` of the Blender scene |
 | `--scans` | optional | The viewer's `tiles/models.json`. Buildings that are at least half inside a scan go into a file of their own, `swap_<scan>_buildings.gltf`, which the viewer hides while the scan shows |
 | `--own-model` | optional | Your own model or scan and its control points, see [below](#your-own-model-instead-of-a-generated-building) |
@@ -119,6 +120,7 @@ roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>
 | `parking-source` (MTK autoliikennealue) | recommended | Where a parking area is. The photo gives its shape |
 | `polygon-source` (footprints) | recommended | Roofs are not taken for paved yards |
 | `sea-source` (MTK meri) | optional | The ground under the sea is flat, 1.5 m below zero, with a 4 m bank along the shore. Tiles on open sea are made too |
+| `stairs-source` | optional | The list of [outdoor stairs](#outdoor-stairs) and retaining walls. The ground is shaped to all of them, and those on paths are drawn |
 | `tree-source` and `tree-class` | optional | A treetop over a road is not taken for a grass island |
 
 The whole photo is studied on every run, so that a road looks the same in every tile. That takes about half a minute for Otaniemi. Each tile then takes a few seconds.
@@ -142,6 +144,7 @@ landcoverer [options] -c <config-file> <output-directory>
 | `autumn` | optional | A colour map made from photos taken after the leaves fell. It tells dead reeds from open water, and evergreen trees better than `infrared` alone. `autumn-sun` is the direction and height of the sun in those photos, in degrees; it is used to find shadows |
 | `map-source` | recommended | MTK files: parks, meadows, fields, bare rock, sand, lakes. The class numbers decide, so any year works |
 | `sea-source` | optional | The sea as areas. Use the same file as in roader |
+| `stairs-source` | optional | The same list as in roader. Nothing grows on the stairs |
 | `features` | optional | Sports fields, flower beds and other things [drawn on the map](#draw-things-on-the-map) |
 | `scans` | optional | The viewer's `models.json`: plants under a scan go to files of their own and hide with it |
 
@@ -186,6 +189,7 @@ The finished examples for Otaniemi are [wallroofer/examples/otaniemi.toml](../ex
 | Building use (MTK buildings) | `use-source` | | |
 | Parking areas (MTK autoliikennealue) | | `parking-source` | |
 | Sea areas (MTK meri) | | `sea-source` | `sea-source` |
+| Outdoor stairs and retaining walls (GeoJSON) | `stairs-source` | `stairs-source` | `stairs-source` |
 | Parks, meadows, rock, lakes (MTK) | | | `map-source` |
 | False colour photo without leaves | | | `infrared` |
 | Colour photo from late autumn, as a map | | | `autumn` |
@@ -216,6 +220,7 @@ Use the same coordinate system in all files. ETRS-TM35FIN (EPSG:3067) is the saf
 polygon-source = "my_area/footprints.gpkg"          # required: building outlines
 use-source = "my_area/mtk_buildings.gpkg"           # recommended: what each building is used for
 road-source = "my_area/mtk_roads.gpkg"              # entrances face a nearby road
+# stairs-source = "my_area/stairs.geojson"          # stairs that touch a building; the same file as in roader.toml
 # scans = "../viewer/tiles/models.json"             # the viewer hides the buildings under these scans
 
 # use-attribute = "LUOKKA"                          # the attribute with the use class
@@ -255,6 +260,7 @@ parking-source = "my_area/mtk_parking.gpkg"         # where parking areas are; t
 polygon-source = "my_area/footprints.gpkg"          # so that roofs are not taken for paved yards
 
 # sea-source = "my_area/mtk_sea.gpkg"               # makes the ground under the sea flat
+# stairs-source = "my_area/stairs.geojson"          # outdoor stairs and retaining walls; see "Outdoor stairs"
 # tree-source = "my_area/points.laz"                # so that a treetop over a road is not taken for a grass island
 # tree-class = [3, 4, 5]                            # point classes of trees
 # road-class = "LUOKKA"                             # the attribute with the MTK road class
@@ -287,6 +293,7 @@ building-source = "my_area/footprints.gpkg"         # nothing grows inside these
 # autumn-sun = [164, 12.5]                          # direction and height of the sun in the autumn photo, degrees
 # map-source = ["my_area/mtk_terrain.gpkg", "my_area/mtk_water.gpkg"]   # parks, meadows, fields, rock, sand, lakes
 # sea-source = "my_area/mtk_sea.gpkg"               # the same file as in roader.toml
+# stairs-source = "my_area/stairs.geojson"          # nothing grows on these; the same file as in roader.toml
 # features = "my_area/features.geojson"             # sports fields, flower beds, piers; one file or a list; see "Draw things on the map"
 # scans = "../viewer/tiles/models.json"             # plants under these are hidden with the scan
 # viewer-species = "../viewer/tiles/species"        # the viewer's own plant models
@@ -588,7 +595,28 @@ Everything is in [roader/roader/data](../../roader/roader/data):
 |---|---|
 | `styles/*.json` | One file for each kind of road. `classes` lists the MTK classes that use it. Copy a file to add a style |
 | `textures/materials.json` | The size of each texture in metres, and the file (paved, unpaved or structures) it goes to |
-| `textures/human/` | Your textures. A PNG with the same name as one in `textures/generated/` replaces it, for example `granite_red.png` |
+| `textures/human/` | Your textures. A PNG with the same name as one in `textures/generated/` replaces it, for example `granite_salmon.png` |
+
+### Outdoor stairs
+
+All three programs read one list of stairs, the file that `stairs-source` names. [larger_area_stairs.geojson](../../roader/examples/larger_area_stairs.geojson) is an example. Its positions, widths and heights come from the base map of the City of Espoo (CC BY 4.0). Open it in QGIS, change it, and run the tiles again.
+
+A staircase is one feature made of lines that lie across it, from the bottom to the top. Two lines are enough: the foot of the lowest step and the edge of the top. The programs make the steps between them.
+
+| Attribute | Meaning |
+|---|---|
+| `id` | Any name |
+| `kind` | `stairs`, or `wall` for a retaining wall, which is a line along its top edge |
+| `keep` | Only `yes` is built. `check` marks stairs that the photos could not confirm; change it to `yes` to build them |
+| `builder` | `building`: wallroofer draws it. `path`: roader draws it |
+| `handrail` | `auto`, `none`, `left`, `right`, `both` or `middle`, looking up the stairs |
+| `step` | Height of one step in metres; default 0.16 |
+| `ground` | `shape`: the ground is fitted under the stairs. `leave`: the stairs stand free, for example up to a balcony. `auto`: decided from the point cloud |
+| `material` | `concrete`, or another material that the program has |
+| `flights` | Number of lines in each flight, for example `2,2`. A level landing is made between flights. Leave it empty for one flight |
+| `bottom`, `top` | Heights in metres, for lines that have none of their own |
+
+With `auto`, stairs of up to four steps have no handrail, longer ones have one on one side, those over 3 m wide on both sides and those over 8 m wide in the middle. An open side of free-standing stairs gets a full railing, and a handrail beside a high retaining wall is fixed to the wall.
 
 ### A forest area
 

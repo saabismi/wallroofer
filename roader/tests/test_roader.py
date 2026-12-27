@@ -1,5 +1,6 @@
 """Small made-up landscape: a street over a path, a side street and a paved yard."""
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import geopandas as gpd
@@ -9,7 +10,8 @@ import pytest
 import rasterio
 import shapely
 
-from roader import cli, gltf, islands, marks, network, refine, second, shapes
+from roader import bays, cli, gltf, islands, marks, network, paths, photo, refine, second, shapes, stairs
+from roader.mesh import Mesh
 
 SIZE, X0, Y0 = 300, 1000.0, 2000.0
 
@@ -268,3 +270,156 @@ def test_the_other_half_of_a_divided_street_is_found(tmp_path):
     added, found = second.halves(SimpleNamespace(chains=[road], photo=look), marks.Detail([tmp_path / "photo.tif"]), [crossing], lanes)
     assert added.intersection(shapely.box(20, 37, 80, 43)).area > 0.9 * 360
     assert len(found) == 2 and found[0].parts[0][:2] == pytest.approx((7, 13), abs=1)
+
+
+def test_lines_between_parking_spots(tmp_path):
+    n = 300
+    gx, gy = np.meshgrid((np.arange(n) + 0.5) / 5, 60 - (np.arange(n) + 0.5) / 5)
+    grey = 120 + np.random.default_rng(2).normal(0, 3, (n, n))
+    grey[(np.abs(gy - 20) < 2.5) & (np.abs((gx - 11.05) % 2.5) < 0.2) & (gx > 10) & (gx < 50)] = 170
+    grey[(np.abs(gy - 20) < 2.5) & (np.abs(gx - 26) < 2.2)] = 60                                  # a parked car hides two of them
+    with rasterio.open(tmp_path / "photo.tif", "w", driver="GTiff", width=n, height=n, count=1, dtype="uint8", crs="EPSG:3067",
+                       transform=rasterio.transform.from_origin(0, 60, 0.2, 0.2)) as f:
+        f.write(np.clip(grey, 0, 255).astype("u1"), 1)
+    clear = SimpleNamespace(shade=0, covered=np.zeros(1), sample=lambda layer, at: np.zeros(at.shape[:-1]))
+    found = bays.find(clear, marks.Detail([tmp_path / "photo.tif"]), shapely.box(5, 12, 55, 50), shapely.Polygon())
+    x = np.sort([g.centroid.x for g in found])
+    assert 15 <= len(x) <= 17 and np.allclose(np.diff(x), 2.5, atol=0.45) and all(abs(g.centroid.y - 20) < 2.5 for g in found)
+    assert not bays.find(clear, marks.Detail([tmp_path / "photo.tif"]), shapely.box(5, 26, 55, 55), shapely.Polygon())
+
+
+def lawn(tmp_path, *drawn):
+    """A photo of a lawn of 80 x 80 m with asphalt in the given shapes."""
+    with rasterio.open(tmp_path / "lawn.tif", "w", driver="GTiff", width=400, height=400, count=3, dtype="uint8", crs="EPSG:3067",
+                       transform=rasterio.transform.from_origin(0, 80, 0.2, 0.2)) as f:
+        f.write(np.zeros((3, 400, 400), "u1"))
+    p = photo.Photo(tmp_path / "lawn.tif")
+    paved = p.paint(shapely.union_all(drawn))
+    p.hard, p.green = np.where(paved, 0.9, -0.9).astype("f4"), np.where(paved, 0.03, 0.18).astype("f4")
+    p.dark, p.shade = np.zeros_like(paved), np.zeros(paved.shape, "f4")
+    return p
+
+
+def test_a_path_across_a_lawn_is_found(tmp_path):
+    left, right = shapely.LineString([(10, 0), (10, 80)]), shapely.LineString([(70, 0), (70, 80)])
+    path = shapely.LineString([(10, 20), (70, 60)])
+    p = lawn(tmp_path, *(g.buffer(1.2) for g in (left, right, path)), shapely.LineString([(30, 5), (40, 5)]).buffer(1))      # and a worn patch
+    none = np.zeros(p.hard.shape, bool)
+    new, cuts = paths.find(p, np.array([left, right]), none, none)
+    assert len(new) == 1 and new[0].hausdorff_distance(path) < 1.5 and set(cuts) == {0, 1}
+    pieces = paths.cut(left, cuts[0])
+    assert len(pieces) == 2 and pieces[0].touches(pieces[1]) and new[0].touches(pieces[0])
+
+
+def test_a_grass_strip_parts_a_lot_from_the_road(tmp_path):
+    road, lot = shapely.box(0, 0, 80, 8), shapely.box(10, 10.4, 70, 40)
+    p = lawn(tmp_path, road, lot)
+    found = shapes.parking(p, road, road, np.zeros(p.hard.shape, bool), lot)
+    assert len(found) == 1 and found[0][0].area > 0.9 * lot.area and found[0][0].distance(road) > 1.2
+
+
+def test_a_building_of_a_later_scan_is_no_roof():
+    ground = np.ones((100, 100), bool)
+    ground[60:90, 60:90] = False
+    late, old = np.zeros((100, 100), bool), np.zeros((100, 100), bool)
+    late[10:40, 10:40], old[60:90, 60:90] = True, True
+    found = shapes.roofs(np.zeros((100, 100), bool), late | old, ground)
+    assert found[65:85, 65:85].all() and not found[:45, :45].any()
+
+
+def flight(x, y, low, high, run, width=2.0, way=(0.0, 1.0)):
+    """Two cross lines of a staircase that goes up from (x, y)."""
+    way = np.array(way)
+    side = np.array((-way[1], way[0])) * width / 2
+    foot, top = np.array((x, y)), np.array((x, y)) + way * run
+    return [[(*(p + side), z), (*(p - side), z)] for p, z in ((foot, low), (top, high))]
+
+
+def stair_list(file, *rows):
+    """A list of stairs in a file: rows of (attributes, lines)."""
+    gpd.GeoDataFrame([facts for facts, _ in rows], geometry=[shapely.MultiLineString(lines) for _, lines in rows], crs="EPSG:3067").to_file(file, driver="GeoJSON")
+    return file
+
+
+def built(s, level=0.0, walls=()):
+    """Triangles of a staircase over flat ground, by material."""
+    mesh = Mesh()
+    stairs.Builder(mesh.add, lambda at: np.full(len(at), level), walls).staircase(s)
+    return {k: np.concatenate([p[0] for p in v]).reshape(-1, 3, 3) for k, v in mesh.parts.items()}
+
+
+def test_steps_have_the_usual_height():
+    s = stairs.Stairs("a", [np.array(flight(10, 20, 5.0, 6.6, 3.0))], handrail="none", ground="shape")
+    t = built(s, 5.0)["concrete"]
+    normal = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    treads = np.unique(t[normal[:, 2] > 1e-6][..., 2].round(3))
+    assert np.allclose(treads, 5 + 0.16 * np.arange(1, 11)) and set(built(s, 5.0)) == {"concrete"}
+    # the ground under the stairs touches no step
+    at = np.column_stack((np.full(60, 10.0), np.linspace(20.01, 22.99, 60)))
+    over = 5 + 0.16 * (np.floor((at[:, 1] - 20) / (3 / 9)) + 1)
+    assert (stairs.lowest(s.bed, at) < over - 0.001).all()
+
+
+def test_lines_can_be_drawn_in_any_direction():
+    lines = np.array(flight(10, 20, 5.0, 6.6, 3.0))
+    for given in (lines[::-1], lines[:, ::-1], lines[::-1, ::-1]):
+        assert np.allclose(stairs.Stairs("a", [given]).flights[0], lines)
+
+
+def test_handrails_are_round_and_follow_the_rule():
+    make = lambda width=2.0, high=6.6, **kw: stairs.Stairs("a", [np.array(flight(10, 20, 5.0, high, 3.0, width))], **{"ground": "shape", **kw})
+    sides = lambda s: stairs.Builder(None, lambda at: np.full(len(at), 5.0)).choose(s, s.flights[0], len(stairs.steps(s.flights[0])[0]), np.ptp(s.flights[0][0, :, 0]))
+    assert sides(make(high=5.5)) == {} and sides(make()) == {"right": "hand"}
+    assert sides(make(4.0)) == {"left": "hand", "right": "hand"} and sides(make(10.0)) == {"middle": "hand"}
+    assert sides(make(ground="leave")) == {"left": "safe", "right": "safe"} and sides(make(handrail="left")) == {"left": "hand"}
+    mesh = Mesh()
+    stairs.Builder(mesh.add, None).tube([(0, 0, 0), (0, 5, 3)])
+    p = np.concatenate([q[0] for q in mesh.parts[stairs.RAIL]])
+    along = np.array((0, 5, 3)) / np.hypot(5, 3)
+    away = np.linalg.norm(p - np.outer(p @ along, along), axis=1)
+    assert np.allclose(away[away > 0.001], stairs.RADIUS) and len(np.unique(p[np.abs(p @ along) < 1e-6].round(5), axis=0)) == 9
+
+
+def test_two_flights_get_a_landing():
+    s = stairs.Stairs("a", [np.array(flight(10, 20, 5.0, 6.0, 2.0)), np.array(flight(10, 23.5, 6.0, 7.0, 2.0))])
+    assert len(s.landings) == 1 and s.area.area == pytest.approx(2 * (2 + 1.5 + 2 + stairs.LIP), abs=0.05)
+    assert s.height(np.array([(10.0, 22.7), (30.0, 22.7)]))[0] == pytest.approx(6.0) and np.isnan(s.height(np.array([(30.0, 22.7)]))[0])
+
+
+def test_the_list_of_stairs_is_read(tmp_path, caplog):
+    lines, flat = flight(10, 20, 5.0, 6.6, 3.0), [[p[:2] for p in line] for line in flight(30, 20, 0, 0, 3.0)]
+    file = stair_list(tmp_path / "a.geojson", (dict(id="kept", keep="yes", kind="stairs"), lines), (dict(id="unsure", keep="check", kind="stairs"), lines),
+                      (dict(id="wrong", keep="yes", kind="stairs", handrail="wooden"), lines), (dict(id="wall", keep="yes", kind="wall"), [[(0, 0, 3), (5, 0, 3)]]))
+    steps, slabs = stairs.read(file)
+    assert [s.id for s in steps] == ["kept"] and [w.id for w in slabs] == ["wall"] and "wrong" in caplog.text
+    steps, _ = stairs.read(stair_list(tmp_path / "b.geojson", (dict(id="drawn", bottom=5.0, top=6.6), flat)))
+    assert steps[0].flights[0][:, 0, 2].tolist() == [5.0, 6.6]
+
+
+def test_wallroofer_has_the_same_stairs():
+    ours = Path(stairs.__file__)
+    theirs = ours.parents[2] / "wallroofer" / "wallroofer" / "stairs.py"
+    if not theirs.exists():
+        pytest.skip("wallroofer is not in the folder beside roader")
+    assert ours.read_text(encoding="utf-8") == theirs.read_text(encoding="utf-8")
+
+
+def test_the_ground_fits_the_stairs_of_the_list(place, tmp_path):
+    ground = lambda x, y: 10 + 0.02 * (x - X0) + 0.8 * np.sin(y / 15)
+    x, y = X0 + 130, Y0 + 120
+    low = float(ground(x, y))
+    path, house = flight(x, y, low, low + 1.6, 4.0), flight(x + 12, y, low, low + 1.6, 4.0)
+    file = stair_list(tmp_path / "stairs.geojson", (dict(id="path", keep="yes", kind="stairs", builder="path", ground="shape"), path),
+                      (dict(id="house", keep="yes", kind="stairs", builder="building", ground="shape"), house),
+                      (dict(id="wall", keep="yes", kind="wall", builder="path"), [[(x - 20, y, low + 1.2), (x - 10, y, low + 1.2)]]))
+    result = go(place, tmp_path / "out", "--no-marks", "--tile", "0_0", "--stairs-source", str(file))
+    assert result["0_0"]["above"] == 0
+    folder = tmp_path / "out/tiles"
+    drawn, land = vertices(folder, "t00_00_structures"), vertices(folder, "t00_00_terrain")
+    near = lambda p, a: p[(np.abs(p[:, 0] - a) < 1.2) & (p[:, 1] > y - 0.1) & (p[:, 1] < y + 4.4)]
+    assert near(drawn, x)[:, 2].max() > low + 1.6 and not len(near(drawn, x + 12))         # wallroofer draws the other one
+    for a in (x, x + 12):
+        under = land[(np.abs(land[:, 0] - a) < 0.9) & (np.abs(land[:, 1] - y - 2) < 1.7)]
+        slope = low + 1.6 * (under[:, 1] - y) / 4
+        assert len(near(land, a)) > 3 and (under[:, 2] < slope + 0.01).all()
+    assert len(drawn[(np.abs(drawn[:, 0] - x + 15) < 6) & (np.abs(drawn[:, 1] - y) < 0.2) & (np.abs(drawn[:, 2] - low - 1.2) < 0.01)])

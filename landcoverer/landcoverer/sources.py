@@ -73,6 +73,23 @@ def shapes(path, bounds, crs=3067):
     return g[~shapely.is_empty(g)]
 
 
+def stairs(path, bounds):
+    """Ground covered by the staircases and retaining walls of a list that are marked with keep = yes."""
+    if not path:
+        return np.empty(0, object)
+    g = gpd.read_file(path, bbox=tuple(bounds)).to_crs(3067)
+    out = []
+    for row in g[g.geometry.notna()].itertuples(index=False):
+        if str(getattr(row, "keep", "yes")).lower() != "yes":
+            continue
+        lines = shapely.get_parts(shapely.force_2d(row.geometry))
+        if getattr(row, "kind", "stairs") == "wall":
+            out += list(shapely.buffer(lines, 0.5))
+        else:                                        # each line lies across the stairs, so two of them enclose a part of a flight
+            out += [shapely.convex_hull(shapely.multilinestrings([a, b])).buffer(0.5) for a, b in zip(lines[:-1], lines[1:])]
+    return np.array(out, object)
+
+
 def terrain_map(paths, bounds):
     """{kind: areas} from MTK files, whatever the year of the file."""
     out = {k: [] for k in MTK}

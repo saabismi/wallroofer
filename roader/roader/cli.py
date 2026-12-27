@@ -15,7 +15,7 @@ import pandas as pd
 import shapely
 from scipy.spatial import cKDTree
 
-from . import __version__, gltf, heights, marks, qgis, roads, shapes, stairs, tiles
+from . import __version__, gltf, heights, marks, paths, qgis, roads, shapes, stairs, tiles
 from .library import Library
 from .photo import Photo
 
@@ -41,6 +41,7 @@ def parser():
     g.add_argument("--tree-class", type=int, action="append", help="LAS class of trees; default 3, 4 and 5")
     g.add_argument("--detail-source", action="append", help="sharp photo (pixels of 0.3 m or less) for crossings and lane markings, a file or a folder with its map sheets; can be repeated, the best first; "
                    "default: the orthophoto, if it is sharp enough")
+    g.add_argument("--no-new-paths", action="store_true", default=None, help="only the paths of the map, none that are found in the photo")
     g.add_argument("--no-marks", action="store_true", default=None, help="leave out zebra crossings and lane markings")
     g.add_argument("--stairs-source", help="list of outdoor stairs and retaining walls; the ground is shaped to all of them, those with builder = path are drawn")
     g.add_argument("--sea-source", help="sea areas; the ground under them is made flat")
@@ -258,18 +259,20 @@ def run(s):
     specs = roads.read_specs(out / "roads")
     network = roads.Roads(lines, classes, levels, names, library, photo, points, specs)
     known = [gpd.read_file(s["parking_source"]).to_crs(crs).union_all()] if s.get("parking_source") else []
-    built = photo.paint(buildings)
-    r, c = (np.round(v).astype(int) for v in photo.pixels(cloud[s["bld_class"]][:, :2]))
-    ok = (r >= 0) & (r < built.shape[0]) & (c >= 0) & (c < built.shape[1])
-    hit = np.zeros_like(built)
-    hit[r[ok], c[ok]] = True
-    built |= shapes.grown(hit, 1.0)
+    ground = photo.dots(points[:, :2])
+    built = shapes.roofs(photo.paint(buildings), photo.dots(cloud[s["bld_class"]][:, :2]), ground)
     network.learn(built, photo.paint(shapely.union_all(known)) if known else np.zeros_like(built))
-    r, c = (np.round(v).astype(int) for v in photo.pixels(points[:, :2]))
-    ok = (r >= 0) & (r < built.shape[0]) & (c >= 0) & (c < built.shape[1])
-    hit = np.zeros_like(built)
-    hit[r[ok], c[ok]] = True
-    photo.rule_out(built, ~shapes.grown(hit, NO_GROUND))
+    photo.rule_out(built, ~shapes.grown(ground, NO_GROUND))
+    trees = np.zeros_like(built)
+    if s.get("tree_source"):
+        found = read_points(s["tree_source"], set(np.atleast_1d(s["tree_class"]).tolist()), photo.bounds)
+        trees = shapes.grown(photo.dots(np.vstack(list(found.values()))[:, :2]), 1.4)
+    if not s.get("no_new_paths"):
+        more = paths.added(network, photo, photo.paint(shapely.union_all(known)) if known else np.zeros_like(built), built, trees)
+        if more:
+            log.info("%d paths found in the photo that the map leaves out", sum(n.startswith(paths.MARK) for n in more[3]))
+            lines, classes, levels, names = more
+            network = roads.Roads(lines, classes, levels, names, library, photo, points, specs)
     network.measure()
     network.surfaces()
     log.info("road edges measured (%.0f s)", time.time() - started)
@@ -281,10 +284,7 @@ def run(s):
     lots = find_lots(s, photo, network, library, built, specs, crs)
     log.info("%d parking areas and yards, %d bridges (%.0f s)", len(lots), len(network.bridges), time.time() - started)
     if s.get("tree_source"):
-        trees = read_points(s["tree_source"], set(np.atleast_1d(s["tree_class"]).tolist()), photo.bounds)
-        r, c = (np.round(v).astype(int) for v in photo.pixels(np.vstack(list(trees.values()))[:, :2]))
-        photo.covered[np.clip(r, 0, built.shape[0] - 1), np.clip(c, 0, built.shape[1] - 1)] = True
-        photo.covered = shapes.grown(photo.covered, 1.4)
+        photo.covered = trees | photo.covered
     detail = None if s.get("no_marks") else marks.Detail(np.atleast_1d(s.get("detail_source") or s["orthophoto"]).tolist())
     if detail and not detail.sharp():
         log.warning("the photo is too coarse for crossings and lane markings: give one with pixels of %.1f m or less as --detail-source", marks.PIXEL)

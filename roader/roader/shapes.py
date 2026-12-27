@@ -9,6 +9,9 @@ from .photo import STEP
 ROUND = 5.0             # metres, corner radius where roads meet
 SLIVER = 0.3            # metres; anything narrower than twice this is dropped
 LOT_AREA = 150          # square metres of the smallest parking area found from the photo alone
+LEAF = 0.09             # greenness of grass and leaves, at least
+STRIP_AREA = 15         # square metres of a strip of grass that stays; less than that may be a green car
+UNDER = 1.5             # metres to the next ground point, for ground that was measured before a building was there
 LOT_WIDTH = 2.8         # metres; half the width a parking area has everywhere
 
 
@@ -99,6 +102,31 @@ def shrunk(mask, r):
     return ndimage.distance_transform_edt(mask) * STEP > r
 
 
+def roofs(known, points, ground):
+    """Mask of the buildings: the known footprints, and roofs in the point cloud outside them.
+
+    `ground`: where the cloud has ground points. A roof with ground under it comes from a later scan than the ground, so
+    the building is newer than the footprints and the photo, and doesn't count.
+    """
+    more = grown(points, 1.0) & ~known
+    label, count = ndimage.label(more)
+    if not count:
+        return known
+    under = np.bincount(label.ravel(), shrunk(grown(ground, UNDER), UNDER).ravel(), minlength=count + 1) / np.bincount(label.ravel(), minlength=count + 1)
+    real = under < 0.5
+    real[0] = False
+    return known | real[label]
+
+
+def hedges(photo, built):
+    """Grass and hedges that are clearly visible, also narrow strips of them: they part a parking area from a road, or its rows."""
+    green = (photo.hard < -0.3) & (photo.green > LEAF) & ~photo.dark & ~built
+    label, count = ndimage.label(green)
+    green = (np.bincount(label.ravel(), minlength=count + 1) * photo.pixel.prod() > STRIP_AREA)[label] & green
+    g = [shapely.Polygon(v["coordinates"][0], v["coordinates"][1:]) for v, _ in features.shapes(green.astype("u1"), green, transform=photo.transform)]
+    return polygons(shapely.union_all(shapely.buffer(shapely.simplify(shapely.buffer(g, 0.8), 1.0), -0.8))) if g else shapely.Polygon()
+
+
 def parking(photo, roads, lanes, built, known):
     """Parking areas and paved yards: open hard surfaces beside a road. Returns a list of (polygon, facts).
 
@@ -108,7 +136,9 @@ def parking(photo, roads, lanes, built, known):
     seen = photo.hard > 0.1
     guess = photo.paint(known.buffer(-1)) & (photo.dark | (photo.hard > -0.3)) & ~seen         # tree shadow inside a mapped area
     open_ground = (seen | guess) & ~built
-    closed = shrunk(grown(open_ground, 1.6), 1.6) & ~built                               # cars and their shadows
+    strips = hedges(photo, built)
+    planted = photo.paint(strips)
+    closed = shrunk(grown(open_ground, 1.6), 1.6) & ~built & ~planted                    # cars and their shadows
     free = closed & ~road
     free = grown(shrunk(free, LOT_WIDTH), LOT_WIDTH) & free
     label, count = ndimage.label(free)
@@ -130,6 +160,7 @@ def parking(photo, roads, lanes, built, known):
         # close the narrow gap that is left between the area and the road
         near = around(roads, p.buffer(5))
         p = polygons(p.union(near.intersection(p.buffer(4))).buffer(1.5).buffer(-1.5).intersection(p.buffer(3)).difference(near))
+        p = polygons(p.difference(around(strips, p)))
         r0, r1, c0, c1 = window(photo, traced)
         block = (label[r0:r1, c0:c1] == k)
         visible = float(seen[r0:r1, c0:c1][block].mean())

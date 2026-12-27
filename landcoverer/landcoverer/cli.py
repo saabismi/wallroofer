@@ -20,7 +20,7 @@ from .tiles import Tiles, ground_map, save_picture
 
 log = logging.getLogger("landcoverer")
 USAGE = "landcoverer [options] -c <config-file> <output-directory>"
-FILES = ("pointcloud", "orthophoto", "infrared", "autumn", "building_source", "sea_source", "terrain_tiles", "scans", "viewer_species", "manifest", "library")
+FILES = ("pointcloud", "orthophoto", "infrared", "autumn", "building_source", "sea_source", "stairs_source", "terrain_tiles", "scans", "viewer_species", "manifest", "library")
 DEFAULTS = dict(grnd_class=2, veg_class=[3, 4, 5], low_class=[1], plants="instanced", format="gltf", water_level=0.5, forest_density=1.0, undergrowth=1.0, reeds=1.0, meadow=1.0,
                 viewer_path="res://tiles/species/", autumn_sun=[164, 12.5])
 NEEDED = ("pointcloud", "orthophoto", "terrain_tiles", "manifest", "map_origin", "output_directory")
@@ -40,6 +40,7 @@ def parser():
     g.add_argument("--building-source", help="building footprints")
     g.add_argument("--map-source", nargs="+", help="MTK files: parks, meadows, rock, fields")
     g.add_argument("--sea-source", help="the sea as areas")
+    g.add_argument("--stairs-source", help="list of outdoor stairs and retaining walls, the same file as in roader; nothing grows on them")
     g.add_argument("--terrain-tiles", help="roader's tiles folder; plants stand on its ground")
     g.add_argument("--features", nargs="+", help="GeoJSON files with sports fields, flower beds, piers and so on")
     g.add_argument("--scans", help="the viewer's models.json; plants under a scan are kept apart so that the viewer can hide them")
@@ -124,7 +125,8 @@ def run(s):
     sea = sources.shapes(s.get("sea_source"), raster.bounds)
     log.info("photos and maps read %s", clock())
 
-    survey = Survey(raster.bounds, points, photo, infrared, buildings, terrain.paved(raster), maps, sea, base, s["veg_class"], s["low_class"], autumn, s["autumn_sun"])
+    paved = terrain.paved(raster) | raster.paint(sources.stairs(s.get("stairs_source"), raster.bounds))
+    survey = Survey(raster.bounds, points, photo, infrared, buildings, paved, maps, sea, base, s["veg_class"], s["low_class"], autumn, s["autumn_sun"])
     del points
     areas = Areas(survey, out / "areas")
     planter = Planter(survey, areas, features, s["water_level"], s)

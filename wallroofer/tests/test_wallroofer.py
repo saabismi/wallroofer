@@ -1212,3 +1212,20 @@ def test_photo_looks_keep_roofs_and_hand_edits():
     read = {"id": "a", "style": None, "overrides": roof, "source": "roof material: orthophoto"}
     assert photo_looks.merge(read, look)["overrides"] == {**roof, "parts.0.wall": "brick_red"}
     assert photo_looks.merge({"id": "a", "style": None, "overrides": {"parts.0.wall": "brick_white"}}, look) is None
+
+
+def test_stairs_beside_a_building_are_drawn(area):
+    across = lambda x, y, z: [(x - 1, y, z), (x + 1, y, z)]
+    rows = [dict(id=i, keep=keep, kind="stairs", builder=builder) for i, keep, builder in (("a", "yes", "building"), ("b", "yes", "path"), ("c", "check", "building"))]
+    lines = [shapely.MultiLineString([across(x, -6, 10.0), across(x, -3, 11.6)]) for x in (5, 15, 25)]
+    gpd.GeoDataFrame(rows, geometry=lines, crs=3067).to_file(area / "stairs.geojson", driver="GeoJSON")
+    run(area)
+    before, = (json.loads(f.read_text(encoding="utf-8")) for f in (area / "out/tiles").glob("*_buildings.gltf"))
+    run(area, "--stairs-source", str(area / "stairs.geojson"))
+    tiles = [json.loads(f.read_text(encoding="utf-8")) for f in (area / "out/tiles").glob("*_buildings.gltf")]
+    after = next(d for d in tiles if "railing_light" in {m["name"] for m in d["materials"]})
+    names = [{m["name"] for m in d["materials"]} for d in (before, after)]
+    assert "railing_light" not in names[0] and {"railing_light", "concrete"} <= names[1]
+    p = after["meshes"][0]["primitives"][[m["name"] for m in after["materials"]].index("concrete")]
+    box_ = after["accessors"][p["attributes"]["POSITION"]]
+    assert box_["max"][0] - box_["min"][0] == pytest.approx(2, abs=0.01) and box_["max"][1] == pytest.approx(11.6, abs=0.01)

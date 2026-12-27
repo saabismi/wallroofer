@@ -103,7 +103,9 @@ roader makes roads, sidewalks, kerbs, parking areas, bridges and the terrain. Th
 
 8. **Terrain.** The road areas are cut out of the terrain, and the terrain shares its edge points with them. It can't come through the road, and there is no gap. With sea areas, the ground under the sea is flat, 1.5 m below zero.
 
-9. **Write the tiles.** The photo is studied for the whole area on every run, so a road looks the same on both sides of a tile border.
+9. **Stairs.** The list of outdoor stairs gives the position, the width and the heights of the bottom and the top. roader makes the steps, landings, retaining walls and handrails of the stairs on paths. The ground is shaped to all stairs of the list, also to those that wallroofer draws beside buildings, and a footpath that runs up stairs follows them. At a retaining wall the ground steps inside the wall.
+
+10. **Write the tiles.** The photo is studied for the whole area on every run, so a road looks the same on both sides of a tile border.
 
 ### What roader measures and guesses
 
@@ -120,6 +122,7 @@ roader makes roads, sidewalks, kerbs, parking areas, bridges and the terrain. Th
 - Paved traffic islands look like the road and are not found, only grass ones.
 - Parking areas under trees or in deep shadow come out too small.
 - The photo and the point cloud can be from different years. Something that was demolished in between can come out as a paved yard.
+- The number of steps comes from the height of the stairs and a usual step of 16 cm, not from a count. Handrails follow a rule.
 - There are no road markings or zebra crossings yet.
 
 ## landcoverer step by step
@@ -178,6 +181,7 @@ wallroofer is a separate Python program in the [wallroofer](..) folder. It does 
 | `parking.py` | Parking garages with an open top deck |
 | `domes.py` | Domes |
 | `doors.py` | Doors of the right period |
+| `stairs.py` | Outdoor stairs. The same file as in roader |
 | `extras.py` | Chimneys, canopies and other things added by hand |
 | `geometry.py` | Geometry of windows, balconies and other details |
 | `georef.py` | Placing your own models with control points, and fitting them to the terrain |
@@ -201,6 +205,7 @@ roader is in the [roader](../../roader) folder.
 | `roads.py` | Widths, surfaces, sidewalks, heights and crossings of all roads |
 | `shapes.py` | Areas of lanes, sidewalks, kerbs and parking |
 | `heights.py` | Heights of roads and ground |
+| `stairs.py` | Outdoor stairs, retaining walls and handrails. wallroofer has the same file, and a test checks that the two are equal |
 | `tiles.py`, `mesh.py`, `gltf.py` | Building and writing a tile |
 | `qgis.py` | The report |
 | `data/` | Styles and textures |

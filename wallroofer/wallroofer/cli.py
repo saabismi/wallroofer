@@ -477,7 +477,7 @@ def append(total, mesh):
 
 
 def outdoor_stairs(s, grid, wanted, ground, tree, library, crs):
-    """Stairs and retaining walls of the list that touch buildings: (tile, mesh) for the tiles that are built."""
+    """Stairs and retaining walls of the list that touch buildings: (tile, mesh)."""
     if not s.get("stairs_source"):
         return
     steps, slabs = stairs.read(s["stairs_source"], crs)
@@ -486,7 +486,7 @@ def outdoor_stairs(s, grid, wanted, ground, tree, library, crs):
     number = 0
     for f in steps + slabs:
         key = grid.key(f.area)
-        if f.builder != "building" or key not in wanted:
+        if f.builder != "building" or key not in wanted and (s.get("tile") or s.get("box")):      # a tile can have stairs and no building
             continue
         if f.material not in library.materials:
             log.warning("stairs %s: there is no material %s; concrete is used", f.id, f.material)

@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import shapely
 
-from landcoverer import gltf, tiles
+from landcoverer import gltf, sources, tiles
 from landcoverer.features import Features, Flat, markings
 from landcoverer.grid import Grid, Raster
 from landcoverer.library import Library
@@ -277,3 +277,15 @@ def test_autumn_photo_tells_reeds_from_water():
     before, after = make(), make(autumn=(autumn, seen))
     assert before.reeds[40:60, 20:50].mean() > 0.9
     assert after.reeds[40:60, 63:77].all() and not after.reeds[40:60, 20:50].any() and after.open_water[40:60, 20:50].all()
+
+
+def test_nothing_grows_on_stairs(tmp_path):
+    f = tmp_path / "stairs.geojson"
+    line = lambda y: [[X + 10, Y + y, 1], [X + 14, Y + y, 1]]
+    rows = [dict(type="Feature", properties=dict(kind=kind, keep=keep), geometry=dict(type="MultiLineString", coordinates=lines))
+            for kind, keep, lines in (("stairs", "yes", [line(10), line(16)]), ("stairs", "check", [line(40), line(46)]), ("wall", "yes", [line(60)]))]
+    f.write_text(json.dumps(dict(type="FeatureCollection", crs=dict(type="name", properties=dict(name="urn:ogc:def:crs:EPSG::3067")), features=rows)))
+    r = Raster((X, Y, X + 150, Y + 150), 1.0)
+    on = r.paint(sources.stairs(f, r.bounds))
+    assert r.at(on, np.array([(X + 12, Y + 13), (X + 12, Y + 43), (X + 12, Y + 60), (X + 30, Y + 13)]), False).tolist() == [True, False, True, False]
+    assert not len(sources.stairs(None, r.bounds))

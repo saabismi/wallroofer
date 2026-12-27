@@ -1,9 +1,12 @@
 """Builds one tile: the ground with everything on it, and the bridges over it."""
+import os
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import shapely
 from scipy.spatial import cKDTree
 
-from . import heights, islands, marks, refine, second, shapes, stairs
+from . import bays, heights, islands, marks, refine, second, shapes, stairs
 from .mesh import Mesh, Surface
 
 TERRAIN = 1.5           # metres between terrain points
@@ -98,6 +101,13 @@ class Plan:
         if detail:
             lanes = shapes.polygons(self.zone("main", "lane").union(self.zone("low", "lane")))
             self.marks, self.mark_rows = marks.paint(roads, detail, lanes, self.islands, self.one_way, self.crossings)
+            areas = shapely.get_parts(self.lots.get("asphalt", shapely.Polygon()))
+            with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+                rows = list(pool.map(lambda g: bays.find(roads.photo, detail, g, lanes), areas))
+            for spots in rows:
+                if spots:
+                    self.marks += [("marking_white", "main", p) for p in spots]
+                    self.mark_rows.append(("parking spots", "photo", 0.7, shapely.union_all(spots)))
         self.mark_tree = shapely.STRtree([g for _, _, g in self.marks])
 
     def other_halves(self, added, lots):
@@ -146,6 +156,11 @@ class Plan:
         self.parts[biggest] = shapes.polygons(self.parts[biggest].union(self.extra))
         for k in mains:
             self.parts[k] = shapes.opened(self.parts[k].difference(self.islands))
+        lanes = gather("lane")
+        curves = refine.curves(roads.photo, lanes, shapely.union_all([rest, lifted, self.islands]), nodes)
+        for p in shapely.get_parts(curves):
+            k = min(mains, key=lambda k: self.parts[k].distance(p))
+            self.parts[k] = shapes.polygons(self.parts[k].union(p.buffer(0.02)).difference(self.islands))
 
     def bridge(self, b):
         c = self.roads.chains[b["chain"]]

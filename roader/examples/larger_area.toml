@@ -10,6 +10,7 @@ detail-source = "previews/2026-12-25_larger_area/orthophoto_2005_sharp"      # a
 road-source = "previews/2026-12-25_larger_area/roads_2009.gpkg"
 parking-source = "previews/2026-12-25_larger_area/parking_2009.gpkg"
 polygon-source = "previews/2026-12-25_larger_area/footprints_2004.gpkg"
+stairs-source = "roader/examples/larger_area_stairs.geojson"            # outdoor stairs and retaining walls; edit it in QGIS
 sea-source = "previews/2026-12-25_larger_area/sea_2009.gpkg"
 tree-source = "previews/2026-12-25_larger_area/points_2008.laz"
 tree-class = [3]
