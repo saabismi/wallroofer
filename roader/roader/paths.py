@@ -1,4 +1,6 @@
 """Footpaths that the map leaves out: narrow hard strips across grass in the photo, joined to the roads and paths of the map."""
+import heapq
+
 import numpy as np
 import shapely
 from scipy import ndimage
@@ -71,25 +73,45 @@ def branches(thin):
 
 def pruned(lines, least):
     """Without short spurs, and with lines joined where only two of them are left at a fork."""
-    lines = [list(v) for v in lines]
-    while True:
-        ends = {}
-        for n, v in enumerate(lines):
-            for e in (0, -1):
-                ends.setdefault(v[e], []).append(n)
-        spur = min((n for n, v in enumerate(lines) if len(v) * STEP < least and any(len(ends[v[e]]) == 1 for e in (0, -1)) and any(len(ends[v[e]]) > 1 for e in (0, -1))),
-                   key=lambda n: len(lines[n]), default=None)
-        if spur is not None:
-            lines.pop(spur)
+    lines, ends = {n: list(v) for n, v in enumerate(lines)}, {}
+    for n, v in lines.items():
+        for e in (0, -1):
+            ends.setdefault(v[e], []).append(n)
+    short = [(len(v), n) for n, v in lines.items() if len(v) * STEP < least]
+    heapq.heapify(short)
+    pairs, fresh = list(ends), len(lines)
+
+    def out(n):
+        v = lines.pop(n)
+        for e in (0, -1):
+            ends[v[e]].remove(n)
+        return v
+
+    while short or pairs:
+        if short:
+            _, n = heapq.heappop(short)
+            count = [len(ends[lines[n][e]]) for e in (0, -1)] if n in lines else [1, 1]
+            if min(count) == 1 and max(count) > 1:
+                v = out(n)
+                for p in (v[0], v[-1]):                       # what met it there may be a spur or half of a pair now
+                    pairs.append(p)
+                    for m in ends[p]:
+                        if len(lines[m]) * STEP < least:
+                            heapq.heappush(short, (len(lines[m]), m))
             continue
-        pair = next(((p, v) for p, v in ends.items() if len(v) == 2 and v[0] != v[1]), None)
-        if pair is None:
-            return lines
-        p, (a, b) = pair
-        first, second = lines[a], lines[b]
+        p = pairs.pop()
+        if len(ends[p]) != 2 or ends[p][0] == ends[p][1]:
+            continue
+        first, second = (out(n) for n in list(ends[p]))
         first = first if first[-1] == p else first[::-1]
         second = second if second[0] == p else second[::-1]
-        lines = [v for n, v in enumerate(lines) if n not in (a, b)] + [first + second[1:]]
+        v = lines[fresh] = first + second[1:]
+        for e in (0, -1):
+            ends[v[e]].append(fresh)
+        if len(v) * STEP < least:
+            heapq.heappush(short, (len(v), fresh))
+        fresh += 1
+    return list(lines.values())
 
 
 def find(photo, lines, avoid, roofs, trees=None):
