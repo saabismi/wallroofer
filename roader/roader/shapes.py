@@ -1,20 +1,28 @@
 """From edges to the areas of lanes, sidewalks, kerbs, footpaths and parking areas."""
+import os
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import shapely
-from affine import Affine
 from rasterio import features
-from scipy import ndimage
+from scipy import ndimage, sparse
+from scipy.sparse.csgraph import dijkstra
 
 from .photo import STEP
 
+ROWS = 1024             # rows of the photo worked on at a time
 ROUND = 5.0             # metres, corner radius where roads meet
 SLIVER = 0.3            # metres; anything narrower than twice this is dropped
 LOT_AREA = 150          # square metres of the smallest parking area found from the photo alone
 LEAF = 0.09             # greenness of grass and leaves, at least
 STRIP_AREA = 15         # square metres of a strip of grass that stays; less than that may be a green car
 UNDER = 1.5             # metres to the next ground point, for ground that was measured before a building was there
-BLOCK, MARGIN = 500, 30  # pixels; the photo is traced in squares of this size, with a margin
+EVEN = 1.6              # metres; teeth and notches of a lot's outline up to twice this wide are evened out
+DRIVE = 2.4             # metres; half the width of a drive between a lot and its road
+FARTHEST = 90           # metres of the longest such drive
+CELL = 1.2              # metres between the places among which its way is searched
 LOT_WIDTH = 2.8         # metres; half the width a parking area has everywhere
+BESIDE_LOT = 12.0       # metres around wide paved areas where grass strips are looked for
 
 
 def polygons(g):
@@ -96,12 +104,26 @@ def disc(r):
     return np.hypot(x, y) * STEP <= r
 
 
+def nearer(mask, r):
+    """Places within `r` metres of the mask. Worked out in strips side by side, which is much faster for a large area."""
+    margin, h = int(r / STEP) + 2, len(mask)
+    def strip(top):
+        a = max(0, top - margin)
+        part = mask[a:top + ROWS + margin]
+        near = ndimage.distance_transform_edt(~part) * STEP <= r if part.any() else np.zeros(part.shape, bool)
+        return near[top - a:top - a + ROWS]
+    if h <= ROWS:
+        return strip(0)
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        return np.concatenate(list(pool.map(strip, range(0, h, ROWS))))
+
+
 def grown(mask, r):
-    return ndimage.distance_transform_edt(~mask) * STEP <= r
+    return nearer(mask, r)
 
 
 def shrunk(mask, r):
-    return ndimage.distance_transform_edt(mask) * STEP > r
+    return ~nearer(~mask, r)
 
 
 def roofs(known, points, ground):
@@ -120,34 +142,72 @@ def roofs(known, points, ground):
     return known | real[label]
 
 
-def hedges(photo, built, places=None):
+def hedges(photo, built, near):
     """Grass and hedges that are clearly visible, also narrow strips of them: they part a parking area from a road, or its rows.
 
-    A list of polygons, cut along the squares in which the photo is traced. Squares without any of `places` (a mask) are left out.
+    `near`: mask of the places that matter; the rest of the lawns and woods is left out, which saves minutes on a large area.
     """
-    green = (photo.hard < -0.3) & (photo.green > LEAF) & ~photo.dark & ~built
+    green = (photo.hard < -0.3) & (photo.green > LEAF) & ~photo.dark & ~built & near
     label, count = ndimage.label(green)
     green = (np.bincount(label.ravel(), minlength=count + 1) * photo.pixel.prod() > STRIP_AREA)[label] & green
-    (h, w), out = green.shape, []
-    for r in range(0, h, BLOCK):                          # in blocks: all the woods of a town are one shape, which takes minutes
-        for c in range(0, w, BLOCK):
-            top, left = max(0, r - MARGIN), max(0, c - MARGIN)
-            part = np.s_[top:r + BLOCK + MARGIN, left:c + BLOCK + MARGIN]
-            if places is not None and not places[part].any():
-                continue
-            cut = green[part]
-            place = photo.transform * Affine.translation(left, top)
-            g = [shapely.Polygon(v["coordinates"][0], v["coordinates"][1:]) for v, _ in features.shapes(cut.astype("u1"), cut, transform=place)]
-            if g:
-                here = shapely.box(*sorted_box(photo.transform * (c, r), photo.transform * (min(c + BLOCK, w), min(r + BLOCK, h))))
-                whole = shapely.union_all(shapely.make_valid(shapely.buffer(shapely.simplify(shapely.buffer(g, 0.8, quad_segs=2), 1.0), -0.8, quad_segs=2)))
-                out += [p for p in shapely.get_parts(whole.intersection(here)) if p.geom_type == "Polygon" and p.area > 0.01]
-    return out
+    return traced(photo, green, 1.6)
 
 
-def sorted_box(a, b):
-    """Bounds of the rectangle between two corners."""
-    return min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])
+def traced(photo, mask, r):
+    """The areas of a mask as polygons with smooth outlines; gaps narrower than 2 r close."""
+    g = [shapely.Polygon(v["coordinates"][0], v["coordinates"][1:]) for v, _ in features.shapes(mask.astype("u1"), mask, transform=photo.transform)]
+    if not g:
+        return shapely.Polygon()
+    wide = shapely.union_all(shapely.buffer(shapely.simplify(np.array(g), STEP), r, quad_segs=3))
+    return polygons(shapely.union_all(shapely.buffer(shapely.simplify(shapely.get_parts(wide), 1.0), -r, quad_segs=3)))
+
+
+def tidy(p, r=EVEN):
+    """An outline as someone would draw it: no teeth or notches, only a few corners, and no small holes."""
+    q = polygons(p.buffer(-r).buffer(2 * r).buffer(-r))
+    parts = [shapely.Polygon(g.exterior, [h for h in g.interiors if shapely.Polygon(h).area > 25]) for g in shapely.get_parts(q)]
+    return polygons(shapely.simplify(shapely.union_all(parts), 0.7)) if parts else q
+
+
+def drive(photo, lot, lanes, built, others):
+    """The way from a lot to the nearest road, over what looks most like asphalt. Returns (area, share of grass on it), or None.
+
+    `others`: paths and further lots, which a drive may cross.
+    """
+    place = lot.buffer(FARTHEST)
+    x0, y0, x1, y1 = place.bounds
+    nx, ny = int((x1 - x0) / CELL) + 1, int((y1 - y0) / CELL) + 1
+    x, y = np.meshgrid(x0 + CELL * np.arange(nx), y0 + CELL * np.arange(ny))
+    at = np.stack((x, y), -1)
+    hard = photo.sample(photo.hard, at)
+    unseen = (photo.sample(photo.shade, at) > 0.5) | (photo.sample(photo.covered.astype("f4"), at) > 0.5)
+    here = lambda g: (shapely.prepare(g), shapely.contains_xy(g, x, y))[1]
+    cost = np.where(unseen, 2.5, np.where(hard > 0.1, 1.0, 9.0))
+    cost[here(around(others, place))] = 1.2
+    cost[photo.sample(built.astype("f4"), at) > 0.3] = 60.0
+    road, own = here(around(lanes, place)), here(lot)
+    cost[own] = 0.3
+    if not road.any() or not own.any():
+        return None
+    number, edges = np.arange(nx * ny).reshape(ny, nx), []
+    for a, b, size in ((np.s_[:, :-1], np.s_[:, 1:], 1), (np.s_[:-1], np.s_[1:], 1), (np.s_[:-1, :-1], np.s_[1:, 1:], 2**0.5), (np.s_[:-1, 1:], np.s_[1:, :-1], 2**0.5)):
+        edges.append((number[a].ravel(), number[b].ravel(), size * (cost[a] + cost[b]).ravel() / 2))
+    i, j, w = (np.concatenate(v) for v in zip(*edges))
+    graph = sparse.csr_matrix((w, (i, j)), (nx * ny, nx * ny))
+    far, back, _ = dijkstra(graph, directed=False, indices=number[own], min_only=True, return_predecessors=True)
+    end = number[road][np.argmin(far[number[road]])]
+    if not np.isfinite(far[end]):
+        return None
+    way = [end]
+    while back[way[-1]] >= 0:
+        way.append(back[way[-1]])
+    xy = np.column_stack((x.ravel()[way], y.ravel()[way]))
+    grass = float((cost.ravel()[way] > 5).mean())
+    if len(xy) > 4:
+        smooth = ndimage.gaussian_filter1d(xy, 3, axis=0, mode="nearest")
+        xy = np.vstack((xy[:1], smooth[2:-2], xy[-1:]))
+    line = shapely.LineString(xy if len(xy) > 1 else np.vstack((xy, xy + 0.1)))
+    return line.buffer(DRIVE), grass
 
 
 def parking(photo, roads, lanes, built, known):
@@ -159,10 +219,9 @@ def parking(photo, roads, lanes, built, known):
     seen = photo.hard > 0.1
     guess = photo.paint(known.buffer(-1)) & (photo.dark | (photo.hard > -0.3)) & ~seen         # tree shadow inside a mapped area
     open_ground = (seen | guess) & ~built
-    wide = open_ground & ~road
-    strips = hedges(photo, built, shrunk(grown(wide, 1.6), LOT_WIDTH + 1.0))
-    beds = shapely.STRtree(strips)
-    planted = photo.paint(shapely.multipolygons(strips))
+    wide = shrunk(open_ground, LOT_WIDTH)
+    strips = photo.strips = hedges(photo, built, grown(wide, LOT_WIDTH + BESIDE_LOT))
+    planted = photo.paint(strips)
     closed = shrunk(grown(open_ground, 1.6), 1.6) & ~built & ~planted                    # cars and their shadows
     free = closed & ~road
     free = grown(shrunk(free, LOT_WIDTH), LOT_WIDTH) & free
@@ -172,32 +231,62 @@ def parking(photo, roads, lanes, built, known):
     beside = np.bincount(label.ravel(), grown(lane, 3.5).ravel(), minlength=count + 1) > 4 / STEP
     keep = (area > LOT_AREA) & (beside | (share > 0.3 * area))
     keep[0] = False
-    out = []
-    for g, k in features.shapes(np.where(keep[label], label, 0).astype("i4"), keep[label], transform=photo.transform):
-        k = int(k)
+
+    def one(found):
+        g, k = found[0], int(found[1])
         p = shapely.Polygon(g["coordinates"][0], [r for r in g["coordinates"][1:] if shapely.Polygon(r).area > 40])
         traced = p
         if share[k] < 0.3 * area[k]:                     # without a map area, only the simple main shape is believable
             p = max(shapely.get_parts(polygons(p.buffer(-4).buffer(4))), key=lambda q: q.area, default=shapely.Polygon())
             if p.area < LOT_AREA:
-                continue
-        p = squared(p.simplify(STEP))
+                return []
+        p = squared(tidy(p).simplify(STEP)) if not tidy(p).is_empty else p
         # close the narrow gap that is left between the area and the road
         near = around(roads, p.buffer(5))
         p = polygons(p.union(near.intersection(p.buffer(4))).buffer(1.5).buffer(-1.5).intersection(p.buffer(3)).difference(near))
-        p = polygons(p.difference(shapely.union_all([strips[i] for i in beds.query(p)])))
+        p = polygons(p.difference(around(strips, p)))
         r0, r1, c0, c1 = window(photo, traced)
         block = (label[r0:r1, c0:c1] == k)
         visible = float(seen[r0:r1, c0:c1][block].mean())
-        for q in shapely.get_parts(opened(p, 1.5)):
-            if q.area > 0.6 * LOT_AREA:
-                out.append((q, dict(mapped=float(share[k] / area[k]), visible=visible)))
+        p = tidy(p, 1.0)
+        p = polygons(p.union(p.buffer(0.6).intersection(near.buffer(0.6))).buffer(-0.4).buffer(0.4).difference(near).difference(around(strips, p)))       # no slit along the road
+        return [(q, dict(mapped=float(share[k] / area[k]), visible=visible)) for q in shapely.get_parts(opened(p, 1.0)) if q.area > 0.6 * LOT_AREA]
+
+    areas = features.shapes(np.where(keep[label], label, 0).astype("i4"), keep[label], transform=photo.transform)
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        out = [v for found in pool.map(one, areas) for v in found]
+    return reached(photo, out, roads, lanes, built)
+
+
+def reached(photo, lots, roads, lanes, built):
+    """The lots that cars can drive to: those apart from the road get a drive, or are left out if nothing says that they are lots."""
+    shapes, facts = [g for g, _ in lots], [f for _, f in lots]
+    linked = [g.dwithin(lanes, 0.3) and g.buffer(0.3).intersection(around(lanes, g.buffer(1))).area > 0.3 * 2.5 for g in shapes]
+    while not all(linked):                                         # a lot may also be reached through another one
+        grown = False
+        for i, g in enumerate(shapes):
+            if not linked[i] and any(linked[j] and g.dwithin(shapes[j], 0.3) for j in range(len(shapes)) if j != i):
+                linked[i] = grown = True
+        if not grown:
+            break
+    out = [(g, f) for g, f, on in zip(shapes, facts, linked) if on]
+    apart = sorted(((g, f) for g, f, on in zip(shapes, facts, linked) if not on), key=lambda v: v[0].distance(lanes))
+    for g, f in apart:
+        place = g.buffer(FARTHEST)
+        goal = polygons(shapely.union_all([around(lanes, place), *(q for q, _ in out if q.intersects(place))]))
+        found = drive(photo, g, goal, built, roads) if g.distance(goal) < FARTHEST else None
+        if found is None or found[1] > (0.6 if f["mapped"] > 0.3 else 0.15):
+            continue
+        way = polygons(found[0].difference(goal))
+        whole = polygons(g.union(way))
+        whole = polygons(whole.union(whole.buffer(2.5).buffer(-2.5).intersection(way.buffer(3))).difference(around(roads, whole)))
+        out += [(q, dict(f, drive=True)) for q in shapely.get_parts(polygons(whole.simplify(0.3))) if q.area > 8]
     return out
 
 
 def window(photo, g):
-    """Rows and columns of the photo that hold a geometry; none of them where it is outside the photo."""
+    """Rows and columns of the photo that hold a geometry."""
     (r1, r0), (c0, c1) = photo.pixels(np.array([[g.bounds[0], g.bounds[1]], [g.bounds[2], g.bounds[3]]]))
     h, w = photo.hard.shape
-    r0, c0 = min(max(int(r0), 0), h), min(max(int(c0), 0), w)
-    return r0, max(min(int(r1) + 2, h), r0), c0, max(min(int(c1) + 2, w), c0)
+    r0, r1, c0, c1 = int(np.clip(r0, 0, h)), int(np.clip(r1 + 2, 0, h)), int(np.clip(c0, 0, w)), int(np.clip(c1 + 2, 0, w))
+    return r0, max(r0, r1), c0, max(c0, c1)                # empty for a place outside the photo

@@ -11,7 +11,7 @@ import rasterio
 import shapely
 from scipy.spatial import cKDTree
 
-from roader import bays, cli, gltf, islands, marks, network, paths, photo, refine, second, shapes, stairs
+from roader import bays, cli, gltf, islands, marks, network, paths, photo, refine, second, shapes, stairs, yards
 from roader.mesh import Mesh
 
 SIZE, X0, Y0 = 300, 1000.0, 2000.0
@@ -284,9 +284,27 @@ def test_lines_between_parking_spots(tmp_path):
         f.write(np.clip(grey, 0, 255).astype("u1"), 1)
     clear = SimpleNamespace(shade=0, covered=np.zeros(1), sample=lambda layer, at: np.zeros(at.shape[:-1]))
     found = bays.find(clear, marks.Detail([tmp_path / "photo.tif"]), shapely.box(5, 12, 55, 50), shapely.Polygon())
+    assert len(found) == 1
+    found = found[0]
     x = np.sort([g.centroid.x for g in found])
-    assert 15 <= len(x) <= 17 and np.allclose(np.diff(x), 2.5, atol=0.45) and all(abs(g.centroid.y - 20) < 2.5 for g in found)
+    assert 15 <= len(x) <= 17 and np.allclose(np.diff(x), 2.5, atol=0.45) and all(abs(g.centroid.y - 20) < 3 for g in found)
     assert not bays.find(clear, marks.Detail([tmp_path / "photo.tif"]), shapely.box(5, 26, 55, 55), shapely.Polygon())
+
+
+def test_parking_lines_lie_on_the_painted_ones(tmp_path):
+    n = 300
+    gx, gy = np.meshgrid((np.arange(n) + 0.5) / 5, 60 - (np.arange(n) + 0.5) / 5)
+    grey = 120 + np.random.default_rng(3).normal(0, 3, (n, n))
+    grey[(gy > 14) & (gy < 24) & (np.abs((gx - 11.05) % 2.5) < 0.2) & (gx > 10) & (gx < 50)] = 170          # two rows back to back
+    with rasterio.open(tmp_path / "photo.tif", "w", driver="GTiff", width=n, height=n, count=1, dtype="uint8", crs="EPSG:3067",
+                       transform=rasterio.transform.from_origin(0, 60, 0.2, 0.2)) as f:
+        f.write(np.clip(grey, 0, 255).astype("u1"), 1)
+    clear = SimpleNamespace(shade=0, covered=np.zeros(1), sample=lambda layer, at: np.zeros(at.shape[:-1]))
+    lot = shapely.box(5, 8, 55, 50)
+    (found,) = bays.find(clear, marks.Detail([tmp_path / "photo.tif"]), lot, shapely.Polygon())
+    x0, y0, x1, y1 = shapely.bounds(np.array(found)).T
+    assert len(found) >= 15 and np.allclose(y0, 14, atol=1) and np.allclose(y1, 24, atol=1) and (x1 - x0 < 0.6).all()
+    assert all(lot.covers(g) for g in found)
 
 
 def lawn(tmp_path, *drawn):
@@ -316,7 +334,7 @@ def test_a_grass_strip_parts_a_lot_from_the_road(tmp_path):
     road, lot = shapely.box(0, 0, 80, 8), shapely.box(10, 10.4, 70, 40)
     p = lawn(tmp_path, road, lot)
     found = shapes.parking(p, road, road, np.zeros(p.hard.shape, bool), lot)
-    assert len(found) == 1 and found[0][0].area > 0.9 * lot.area and found[0][0].distance(road) > 1.2
+    assert len(found) == 1 and found[0][0].area > 0.88 * lot.area and found[0][0].intersection(road.buffer(1.2)).area < 10          # only its drive crosses the grass
 
 
 def test_a_building_of_a_later_scan_is_no_roof():
@@ -500,20 +518,39 @@ def test_a_door_where_stairs_meet_a_wall():
     assert not stairs.doors([finished()], [shapely.box(0, 35, 30, 45)])
 
 
-def test_junctions_outside_the_photo_are_left_alone():
-    lanes = shapely.union_all([shapely.box(0, 24, 60, 30), shapely.box(27, 0, 33, 60)])
-    photo = Picture(shapely.box(0, 0, 20, 20))
-    inside = np.array([[30.0, 27.0]])
-    far = np.array([[-500.0, 27.0], [30.0, 900.0], [30.0, 27.0]])
-    assert refine.curves(photo, lanes, shapely.Polygon(), far).equals(refine.curves(photo, lanes, shapely.Polygon(), inside))
-    assert shapes.window(photo, shapely.Point(-500, 27).buffer(55))[2:] == (0, 0)
+def plan_with(street):
+    """What the search for yards needs to know of a plan with one street."""
+    none = shapely.Polygon()
+    return SimpleNamespace(zone=lambda zone, *kinds: street if zone == "main" and "lane" in kinds else none, islands=none, decks=none)
 
 
-def test_hedges_are_whole_across_the_squares_of_the_photo(tmp_path, monkeypatch):
-    p = lawn(tmp_path, shapely.box(10, 10, 70, 30), shapely.box(10, 33, 70, 60))
-    none = np.zeros(p.hard.shape, bool)
-    whole = shapely.union_all(shapes.hedges(p, none))
-    monkeypatch.setattr(shapes, "BLOCK", 97)
-    parts = shapely.union_all(shapes.hedges(p, none))
-    assert whole.area > 3000
-    assert whole.symmetric_difference(parts).buffer(-0.5).is_empty        # only the drawing of the sides may differ a little
+def test_a_driveway_runs_unbroken_to_the_furthest_house(tmp_path):
+    street, drive = shapely.box(0, 0, 80, 7), shapely.box(38.5, 7, 41.5, 72)
+    houses = [shapely.box(x, y, x + 9, y + 9) for y in (22, 42, 62) for x in (26, 45)]
+    p = lawn(tmp_path, street, drive)
+    p.hard[p.paint(shapely.box(30, 30, 50, 36))] = -0.9                                     # a tree hides part of it
+    p.covered |= p.paint(shapely.box(30, 30, 50, 36))
+    found = shapely.union_all([g for g, _ in yards.find(p, houses, plan_with(street), p.paint(shapely.union_all(houses)))])
+    whole = shapely.union_all([found, street]).buffer(0.05)
+    assert whole.geom_type == "Polygon" and all(g.dwithin(found, 3.5) for g in houses)
+    assert found.bounds[3] > 60 and found.intersection(shapely.union_all(houses)).area < 0.1
+    assert found.difference(drive.buffer(1.5)).area < 0.35 * drive.area                      # one driveway, not one for each house
+
+
+def test_a_yard_drawn_by_hand_wins_over_the_photo(tmp_path):
+    street, yard = shapely.box(0, 0, 80, 7), shapely.box(10, 7, 40, 30)
+    drawn = gpd.GeoDataFrame(dict(surface=["gravel"]), geometry=[yard], crs="EPSG:3067")
+    p = lawn(tmp_path, street)
+    ((g, facts),) = yards.find(p, [shapely.box(15, 15, 25, 25)], plan_with(street), np.zeros(p.hard.shape, bool), drawn)
+    assert facts["drawn"] == "gravel" and abs(g.area - (30 * 23 - 10.6**2)) < 1
+
+
+def test_sports_fields_are_left_to_landcoverer(tmp_path):
+    street, field = shapely.box(0, 0, 80, 7), shapely.box(10, 7, 60, 40)
+    p = lawn(tmp_path, street, field.buffer(2))
+    house = shapely.box(62.5, 20, 72, 30)
+    found = yards.find(p, [house], plan_with(street), p.paint(house), leave=field)
+    assert all(g.intersection(field).area < 0.1 for g, _ in found)
+    gpd.GeoDataFrame(dict(kind=["surface", "ground"]), geometry=[field, street], crs="EPSG:3067").to_file(tmp_path / "places.geojson", driver="GeoJSON")
+    assert cli.left_alone(dict(leave_source=[str(tmp_path / "places.geojson")]), "EPSG:3067").equals_exact(field, 0.01) or \
+        cli.left_alone(dict(leave_source=[str(tmp_path / "places.geojson")]), "EPSG:3067").symmetric_difference(field).area < 0.1

@@ -31,6 +31,9 @@ DASHED = 0.62                       # share of a line that is painted, from whic
 LANE = 3.5                          # metres, usual width of a lane
 TWIN = 38                           # metres to the other carriageway of the same road, at most
 PAIR = 9                            # metres between two road lines on the same pavement, at most
+APART = 2.4                         # metres between two lines, at least: no lane is narrower
+STUB = 60                           # metres; a dead end shorter than this gets no centre line by the rules
+SHORTEST = 8                        # metres of a line that is worth painting
 CLEAR = 0.5                         # metres kept free before a crossing
 
 
@@ -317,15 +320,15 @@ def all_crossings(roads, detail):
 
 
 def free_width(chain, lanes, islands):
-    """Lane edges at every station with the islands taken out, and whether an island splits the road there."""
+    """Lane edges at every station with the islands taken out, whether an island splits the road there, and the middle of that island."""
     e, n = chain.edges, len(chain)
     low, high = e.shift - e.lane[1], e.shift + e.lane[0]
     if islands.is_empty or not shapely.dwithin(islands, shapely.linestrings(chain.xy), 20):
-        return low, high, np.zeros(n, bool)
+        return low, high, np.zeros(n, bool), np.zeros(n)
     x = np.arange(low.min(), high.max() + 0.2, 0.2)
     at = chain.xy[:, None] + chain.side[:, None] * x[None, :, None]
     taken = shapely.contains_xy(islands, at[..., 0], at[..., 1])
-    split = np.zeros(n, bool)
+    split, core = np.zeros(n, bool), np.zeros(n)
     for k in np.flatnonzero(taken.any(1)):
         own = (x >= low[k]) & (x <= high[k])
         parts = [(a, b) for a, b in runs(own & ~taken[k]) if (b - a) * 0.2 > 2.2]
@@ -333,8 +336,12 @@ def free_width(chain, lanes, islands):
             continue
         a, b = min(parts, key=lambda p: max(x[p[0]], -x[p[1] - 1], 0))                       # the part that holds the map line
         low[k], high[k], split[k] = x[a], x[b - 1], len(parts) > 1
+        if split[k]:
+            gaps = [(p[1], q[0]) for p, q in zip(parts, parts[1:])]
+            i, j = min(gaps, key=lambda g: abs(x[g[0]] + x[g[1] - 1]))
+            core[k] = (x[i] + x[j - 1]) / 2
     size = min(9, n // 2 * 2 - 1)
-    return (ndimage.median_filter(low, size, mode="nearest"), ndimage.median_filter(high, size, mode="nearest"), split) if n > 4 else (low, high, split)
+    return (ndimage.median_filter(low, size, mode="nearest"), ndimage.median_filter(high, size, mode="nearest"), split, core) if n > 4 else (low, high, split, core)
 
 
 def strip(chain, first, last, across, width):
@@ -343,6 +350,92 @@ def strip(chain, first, last, across, width):
     x = np.interp(cuts, np.arange(len(chain)), across)
     a, b = place(chain, cuts, x - width / 2), place(chain, cuts, x + width / 2)
     return list(shapely.polygons(np.stack((a[:-1], a[1:], b[1:], b[:-1]), 1)))
+
+
+def even(value, on, middle, bend=0.05, jump=0.5):
+    """The longest set of stretches that can be one line along the road: it may not leap from one painted line to another."""
+    off, out = value - middle, np.zeros(len(on), bool)
+    parts = []
+    for a, b in runs(on):
+        cuts = a + 1 + np.flatnonzero(np.abs(np.diff(off[a:b])) > jump)
+        parts += [(i, j) for i, j in zip([a, *cuts], [*cuts, b]) if j - i > 4]
+    if not parts:
+        return out
+    at = lambda i, j: float(np.median(off[i:j]))
+    best, back = [j - i for i, j in parts], [-1] * len(parts)
+    for q, (a, b) in enumerate(parts):
+        for p in range(q):
+            c, d = parts[p]
+            if abs(at(a, min(a + 8, b)) - at(max(d - 8, c), d)) < 0.4 + bend * (a - d) and best[p] + b - a > best[q]:
+                best[q], back[q] = best[p] + b - a, p
+    q = int(np.argmax(best))
+    while q >= 0:
+        out[slice(*parts[q])] = True
+        q = back[q]
+    return out
+
+
+@dataclass
+class Line:
+    """A line that may be painted along a stretch of a road."""
+    chain: int
+    on: np.ndarray
+    solid: np.ndarray
+    across: np.ndarray
+    rule: dict
+    colours: tuple
+    made: bool                      # by the rules, not seen in the photo
+    edge: bool = False
+    width: float = LINE
+    stop: object = None             # where it may not be painted
+
+
+def contrast(detail, chain, a, b, across):
+    """How much brighter a line is than the road beside it, in the first photo."""
+    at = np.arange(a, b - 1 + 1e-9, 0.5)
+    x = np.interp(at, np.arange(len(chain)), across)[:, None]
+    v = detail.sample(detail.sharp()[0], place(chain, at[:, None], x + np.arange(-3, 4)[None] * 0.2))
+    return float(np.mean(v[:, 2:5].max(1) - np.maximum(v[:, :2].mean(1), v[:, 5:].mean(1))))
+
+
+def chosen(lines, roads, detail, rank):
+    """The lines that fit together: the clearest come first, and none crosses another or lies too close to it."""
+    parts = []
+    for v in lines:
+        c = roads.chains[v.chain]
+        for a, b in runs(v.on):
+            if b - a >= SHORTEST:
+                parts.append((v, a, b, 0.0 if v.made else contrast(detail, c, a, b, v.across)))
+    if not parts:
+        return []
+    shape = np.array([shapely.linestrings(place(roads.chains[v.chain], np.arange(a, b), v.across[a:b])) for v, a, b, _ in parts])
+    order = sorted(range(len(parts)), key=lambda i: (parts[i][0].made, parts[i][0].edge and parts[i][0].made, rank[parts[i][0].chain] if parts[i][0].made else "", -parts[i][3] * min(parts[i][2] - parts[i][1], 80)))
+    tree, taken, out = shapely.STRtree(shape), {}, []
+    for i in order:
+        v, a, b, _ = parts[i]
+        near = [taken[j] for j in tree.query(shape[i], predicate="dwithin", distance=APART) if j in taken]
+        c, free = roads.chains[v.chain], v.on[a:b].copy()
+        at = shapely.points(place(c, np.arange(a, b), v.across[a:b]))
+        if v.stop is not None and not v.stop.is_empty:
+            shapely.prepare(v.stop)
+            free &= ~shapely.dwithin(v.stop, at, 0.1)
+        for line, edge in near:
+            crossing = shapely.get_coordinates(shapely.intersection(shape[i], line))
+            for p in crossing[:20]:                              # beyond another line it would be on the wrong side
+                k = int(np.argmin(shapely.distance(at, shapely.Point(p))))
+                if k < len(free) - k:
+                    free[:k + 1] = False
+                else:
+                    free[k:] = False
+            free &= shapely.distance(line, at) > (1.6 if edge or v.edge else APART)
+        for j, k in runs(free):
+            if k - j >= SHORTEST:
+                on = np.zeros(len(c), bool)
+                on[a + j:a + k] = True
+                out.append(replace(v, on=on))
+                line = shapely.linestrings(place(c, np.arange(a + j, a + k), v.across[a + j:a + k]))
+                taken[i] = (line if i not in taken else shapely.union(taken[i][0], line), v.edge)
+    return out
 
 
 def dashes(chain, on, solid, across, rule, colours, width=LINE):
@@ -475,7 +568,7 @@ def paint(roads, detail, lanes, islands, one_way, found):
     owned = {n: roads.outline(c, roads.pieces(c)) for n, c in cars}
     tree_ids = [n for n, _ in cars]
     tree = shapely.STRtree([owned[n] for n in tree_ids])
-    done, marked = [], Pieces(shapely.union_all([islands.buffer(0.25), walks]))
+    lines_of, source_of, marked = [], {}, Pieces(shapely.union_all([islands.buffer(0.25), walks]))
     for n, c in sorted(cars, key=lambda v: (rank[v[0]], -len(v[1]))):
         style = roads.styles[c.line[len(c) // 2]].get("lines")
         asphalt = np.array([roads.surface[i][0] == "asphalt" for i in range(len(roads.styles))])[c.line]
@@ -483,9 +576,9 @@ def paint(roads, detail, lanes, islands, one_way, found):
             continue
         rule = OPEN if style.get("open_road") else TOWN
         around = shapely.box(*(c.xy.min(0) - 25), *(c.xy.max(0) + 25))
-        low, high, split = free_width(c, lanes, split_by.near(around))
+        low, high, split, core = free_width(c, lanes, split_by.near(around))
         size, middle = high - low, (low + high) / 2
-        middle = steady(middle, 25, 6)
+        middle = steady(filled(np.where(split, core, middle), split & ~one_way[n], np.interp(np.arange(len(c)), np.flatnonzero(~split), middle[~split]) if (~split).any() else middle, 20), 25, 6)
         single = one_way[n]
         single = ndimage.binary_closing(single, np.ones(31)) | single
         if n in shared and not one_way[n].all():                # two road lines on one pavement: the first of them draws the middle
@@ -515,7 +608,8 @@ def paint(roads, detail, lanes, islands, one_way, found):
         meets = shapely.union_all([owned[m] for m in {m for k, node in c.knots for m, _ in nodes[node]} - {n}])
         every = shapely.union_all([cut, meets])
 
-        made = []
+        add = lambda on, solid, across, colours, stop, made, edge=False, width=LINE: lines_of.append(
+            Line(n, on & asphalt, solid, across, rule, colours, made, edge, width, stop))
         far = lambda t: np.minimum(t.across - low, high - t.across)
         inner = [t for t in lines if np.median(far(t)[t.on]) > 1.6]
         rim = [t for t in lines if np.median(far(t)[t.on]) <= 1.3]
@@ -534,10 +628,14 @@ def paint(roads, detail, lanes, islands, one_way, found):
                     continue
                 centre[on], share[on] = t.across[on], t.share[on]
                 used[i] = on
+            seen = even(centre, seen, middle)
+            used = {i: on & seen for i, on in used.items()}
         wide = two & (size > NARROW)
         clear = c.edges.seen & wide
         share_seen = float((seen & wide).sum() / max(clear.sum(), 1))
         always = style["centre"] == "always" or share_seen > 0.25
+        stub = len(c) < STUB and any(len(nodes[node]) == 1 for k, node in c.knots if k in (0, len(c) - 1))
+        always = always and not (stub and share_seen < 0.6)       # a short dead end is somebody's drive
         draw = wide & (seen | always)
         draw = bridge_gaps(draw, np.ones(len(c), bool), 25, 25, 12)
         across = filled(centre, seen, middle)
@@ -545,27 +643,25 @@ def paint(roads, detail, lanes, islands, one_way, found):
         firm = np.where(seen, share > DASHED, solid)
         firm = ndimage.binary_opening(ndimage.binary_closing(firm, np.ones(9)), np.ones(9))
         real = bridge_gaps(seen, np.zeros(len(c), bool), 3, 3, 10)
-        plain = []                                                # seen in the photo, so they may go on beside other roads
-        for on, to in ((draw & real, plain), (draw & ~real, made)):
-            to += dashes(c, on & asphalt, firm, across, rule, ("marking_yellow", "marking_white"))
+        add(draw & real, firm, across, ("marking_yellow", "marking_white"), kept_free, False)     # seen in the photo, so it may go on beside other roads
+        add(draw & ~real, firm, across, ("marking_yellow", "marking_white"), cut, True)
 
         taken = []
         for i, t in enumerate(inner):
             on = t.on & (far(t) > 2.3) & ~used.get(i, np.zeros(len(c), bool))
             on &= ~draw | (np.abs(t.across - across) > 2.2)
-            on = bridge_gaps(on, np.zeros(len(c), bool), 6, 6, 15)
+            on = bridge_gaps(even(t.across, on, middle), np.zeros(len(c), bool), 6, 6, 15)
             smooth = ndimage.gaussian_filter1d(t.across, 3, mode="nearest")
             taken.append((on, smooth))
             whole = ndimage.median_filter((t.share > DASHED).astype("u1"), min(61 if style.get("open_road") else 21, len(c) // 2 * 2 - 1), mode="nearest") > 0
-            plain += dashes(c, on & asphalt, whole, smooth, rule, ("marking_white", "marking_white"))
+            add(on, whole, smooth, ("marking_white", "marking_white"), kept_free, False)
         if style["centre"] == "always":                          # one way and wide enough for several lanes, but no line is seen
             count = np.round(ndimage.median_filter(size, min(31, len(c) // 2 * 2 - 1), mode="nearest") / LANE)
             for m in range(2, int(min(count.max(), 5)) + 1):
                 on = single & (count == m) & (size > 6.2) & ~np.any([o for o, _ in taken] or [np.zeros(len(c), bool)], 0)
                 on = bridge_gaps(on, np.zeros(len(c), bool), 5, 5, 25)
                 for j in range(1, m):
-                    made += dashes(c, on & asphalt, solid, low + size * j / m, rule, ("marking_white", "marking_white"))
-        edge = []
+                    add(on, solid, steady(low + size * j / m, 25, 6), ("marking_white", "marking_white"), cut, True)
         for s, sign in ((0, 1), (1, -1)):
             side = high if s == 0 else low
             on, x = np.zeros(len(c), bool), side - 0.35 * sign
@@ -579,30 +675,24 @@ def paint(roads, detail, lanes, islands, one_way, found):
                 continue
             x = ndimage.gaussian_filter1d(x, 3, mode="nearest")
             on = bridge_gaps(on & (size > NARROW - 1.5), np.zeros(len(c), bool), 10, 10, 20)
-            edge += dashes(c, on & asphalt, np.ones(len(c), bool), x, rule, ("marking_white", "marking_white"), style.get("edge_width", LINE))
+            add(on, np.ones(len(c), bool), x, ("marking_white", "marking_white"), every, True, True, style.get("edge_width", LINE))
 
-        # keep what lies on open lanes, and not twice where two roads share their lanes
-        earlier, painted = [t for b, t in done if b.intersects(around)], []
-        for polygons, stop in ((plain, kept_free), (made, cut), (edge, every)):
-            if not polygons:
-                continue
-            g = np.array([p for _, p in polygons])
-            shapely.prepare(stop)
-            free = ~shapely.intersects(stop, g) & shapely.intersects(lanes, shapely.centroid(g))
-            for t in earlier:
-                free[t.query(g, predicate="dwithin", distance=0.9)[0]] = False
-            zone = c.zone[cKDTree(c.xy).query(shapely.get_coordinates(shapely.centroid(g)))[1]]
-            if polygons is edge and (zone == 1).any():            # on a bridge only the edges of the roads that join it matter
-                free = np.where(zone == 1, ~shapely.intersects(meets, g), free)
-            else:
-                free = free | (zone == 1)
-            for (k, p), ok, z in zip(polygons, free, zone):
-                if ok:
-                    out.append((k, zones[int(z)], p))
-                    painted.append(p)
-        source = "photo" if share_seen > 0.6 else "photo and rules of 2004" if share_seen > 0.25 else "rules of 2004"
-        if painted:
-            done.append((around, shapely.STRtree(painted)))
-            rows.append(("lines", source, round(float(np.clip(0.3 + 0.5 * share_seen, 0.3, 0.85)), 2), shapely.union_all(painted)))
+        source_of[n] = "photo" if share_seen > 0.6 else "photo and rules of 2004" if share_seen > 0.25 else "rules of 2004", share_seen
+    painted = {}
+    for v in chosen(lines_of, roads, detail, rank):
+        c = roads.chains[v.chain]
+        polygons = dashes(c, v.on, v.solid, v.across, v.rule, v.colours, v.width)
+        if not polygons:
+            continue
+        g = np.array([p for _, p in polygons])
+        zone = c.zone[cKDTree(c.xy).query(shapely.get_coordinates(shapely.centroid(g)))[1]]
+        free = (zone == 1) | shapely.covers(lanes, g)
+        for (k, p), ok, z in zip(polygons, free, zone):
+            if ok:
+                out.append((k, zones[int(z)], p))
+                painted.setdefault(v.chain, []).append(p)
+    for n, g in painted.items():
+        source, share_seen = source_of[n]
+        rows.append(("lines", source, round(float(np.clip(0.3 + 0.5 * share_seen, 0.3, 0.85)), 2), shapely.union_all(g)))
     return out, rows
 

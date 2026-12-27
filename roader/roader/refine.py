@@ -1,4 +1,7 @@
 """Shapes that the road lines don't have, read from the photo: grass islands and medians, slip lanes and wide corners."""
+import os
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import shapely
 from rasterio import features
@@ -21,6 +24,7 @@ SCRAP = 12.0            # square metres; less grass than this between a curve an
 BESIDE = 3.0            # metres that a curve may reach into ground that trees or shade hide
 SMOOTH = 2.5            # metres; tongues of a curve narrower than twice this are left out
 BEND = 55.0             # metres from a junction where curves are looked for
+CLOSE = 14.0            # metres; nodes in the same square of this size share one look at the photo
 WIDE_BEND = 22.0        # metres, radius of the widest curve where the photo shows it
 TIGHT_BEND = 9.0        # the same where trees or shadow hide the ground
 CORNER = 40.0           # metres from a junction where the photo may widen a road
@@ -76,16 +80,21 @@ def refine(photo, lanes, others, nodes, block=2000, margin=150):
         ok = (r >= 0) & (r < h) & (c >= 0) & (c < w)
         near[r[ok], c[ok]] = False
         near = ndimage.distance_transform_edt(near) * STEP < CORNER
-    for r in range(0, h, block):
-        for c in range(0, w, block):
-            top, left = max(0, r - margin), max(0, c - margin)
-            cut = np.s_[top:r + block + margin, left:c + block + margin]
-            if not lane[cut].any():
-                continue
-            here = shapely.box(*(photo.transform * (c, min(r + block, h))), *(photo.transform * (min(c + block, w), r)))
-            found = one_block(photo, lane[cut], other[cut], near[cut], cut, (top, left))
-            for g, out in zip(found, (islands, extra)):
-                out.append(g.intersection(here))
+
+    def one(corner):
+        r, c = corner
+        top, left = max(0, r - margin), max(0, c - margin)
+        cut = np.s_[top:r + block + margin, left:c + block + margin]
+        if not lane[cut].any():
+            return None
+        here = shapely.box(*(photo.transform * (c, min(r + block, h))), *(photo.transform * (min(c + block, w), r)))
+        return [g.intersection(here) for g in one_block(photo, lane[cut], other[cut], near[cut], cut, (top, left))]
+
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        for found in pool.map(one, [(r, c) for r in range(0, h, block) for c in range(0, w, block)]):
+            if found:
+                islands.append(found[0])
+                extra.append(found[1])
     return tuple(shapes.polygons(shapely.union_all(v)) if v else shapely.Polygon() for v in (islands, extra))
 
 
@@ -96,31 +105,38 @@ def corners(area, r):
 
 def curves(photo, lanes, others, nodes):
     """What the lanes lack where roads meet: the wide curves of slip lanes and corners, up to the grass that the photo shows."""
-    out, seen = [], photo.hard > 0
-    for x, y in nodes:
-        place = shapely.Point(x, y).buffer(BEND)
+    seen, kept = photo.hard > 0, {}
+    for x, y in nodes:                                     # one look is enough for nodes close together
+        kept.setdefault((x // CLOSE, y // CLOSE), (x, y))
+
+    def one(node):
+        place = shapely.Point(node).buffer(BEND)
         r0, r1, c0, c1 = shapes.window(photo, place)
-        if r0 == r1 or c0 == c1:                           # a junction outside the photo
-            continue
-        taken = shapes.around(others, place)
+        if r1 - r0 < 3 or c1 - c0 < 3:                     # the map goes on beyond the photo
+            return []
         near = shapes.around(lanes, place.buffer(WIDE_BEND)).intersection(place.buffer(WIDE_BEND))
+        beside = shapes.around(others, place.buffer(WIDE_BEND))
         full = shapes.polygons(shapely.union_all([shapely.Polygon(p.exterior) for p in shapely.get_parts(shapes.polygons(near))]))
         wide, tight = (shapes.polygons(corners(full, r).intersection(place)) for r in (WIDE_BEND, TIGHT_BEND))
         if wide.is_empty:
-            continue
+            return []
         cut = np.s_[r0:r1, c0:c1]
+        room = features.rasterize([wide.union(tight).buffer(4)], (r1 - r0, c1 - c0), transform=photo.transform * photo.transform.translation(c0, r0)) > 0
         hidden = photo.dark[cut] | crowns(photo.covered[cut])
-        grass = outlines(photo, ndimage.binary_opening((photo.hard[cut] < -0.1) & ~hidden, disc(THIN)), (r0, c0), 1.2, 0.4)
-        paved = outlines(photo, seen[cut] & ~hidden, (r0, c0), 1.2, 0.4)
-        unseen = outlines(photo, hidden, (r0, c0), 1.2, 0.4).intersection(near.buffer(BESIDE))
-        more = shapes.polygons(wide.intersection(paved.union(unseen)).union(tight).difference(shapely.union_all([grass, taken])))
+        grass = outlines(photo, ndimage.binary_opening((photo.hard[cut] < -0.1) & ~hidden, disc(THIN)) & room, (r0, c0), 1.2, 0.4)
+        paved = outlines(photo, seen[cut] & ~hidden & room, (r0, c0), 1.2, 0.4)
+        unseen = outlines(photo, hidden & room, (r0, c0), 1.2, 0.4).intersection(near.buffer(BESIDE))
+        more = shapes.polygons(wide.intersection(paved.union(unseen)).union(tight).difference(shapely.union_all([grass, beside])))
         more = shapes.opened(near.union(more), SMOOTH).difference(near)                 # no teeth or thin tongues along the edge
         whole = shapes.polygons(shapely.union_all([full, more]))
         nicks = [p for p in shapely.get_parts(corners(whole, WIDE_BEND)) if p.area < SCRAP]
-        more = shapes.polygons(shapely.union_all([more, *nicks]).intersection(place).difference(taken))
+        more = shapes.polygons(shapely.union_all([more, *nicks]).intersection(place).difference(beside))
         more = [p for p in shapely.get_parts(shapes.opened(more, 0.2)) if p.area > 2]
-        around = shapely.union_all([near, taken.intersection(place), *more])
-        out += more + [h for p in shapely.get_parts(shapes.polygons(around)) for h in map(shapely.Polygon, p.interiors) if h.area < SCRAP and more]
+        around = shapely.union_all([near, beside.intersection(place), *more])
+        return more + [h for p in shapely.get_parts(shapes.polygons(around)) for h in map(shapely.Polygon, p.interiors) if h.area < SCRAP and more]
+
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        out = [p for found in pool.map(one, kept.values()) for p in found]
     return shapes.polygons(shapely.union_all(out)) if out else shapely.Polygon()
 
 

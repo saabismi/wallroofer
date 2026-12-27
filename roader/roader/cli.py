@@ -15,7 +15,7 @@ import pandas as pd
 import shapely
 from scipy.spatial import cKDTree
 
-from . import __version__, gltf, heights, marks, paths, qgis, roads, shapes, stairs, tiles
+from . import __version__, gltf, heights, marks, paths, qgis, roads, shapes, stairs, tiles, yards
 from .library import Library
 from .photo import Photo
 
@@ -24,6 +24,7 @@ CELL = 1.2              # metres; see `thin`
 FILL = 6.0              # metres; a place of this size without points is filled from the next cloud
 DENSE = 1.5             # points per square metre from which a cloud is thinned
 NO_GROUND = 4.0         # metres without any ground point: a roof or a bridge, not a road on the ground
+LEAVE = ("surface", "playground", "pool", "allotment", "bed")      # kinds of landcoverer's drawn places
 USAGE = "roader [options] -c <config-file> <output-directory>\n       roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>"
 
 
@@ -36,7 +37,10 @@ def parser():
     g.add_argument("--road-class", help="road class attribute; default LUOKKA")
     g.add_argument("--level", help="attribute for the level at crossings: -1 below, 0 ground, 1 above; default VERSUH")
     g.add_argument("--parking-source", help="map areas for parking; they say where to look, the photo gives the shape")
-    g.add_argument("--polygon-source", help="building footprints, so that roofs are not taken for paved yards")
+    g.add_argument("--polygon-source", help="building footprints, so that roofs are not taken for paved yards, and every house gets its driveway")
+    g.add_argument("--yard-source", help="yards drawn by hand, where the photo shows something newer or older; attribute surface: asphalt or gravel")
+    g.add_argument("--leave-source", action="append", help="sports fields, playgrounds, pools and gardens that landcoverer makes, so that they are not taken for parking or yards; can be repeated")
+    g.add_argument("--no-yards", action="store_true", default=None, help="leave out driveways and yards")
     g.add_argument("--tree-source", help="point cloud with trees, so that a treetop over a road is not taken for grass")
     g.add_argument("--tree-class", type=int, action="append", help="LAS class of trees; default 3, 4 and 5")
     g.add_argument("--detail-source", action="append", help="sharp photo (pixels of 0.3 m or less) for crossings and lane markings, a file or a folder with its map sheets; can be repeated, the best first; "
@@ -187,7 +191,7 @@ def read_lines(s, crs):
     return shapely.force_2d(g.geometry.values), pd.to_numeric(g[s["road_class"]]).astype(int).values, level, names, g.crs
 
 
-def find_lots(s, photo, network, library, built, specs, crs):
+def find_lots(s, photo, network, library, built, specs, crs, drawn=None, leave=None):
     """Parking areas with their surface, after the changes made by hand."""
     known = shapely.Polygon()
     if s.get("parking_source"):
@@ -195,10 +199,30 @@ def find_lots(s, photo, network, library, built, specs, crs):
     everything = [network.pieces(c) for c in network.chains]
     paved = shapes.polygons(shapely.union_all([network.outline(c, m) for c, m in zip(network.chains, everything)]))
     lanes = shapes.polygons(shapely.union_all([network.outline(c, m) for c, m in zip(network.chains, everything) if c.kind == "car"]))
+    lots = shapes.parking(photo, paved, lanes, built, known)
+    if drawn is not None:                                         # a yard drawn by hand replaces what the photo shows there
+        by_hand = shapely.union_all(shapely.force_2d(drawn.geometry.values))
+        lots = [(g if g.disjoint(by_hand) else shapes.opened(shapes.polygons(g.difference(by_hand)), 1.5), facts) for g, facts in lots]
+    if leave is not None:                                         # sports fields look like lots; what sticks out of them is their edge
+        beside = leave.buffer(4)
+        lots = [(g if g.disjoint(leave) else shapes.opened(shapes.polygons(g.difference(beside)), 2.5), facts) for g, facts in lots if g.intersection(leave).area < 0.5 * g.area]
+    return described([(g, facts) for g, facts in lots if not g.is_empty], photo, library, specs)
+
+
+def left_alone(s, crs):
+    """Places that another program makes: sports fields, playgrounds, pools and gardens."""
+    places = [gpd.read_file(f).to_crs(crs) for f in np.atleast_1d(s.get("leave_source") or []).tolist()]
+    places = [t[t["kind"].isin(LEAVE)] if "kind" in t else t for t in places]
+    found = [shapely.force_2d(g) for t in places for g in t.geometry if g is not None and g.geom_type in ("Polygon", "MultiPolygon")]
+    return shapes.polygons(shapely.union_all(shapely.make_valid(found))) if found else None
+
+
+def described(areas, photo, library, specs):
+    """Name, surface and the changes made by hand for parking areas and yards."""
     rng, out = np.random.default_rng(0), []
     kind = next(k for k, v in library.styles.items() if v["kind"] == "lot")
-    for g, facts in shapes.parking(photo, paved, lanes, built, known):
-        name = "P{:.0f}_N{:.0f}".format(*np.floor(g.centroid.coords[0]))
+    for g, facts in areas:
+        name = "{}{:.0f}_N{:.0f}".format("Y" if "yard" in facts else "P", *np.floor(g.centroid.coords[0]))
         spec = specs.setdefault(name, dict(id=name, style=kind, overrides={}))
         hand = spec.get("overrides", {})
         if hand.get("skip"):
@@ -207,7 +231,9 @@ def find_lots(s, photo, network, library, built, specs, crs):
             g = shapes.polygons(shapely.Polygon(hand["outline"]))
         style = dict(library.style(spec.get("style") or kind, {k: v for k, v in hand.items() if k == "surface"}), changed=set(hand))
         at = rng.uniform(g.bounds[:2], g.bounds[2:], (4000, 2))
-        facts.update(id=name, surface=roads.surface_of(photo, at[shapely.contains_xy(g, *at.T)], style), edited=bool(hand))
+        surface = facts.pop("drawn", None)
+        surface = (surface, 0.95, "drawn by hand", None) if surface else roads.surface_of(photo, at[shapely.contains_xy(g, *at.T)], style)
+        facts.update(id=name, surface=surface, edited=bool(hand))
         out.append((g, facts))
     return out
 
@@ -261,6 +287,7 @@ def run(s):
     known = [gpd.read_file(s["parking_source"]).to_crs(crs).union_all()] if s.get("parking_source") else []
     ground = photo.dots(points[:, :2])
     built = shapes.roofs(photo.paint(buildings), photo.dots(cloud[s["bld_class"]][:, :2]), ground)
+    photo.roofs = shapes.polygons(buildings.union(shapes.traced(photo, built & ~photo.paint(buildings.buffer(1)), 0.8)))
     network.learn(built, photo.paint(shapely.union_all(known)) if known else np.zeros_like(built))
     photo.rule_out(built, ~shapes.grown(ground, NO_GROUND))
     trees = np.zeros_like(built)
@@ -282,7 +309,9 @@ def run(s):
     stairs.finish(stairs.settle(flights[0], points, tree), points, tree, prints, room=True)
     network.rise(points, flights[0])
     network.fields()
-    lots = find_lots(s, photo, network, library, built, specs, crs)
+    drawn = gpd.read_file(s["yard_source"]).to_crs(crs) if s.get("yard_source") and not s.get("no_yards") else None
+    leave = left_alone(s, crs)
+    lots = find_lots(s, photo, network, library, built, specs, crs, drawn, leave)
     log.info("%d parking areas and yards, %d bridges (%.0f s)", len(lots), len(network.bridges), time.time() - started)
     if s.get("tree_source"):
         photo.covered = trees | photo.covered
@@ -293,6 +322,11 @@ def run(s):
     plan = tiles.Plan(network, lots, detail, flights)
     if s.get("stairs_source"):
         log.info("%d staircases and %d retaining walls", *map(len, flights))
+    if s.get("polygon_source") and not s.get("no_yards"):
+        found = described(yards.find(photo, shapely.get_parts(shapes.polygons(shapely.union_all(shapely.make_valid(prints)))), plan, built, drawn, leave), photo, library, specs)
+        plan.add(found)
+        lots += found
+        log.info("%d yards and driveways (%.0f s)", len(found), time.time() - started)
     log.info("%d islands, %d zebra crossings (%.0f s)", len(plan.island_rows), sum(r[0] == "zebra crossing" for r in plan.mark_rows), time.time() - started)
 
     grid = Grid(s, photo.bounds)

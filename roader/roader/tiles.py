@@ -15,6 +15,7 @@ SEA_STEP = 25.0         # metres between points on the flat bottom of the sea
 LAND = ("terrain", "sea")
 LIFT = 0.012            # metres that paint lies above the road, so that it never flickers
 WALL_SIDE = 0.6         # metres from the middle of a retaining wall, where the height of the ground is measured
+ROW_OUT = 2.5           # metres that rows of parking spots may reach beyond the outline of a lot, which then grows
 WIDER = 25.0            # metres around a bridge where it can reach over a lower road under a junction's corner
 BEARING = 1.5           # metres of such a deck beside the lower road
 TAPER = 2.0             # metres over which ground beside a raised sidewalk comes down again
@@ -105,12 +106,14 @@ class Plan:
             lanes = shapes.polygons(self.zone("main", "lane").union(self.zone("low", "lane")))
             self.marks, self.mark_rows = marks.paint(roads, detail, lanes, self.islands, self.one_way, self.crossings)
             areas = shapely.get_parts(self.lots.get("asphalt", shapely.Polygon()))
+            taken = shapely.union_all([self.zone("main", "lane", "walk"), self.zone("low", "lane", "walk", "foot"), self.decks])
+            wide = [shapes.polygons(g.buffer(ROW_OUT)) for g in areas]
+            covered = roads.photo.covered.astype("f4")
             with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
-                rows = list(pool.map(lambda g: bays.find(roads.photo, detail, g, lanes), areas))
-            for spots in rows:
-                if spots:
-                    self.marks += [("marking_white", "main", p) for p in spots]
-                    self.mark_rows.append(("parking spots", "photo", 0.7, shapely.union_all(spots)))
+                rows = list(pool.map(lambda g: bays.find(roads.photo, detail, g, shapes.around(taken, g), covered), wide))
+            for spots in self.fitted(areas, rows, taken):
+                self.marks += [("marking_white", "main", p) for p in spots]
+                self.mark_rows.append(("parking spots", "photo", 0.7, shapely.union_all(spots)))
             if not self.widened.is_empty:                     # paint on the wider part of a bridge lies on its deck
                 split = []
                 for k, z, g in self.marks:
@@ -121,6 +124,84 @@ class Plan:
                         split.append((k, z, g))
                 self.marks = split
         self.mark_tree = shapely.STRtree([g for _, _, g in self.marks])
+
+    def add(self, lots):
+        """Yards and driveways, which are found last because they lead to everything else."""
+        for surface in {facts["surface"][0] for _, facts in lots}:
+            more = [g for g, facts in lots if facts["surface"][0] == surface]
+            self.lots[surface] = shapes.polygons(shapely.union_all([self.lots.get(surface, shapely.Polygon()), *more]))
+
+    def fitted(self, areas, rows, taken):
+        """Rows of parking spots and their lots made to fit: a lot reaches to the end of its spots, also over a footpath of the
+        map, which then lies elsewhere or was built later. What still sticks out is left out."""
+        new, kept = [], []
+        for lot, found in zip(areas, rows):
+            for spots in found:
+                if sum(p.intersection(lot).area for p in spots) > 0.6 * sum(p.area for p in spots):
+                    new.append(shapely.union_all(shapely.buffer(spots, 1.35, cap_style="square", join_style="mitre")).buffer(0.4).buffer(-1.3 + 0.2, join_style="mitre"))
+                    kept.append(spots)
+        if self.lots.get("asphalt", shapely.Polygon()).is_empty:
+            return []
+        roads, place = taken, shapely.box(*shapely.total_bounds(areas)).buffer(5)
+        green, roofs = (shapely.Polygon() if g is None else shapes.around(g, place) for g in (self.roads.photo.strips, self.roads.photo.roofs))
+        taken = shapely.union_all([roads, green, roofs])
+        new = shapes.polygons(shapely.union_all(new).difference(taken))
+        for k in [k for k in self.parts if k[:2] == ("main", "foot")]:
+            self.parts[k] = shapes.opened(self.parts[k].difference(new), 0.5)
+        foot, everything = self.zone("main", "foot"), shapes.polygons(self.lots["asphalt"].union(new))
+
+        def clean(lots):
+            """The outline of the lots that lie together, and what footpaths leave of it."""
+            place = shapely.union_all(lots)
+            near = place.buffer(8)
+            here = lambda g: shapes.around(g, near)
+            road, stop, fresh, path, islands = here(roads), here(taken), here(new).intersection(place), here(foot), here(self.islands)
+            whole = shapes.tidy(place.buffer(2.5).buffer(-2.5)).union(fresh)
+            whole = shapes.polygons(whole.union(whole.buffer(0.9).intersection(road.buffer(0.9))).difference(stop))       # no slit along the road
+            whole = whole.union(road).buffer(-1.4).buffer(1.4 + 0.6).buffer(-0.6)                              # no spikes, and round corners as kerbs have
+            whole = shapes.opened(shapes.polygons(shapely.simplify(whole, 0.15).difference(shapely.union_all([road, here(roofs)]))), 0.5).intersection(near)
+            free = shapes.polygons(whole.difference(path))
+            paved = shapes.polygons(shapely.union_all([whole, road, path, islands]).buffer(0.02))
+            gaps = [q for g in shapely.get_parts(paved) for q in map(shapely.Polygon, g.interiors) if q.area < 8 and q.dwithin(whole, 0.1)]
+            if gaps:                                                                                           # scraps of grass between paved areas
+                free = shapes.polygons(free.union(shapely.union_all(gaps).buffer(0.03)).difference(shapely.union_all([road, path, islands])))
+            return whole, free
+
+        parts = shapely.get_parts(everything)
+        groups = shapely.get_parts(shapes.polygons(shapely.union_all(shapely.buffer(parts, 9, quad_segs=2))))
+        inside = shapely.STRtree(parts).query(groups, predicate="contains")
+        with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+            cleaned = list(pool.map(clean, [parts[inside[1][inside[0] == n]] for n in range(len(groups))]))
+        whole, self.lots["asphalt"] = (shapes.polygons(shapely.union_all(v)) for v in zip(*cleaned))
+        filled = whole.union(self.islands)
+        shapely.prepare(filled)
+        shapely.prepare(whole)
+        for k in [k for k in self.parts if k[:2] == ("main", "lane")]:                          # pointed tips of a road beside a lot
+            lane = self.parts[k]
+            tips = [p for p in shapely.get_parts(shapes.polygons(lane.difference(lane.buffer(-0.9).buffer(0.95)))) if 0.5 < p.area < 15 and p.dwithin(whole, 6)
+                    and shapes.around(filled, p.buffer(1)).intersection(p.buffer(0.1)).area < 0.02 * p.length]
+            if tips:
+                self.parts[k] = shapes.polygons(lane.difference(shapely.union_all(tips)))
+        free, out = shapely.get_parts(self.lots["asphalt"].buffer(0.02)), []
+        tree = shapely.STRtree(free)
+        box = [shapely.box(*shapely.total_bounds(spots)).buffer(3) for spots in kept]
+        near = shapely.STRtree(box)
+        drawn = {}
+        for n, spots in enumerate(kept):
+            done = [drawn[m] for m in near.query(box[n], predicate="intersects") if m in drawn]
+            line = shapely.get_coordinates(spots[len(spots) // 2].minimum_rotated_rectangle)[:3]
+            ahead = max(np.diff(line, axis=0), key=lambda d: np.hypot(*d))
+            ahead = ahead / np.hypot(*ahead)
+            fits = []
+            for move in sorted(np.arange(-4, 5) * 0.2, key=abs):       # along the lines, to where most of them lie inside
+                moved = shapely.transform(np.array(spots), lambda xy: xy + move * ahead)
+                inside = np.unique(tree.query(moved, predicate="covered_by")[0])
+                fits.append([moved[i] for i in inside if not any(moved[i].dwithin(q, 1.5) for q in done)])
+            spots = max(fits, key=len)
+            if len(spots) >= bays.LEAST:
+                out.append(spots)
+                drawn[n] = shapely.union_all(spots)
+        return out
 
     def widen(self):
         """Where the lower road comes out under the rounded corner of a junction, the bridge reaches over it to the edge of the lanes."""
@@ -171,7 +252,7 @@ class Plan:
         gather = lambda *kinds: shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[0] == "main" and k[1] in kinds]))
         lanes = gather("lane")
         rest = shapely.union_all([g for k, g in self.parts.items() if k[:2] != ("main", "lane")] + [g for g, _ in lots])
-        nodes = np.array(list({n: c.xy[k] for c in roads.chains if c.kind == "car" for k, n in c.knots if roads.ends[n] > 2}.values()))    # each once
+        nodes = np.array([c.xy[k] for c in roads.chains if c.kind == "car" for k, n in c.knots if roads.ends[n] > 2])
         grass, self.extra = refine.refine(roads.photo, lanes, rest, nodes)
         lifted = shapely.union_all([g for k, g in self.parts.items() if k[0] != "main"]).buffer(1)
         grass, self.extra = (shapes.polygons(g.difference(lifted)) for g in (grass, self.extra))
@@ -201,11 +282,21 @@ class Plan:
             self.parts[k] = shapes.opened(self.parts[k].difference(self.islands))
         lanes = gather("lane")
         curves = refine.curves(roads.photo, lanes, shapely.union_all([rest, lifted, self.islands]), nodes)
-        more = {}
+        joined = {k: [] for k in mains}
         for p in shapely.get_parts(curves):
-            more.setdefault(min(mains, key=lambda k: self.parts[k].distance(p)), []).append(p.buffer(0.02))
-        for k, v in more.items():                                       # all at once: the lanes of a whole town are one large shape
-            self.parts[k] = shapes.polygons(self.parts[k].union(shapely.union_all(v)).difference(self.islands))
+            joined[min(mains, key=lambda k: self.parts[k].distance(p))].append(p.buffer(0.02))
+        for k, more in joined.items():
+            if more:
+                self.parts[k] = shapes.polygons(shapely.union_all([self.parts[k], *more]).difference(self.islands))
+        # no narrow tips of grass where a lot meets a road or a path
+        paved, green = [gather("lane", "walk", "foot"), self.islands], roads.photo.strips
+        green = shapely.Polygon() if green is None else green
+        for n, (g, facts) in enumerate(lots):
+            place = g.buffer(4)
+            near = shapes.polygons(shapely.union_all([g, *(shapes.around(v, place).intersection(place) for v in paved)]))
+            tips = [p for p in shapely.get_parts(shapes.polygons(near.buffer(1.5).buffer(-1.5).difference(near))) if p.area < 12 and p.dwithin(g, 0.05) and p.intersection(shapes.around(green, p)).area < 0.3 * p.area]
+            if tips:
+                lots[n] = shapes.polygons(shapely.union_all([g, *shapely.buffer(tips, 0.02)])), facts
 
     def bridge(self, b):
         c = self.roads.chains[b["chain"]]
@@ -422,13 +513,13 @@ def rim(areas, box, height, reach=16):
 def terrain(s, z, ground, bridges, roads, edge, edge_height):
     i = s.nodes_of("terrain")
     at, h = s.xy[i], ground(s.xy[i])
-    hard = np.full(len(s.xy), -np.inf)
+    hard = np.full(len(s.xy), np.inf)
     for on_stairs in (False, True):       # where a road meets stairs or a retaining wall, the ground follows the road
-        most = np.full(len(s.xy), -np.inf)
+        least = np.full(len(s.xy), np.inf)
         for name, v in z.items():
             if (name[0] == "stairs") == on_stairs:
-                most = np.fmax(most, v)
-        hard = np.where(np.isfinite(hard), hard, most)
+                least = np.fmin(least, v)     # where several surfaces meet, the ground joins the lowest: walls close the rest
+        hard = np.where(np.isfinite(hard), hard, least)
     if len(edge):
         h += heights.toward(at, edge, edge_height - ground(edge))
     for b in bridges:
@@ -458,7 +549,7 @@ def draw(plan, s, z, zones, mesh):
     if not plan.marks or not len(s.tri):
         return
     box = shapely.box(*s.xy.min(0), *s.xy.max(0))
-    lanes = [k for k, n in enumerate(s.names) if n[0] in zones and n[1] == "lane"]
+    lanes = [k for k, n in enumerate(s.names) if n[0] in zones and n[1] in ("lane", "lot")]
     tri = np.flatnonzero(np.isin(s.owner, lanes))
     found = [i for i in plan.mark_tree.query(box) if plan.marks[i][1] in zones]
     if not len(tri) or not found:
