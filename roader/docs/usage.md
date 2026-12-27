@@ -83,7 +83,7 @@ Any other key of a style works too, for example `kerb.surface` or `bridge.column
 
 - **Styles** are in `roader/roader/data/styles/`, one file for each kind of road. `classes` lists the MTK classes that use it. Copy a file to add a style.
 - **Materials** are listed in `data/textures/materials.json`: the size of the texture in metres and the file (paved, unpaved or structures) it goes to.
-- **Textures** are looked up first in `data/textures/human/` and then in `data/textures/generated/`. Put your own `granite_red.png` in `human` to replace the generated one.
+- **Textures** are looked up first in `data/textures/human/` and then in `data/textures/generated/`. Put your own `granite_salmon.png` in `human` to replace the generated one.
 
 ## How it decides
 

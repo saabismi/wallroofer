@@ -22,7 +22,7 @@ speckle = lambda: 11 * noise(0.8) + 7 * noise(2.0)
 joint = np.zeros((N, N), bool)
 joint[:, 0:2] = joint[:, 128:130] = True               # stones are 1 m long, the texture covers 2 m
 joint = joint | joint.T
-save("granite_red", (166, 98, 78), [speckle()], joint)
+save("granite_salmon", (203, 146, 124), [speckle()], joint)
 save("granite_grey", (150, 148, 144), [speckle()], joint)
 save("concrete", (156, 154, 148), [3 * noise(0.7) + 5 * noise(12)])
 save("railing_steel", (118, 124, 126), [2 * noise(1.0)])

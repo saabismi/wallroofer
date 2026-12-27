@@ -9,7 +9,7 @@ import pytest
 import rasterio
 import shapely
 
-from roader import cli, gltf, islands, marks, network, refine, second, shapes
+from roader import bays, cli, gltf, islands, marks, network, paths, photo, refine, second, shapes
 
 SIZE, X0, Y0 = 300, 1000.0, 2000.0
 
@@ -268,3 +268,58 @@ def test_the_other_half_of_a_divided_street_is_found(tmp_path):
     added, found = second.halves(SimpleNamespace(chains=[road], photo=look), marks.Detail([tmp_path / "photo.tif"]), [crossing], lanes)
     assert added.intersection(shapely.box(20, 37, 80, 43)).area > 0.9 * 360
     assert len(found) == 2 and found[0].parts[0][:2] == pytest.approx((7, 13), abs=1)
+
+
+def test_lines_between_parking_spots(tmp_path):
+    n = 300
+    gx, gy = np.meshgrid((np.arange(n) + 0.5) / 5, 60 - (np.arange(n) + 0.5) / 5)
+    grey = 120 + np.random.default_rng(2).normal(0, 3, (n, n))
+    grey[(np.abs(gy - 20) < 2.5) & (np.abs((gx - 11.05) % 2.5) < 0.2) & (gx > 10) & (gx < 50)] = 170
+    grey[(np.abs(gy - 20) < 2.5) & (np.abs(gx - 26) < 2.2)] = 60                                  # a parked car hides two of them
+    with rasterio.open(tmp_path / "photo.tif", "w", driver="GTiff", width=n, height=n, count=1, dtype="uint8", crs="EPSG:3067",
+                       transform=rasterio.transform.from_origin(0, 60, 0.2, 0.2)) as f:
+        f.write(np.clip(grey, 0, 255).astype("u1"), 1)
+    clear = SimpleNamespace(shade=0, covered=np.zeros(1), sample=lambda layer, at: np.zeros(at.shape[:-1]))
+    found = bays.find(clear, marks.Detail([tmp_path / "photo.tif"]), shapely.box(5, 12, 55, 50), shapely.Polygon())
+    x = np.sort([g.centroid.x for g in found])
+    assert 15 <= len(x) <= 17 and np.allclose(np.diff(x), 2.5, atol=0.45) and all(abs(g.centroid.y - 20) < 2.5 for g in found)
+    assert not bays.find(clear, marks.Detail([tmp_path / "photo.tif"]), shapely.box(5, 26, 55, 55), shapely.Polygon())
+
+
+def lawn(tmp_path, *drawn):
+    """A photo of a lawn of 80 x 80 m with asphalt in the given shapes."""
+    with rasterio.open(tmp_path / "lawn.tif", "w", driver="GTiff", width=400, height=400, count=3, dtype="uint8", crs="EPSG:3067",
+                       transform=rasterio.transform.from_origin(0, 80, 0.2, 0.2)) as f:
+        f.write(np.zeros((3, 400, 400), "u1"))
+    p = photo.Photo(tmp_path / "lawn.tif")
+    paved = p.paint(shapely.union_all(drawn))
+    p.hard, p.green = np.where(paved, 0.9, -0.9).astype("f4"), np.where(paved, 0.03, 0.18).astype("f4")
+    p.dark, p.shade = np.zeros_like(paved), np.zeros(paved.shape, "f4")
+    return p
+
+
+def test_a_path_across_a_lawn_is_found(tmp_path):
+    left, right = shapely.LineString([(10, 0), (10, 80)]), shapely.LineString([(70, 0), (70, 80)])
+    path = shapely.LineString([(10, 20), (70, 60)])
+    p = lawn(tmp_path, *(g.buffer(1.2) for g in (left, right, path)), shapely.LineString([(30, 5), (40, 5)]).buffer(1))      # and a worn patch
+    none = np.zeros(p.hard.shape, bool)
+    new, cuts = paths.find(p, np.array([left, right]), none, none)
+    assert len(new) == 1 and new[0].hausdorff_distance(path) < 1.5 and set(cuts) == {0, 1}
+    pieces = paths.cut(left, cuts[0])
+    assert len(pieces) == 2 and pieces[0].touches(pieces[1]) and new[0].touches(pieces[0])
+
+
+def test_a_grass_strip_parts_a_lot_from_the_road(tmp_path):
+    road, lot = shapely.box(0, 0, 80, 8), shapely.box(10, 10.4, 70, 40)
+    p = lawn(tmp_path, road, lot)
+    found = shapes.parking(p, road, road, np.zeros(p.hard.shape, bool), lot)
+    assert len(found) == 1 and found[0][0].area > 0.9 * lot.area and found[0][0].distance(road) > 1.2
+
+
+def test_a_building_of_a_later_scan_is_no_roof():
+    ground = np.ones((100, 100), bool)
+    ground[60:90, 60:90] = False
+    late, old = np.zeros((100, 100), bool), np.zeros((100, 100), bool)
+    late[10:40, 10:40], old[60:90, 60:90] = True, True
+    found = shapes.roofs(np.zeros((100, 100), bool), late | old, ground)
+    assert found[65:85, 65:85].all() and not found[:45, :45].any()
