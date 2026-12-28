@@ -24,6 +24,9 @@ STRIP = (1.2, 4.5)      # metres; width of a strip of grass or a hedge
 LONG = 9.0              # metres of the shortest strip
 ISLE = 12.0             # square metres of the smallest island that is no strip
 LEAD = 22.0             # metres of the longest way to a road that is looked for
+NOTCH = 5.0             # metres; half the width of a notch in the outline that may be a strip of grass
+BESIDE = 7.0            # metres from a road within which a lot lies along it
+BAY = 8, 35             # metres; length of a bus stop or lay-by
 CRUMB = 5.0             # square metres of a hole that is no island
 REACH = 15.0            # metres that a strip goes on up to an island in its line
 PALE = 0.15             # what the ground of a lot must be worth on average; gravel is worth less and keeps the shape that was found
@@ -382,14 +385,25 @@ def tidy(g, r=1.1):
     return shapes.polygons(calm.buffer(-0.7).buffer(1.4).buffer(-0.7))
 
 
+def closed(whole, apart):
+    """The outline over long, narrow notches: a strip of grass between two rows that is open at one end is still a strip inside the lot."""
+    filled = []
+    for p in shapely.get_parts(shapes.polygons(whole.buffer(NOTCH).buffer(-NOTCH).difference(whole).buffer(-0.2).buffer(0.2))):
+        long, wide = long_and_wide(p)
+        if long > 2 * LONG and p.area / long < 1.6 * STRIP[1] and p.intersection(apart).area < 0.1 * p.area:
+            filled.append(p.buffer(0.25))
+    return shapes.polygons(shapely.union_all([whole, *filled])) if filled else whole
+
+
 def lot(photo, g, apart):
     """A clean shape in place of a detected lot. `apart`: roads and buildings, which cut it."""
     if g.area < LEAST:
         return shapes.polygons(tidy(g).difference(apart))
     whole = shapes.polygons(shapely.union_all([shapely.Polygon(p.exterior) for p in shapely.get_parts(g)]))
+    apart = shapes.around(apart, whole.buffer(MARGIN + 3))
+    whole = closed(whole, apart)
     core = whole.buffer(-ARM).buffer(ARM)
     out = []
-    apart = shapes.around(apart, whole.buffer(MARGIN + 3))
     for p in shapely.get_parts(core):
         worth = Worth(photo, p, apart)
         if p.area < LEAST / 2 or worth.value[within(p.buffer(-0.5), worth.grid)].mean() < PALE:           # small, or not asphalt
@@ -403,14 +417,41 @@ def lot(photo, g, apart):
     return shapes.polygons(shapely.union_all([clean, *shapely.buffer(arms, 0.4)]).difference(apart))
 
 
+def bay(g, lanes):
+    """The part of a lot that belongs to the road: a bus stop or lay-by, where the verge between them is paved for a stretch.
+
+    The lot keeps the distance to the road there that it has along the grass beside it.
+    """
+    edge = shapes.around(lanes, g.buffer(BESIDE + 2)).boundary.intersection(g.buffer(BESIDE))
+    edge = shapely.line_merge(edge) if edge.geom_type == "MultiLineString" else edge
+    out = []
+    for line in shapely.get_parts(edge):
+        if line.geom_type != "LineString" or line.length < 3 * BAY[0]:
+            continue
+        at = shapely.line_interpolate_point(line, np.arange(0, line.length, 1.0))
+        far = shapely.distance(at, g)
+        on = ndimage.binary_closing(np.r_[False, far < 0.4, False], np.ones(3))[1:-1]
+        verge = far[(far > 1.0) & (far < BESIDE - 1)]
+        if len(verge) < 1.5 * on.sum():
+            continue
+        label, n = ndimage.label(on)
+        for k in range(1, n + 1):
+            here = np.flatnonzero(label == k)
+            if BAY[0] <= len(here) <= BAY[1]:
+                wide = float(np.median(verge))
+                out.append(shapely.LineString(at[here]).buffer(wide).intersection(g))
+    return shapes.polygons(shapely.union_all(out)) if out else shapely.Polygon()
+
+
 def without_crumbs(g):
     """Without holes too small for an island."""
     return shapely.union_all([shapely.Polygon(p.exterior, [r for r in p.interiors if shapely.Polygon(r).area > CRUMB]) for p in shapely.get_parts(g)])
 
 
 def everything(photo, found, lanes, apart, only=None):
-    """Clean shapes for all detected lots, (area, facts), and their missing ways to a road. `only`: where they are needed."""
-    before = [g for g, _ in found]
+    """Clean shapes for all detected lots, (area, facts), and their missing ways to a road, and the bays that belong to the road. `only`: where
+    they are needed."""
+    before, bays = [g for g, _ in found], []
     tree = shapely.STRtree(before)
     def one(n):
         g = before[n]
@@ -423,7 +464,12 @@ def everything(photo, found, lanes, apart, only=None):
         if g.area < LEAST or new.is_empty:
             return new
         more = ways(photo, new, lanes, beside)
-        return new if more.is_empty else shapes.polygons(new.union(more).difference(beside))
+        new = new if more.is_empty else shapes.polygons(new.union(more).difference(beside))
+        found = bay(new, lanes)
+        if not found.is_empty:
+            bays.append(found)
+            new = shapes.opened(shapes.polygons(new.difference(found)), 0.5)
+        return new
     with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
         new = list(pool.map(one, range(len(found))))
-    return [(g, facts) for g, (_, facts) in zip(new, found) if g.area > 8]
+    return [(g, facts) for g, (_, facts) in zip(new, found) if g.area > 8], shapely.union_all(bays)

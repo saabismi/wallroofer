@@ -41,6 +41,8 @@ def surface_of(photo, points, style):
 
 
 class Roads:
+
+    bays = shapely.Polygon()                                       # bus stops and lay-bys, found with the parking areas
     def __init__(self, lines, classes, levels, ids, library, photo, points, specs):
         self.lines, self.classes, self.levels, self.ids, self.photo = lines, classes, levels, ids, photo
         self.library, self.specs = library, specs

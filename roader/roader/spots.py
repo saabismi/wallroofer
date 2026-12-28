@@ -6,7 +6,7 @@ from . import shapes
 
 WIDE, DEEP = 2.5, 5.0       # metres of one spot
 LEAST = 200                 # square metres of a lot that gets spots
-AISLE = 5.2                 # metres of free ground in front of a spot, to turn in and out
+AISLE = 4.5                 # metres of free ground in front of a spot, to turn in and out
 LANE = 3.0                  # metres of the narrowest way through the lot
 FEWEST = 4                  # spots in a row, at least
 CORNER = 35                 # degrees from which a side of the lot ends
@@ -81,6 +81,8 @@ class Lot:
         self.keep = shapely.union_all([shapely.Point(g).buffer(GATE) for g in gates]) if len(gates) else shapely.Polygon()
         self.keep = self.keep.union(passages(lot))
         self.spots, self.fronts, self.rows = shapely.Polygon(), shapely.Polygon(), []
+        empty = shapely.get_parts(shapes.polygons(lot.buffer(-LANE / 2 + 0.05)))
+        self.apart = [p for p in empty if not any(p.dwithin(shapely.Point(g), LANE + 1) for g in gates)]
 
     def fit(self, line, both=False):
         """The spots that fit along a line; `both`: two rows back to back on it."""
@@ -126,14 +128,15 @@ class Lot:
     def reached(self, spots):
         """The ground that a car can get to from the ways in, when `spots` are taken."""
         way = shapes.polygons(self.lot.difference(spots).buffer(-LANE / 2 + 0.05))
-        parts = [p for p in shapely.get_parts(way)]
+        parts = shapely.get_parts(way).tolist()
         if not parts:
             return shapely.Polygon()
-        if len(self.gates):
-            on = [p for p in parts if any(p.dwithin(shapely.Point(g), LANE + 1) for g in self.gates)]
-            if on:
-                return shapely.union_all(on).buffer(LANE / 2 + 0.1)
-        return max(parts, key=lambda p: p.area).buffer(LANE / 2 + 0.1)
+        at = [p for p in parts if any(p.dwithin(shapely.Point(g), LANE + 1) for g in self.gates)]
+        for whole in self.apart:                                   # what no known way in leads to: its largest part
+            inside = [p for p in parts if p.intersects(whole)]
+            if inside and not any(p is q for p in inside for q in at):
+                at.append(max(inside, key=lambda p: p.area))
+        return shapely.union_all(at).buffer(LANE / 2 + 0.1)
 
     def add(self, row):
         """Take a row, if every spot can still be reached; else without its ends, so that cars get around it."""
@@ -211,7 +214,7 @@ def lay_out(lot, gates=(), look=None):
     if led:                                                    # rows stand along the grass strips between them
         lead = way(inside[0])
         strips = shapely.union_all(inside)                         # cars drive around their ends and along slanted sides
-        rest = [g for g in around if not any(g is q for q in inside) and (abs(np.sin(way(g) - lead)) < 0.35 or abs(np.sin(way(g) - lead)) > 0.95 and g.distance(strips) > DEEP + AISLE)]
+        rest = [g for g in around if not any(g is q for q in inside) and (abs(np.sin(way(g) - lead)) < 0.5 or abs(np.sin(way(g) - lead)) > 0.95 and g.distance(strips) > DEEP + AISLE)]
         around = inside + sorted(rest, key=lambda g: (abs(np.sin(way(g) - lead)) > 0.5, -g.length))
     elif around[0].length > 40:                                    # cars drive around the ends of the rows along a short end
         around = [g for g in around if abs(np.sin(way(g) - way(around[0]))) < 0.5 or g.length > 0.6 * around[0].length]
