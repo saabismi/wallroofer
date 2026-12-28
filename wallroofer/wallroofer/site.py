@@ -17,6 +17,7 @@ from .roofs import SKIRT, Cell, Roof, axes, cuts, divide, fit, fit_one, quality
 PARAPET = 0.35
 SPOT, SPOT_WALL = 2.5, 1.6      # a door on the map is this close to its wall at most, and the wall at least this long
 INNER = 6.0               # a door in a recess can be given at the edge of the building, this far from its wall
+BALCONY_APART = 7.5      # columns of balconies on one side are at least this far apart, but for the two at one stairwell
 FLATS = 8.0               # a wall this long gets its windows by stairwells
 ROW_HOUSE = 3             # styles with a door in every third bay or closer have one for each home
 ABOVE_ROOF = 0.3          # a window this much above a lower roof beside it
@@ -279,6 +280,7 @@ def outward(wall):
 
 class SitePart(Part):
     """One part of a real building. x and y are metres from the tile centre, z from the ground."""
+    columns = None              # places of the balcony columns so far, outside Otaniemi
     falling_ground = False      # True: steps at a door go on down to where the ground is
 
     def __init__(self, spec, polygon, roof, base, mesh, log, library, terrain):
@@ -689,11 +691,13 @@ class SitePart(Part):
                     continue
                 if i in balconies and recessed and L >= 2 * corner + LOGGIA_W:     # a balcony is wider than a window: keep it off the corner
                     c = min(max(c, corner + LOGGIA_W / 2), L - corner - LOGGIA_W / 2)
+                if i in balconies and "every" in b and not self.balcony_fits(name, c):
+                    balconies = [j for j in balconies if j != i]
                 if i in balconies and recessed and floor > max(q["ground"] for q in under(c - 1, c + 1)) \
-                        and add("loggia", (s["wall"], LOGGIA_W, LOGGIA_H), c, floor, 0.2):
+                        and add("loggia", (s["wall"], LOGGIA_W, LOGGIA_H), c, floor, 0.2) and self.balcony_at(name, c):
                     continue
                 if i in balconies and not recessed and k > -lower(c) \
-                        and add("balcony_door", self.lib.doors["balcony"], c, floor + 0.02, 0.2):
+                        and add("balcony_door", self.lib.doors["balcony"], c, floor + 0.02, 0.2) and self.balcony_at(name, c):
                     continue
                 if fits and (long or bands) and sides:
                     t = fits[i % len(fits)]
@@ -717,6 +721,26 @@ class SitePart(Part):
         found = [o for _, o in found[len(placed):]]
         return joined(found) if bands else found
 
+    def balcony_fits(self, name, c, pair=None):
+        """Whether a balcony column can be here: a flat has one, so the next one on the same side of the building is some way off.
+        pair: the stairwell of the column; the flats on both sides of it may have theirs side by side."""
+        if self.columns is None:
+            return True
+        w = self.walls[name]
+        spot, n, pair = w["p"] + w["u"] * c, outward(w), None if pair is None else round(pair, 1)
+        for q, m, other in self.columns:
+            d = np.hypot(*(spot - q))
+            if n @ m > 0.7 and 0.1 < d < BALCONY_APART and (pair is None or other != pair):
+                return False
+        return True
+
+    def balcony_at(self, name, c, pair=None):
+        """Remember a balcony that was built."""
+        spot = self.walls[name]["p"] + self.walls[name]["u"] * c
+        if self.columns is not None and all(np.hypot(*(spot - q)) > 0.1 for q, _, _ in self.columns):
+            self.columns.append((spot, outward(self.walls[name]), None if pair is None else round(pair, 1)))
+        return True
+
     def by_stairwell(self, name, win, found, add_window, add_door, add):
         """The openings of a block of flats: the same flats on both sides of every stairwell, whose windows are between the floors."""
         s, w, kinds = self.s, self.walls[name], self.lib.windows
@@ -735,7 +759,7 @@ class SitePart(Part):
                 items = [(kind, off) for kind, off in plan["balcony" if w["yard"] else "front"] if off + wide(kind) / 2 <= room * 1.1]
                 if items:
                     k = min(1.12, max(0.9, room / (items[-1][1] + wide(items[-1][0]) / 2 + 0.5)))
-                    row += [(kind, axis + way * off * k) for kind, off in items]
+                    row += [(kind, axis + way * off * k, i) for kind, off in items]
         doorway = {round(c, 2): max([o["z1"] for _, o in found if o["kind"] == "door" and o["s0"] - 0.5 < c < o["s1"] + 0.5], default=None) for c in axes}
         for k in range(-max(c["lower"] for c in self.cells(name)), s["storeys"]):
             floor = self.floor(k)
@@ -746,19 +770,24 @@ class SitePart(Part):
                     z = max(floor + t[3], top + ABOVE_DOOR + 0.1)
                     if z < floor + s["storey_h"]:
                         add("window", t, c, z, 0.3)
-            for kind, c in row:
+            for kind, c, pair in row:
                 if not corner < c < L - corner or k < -lower(c) or self.given(name, k, c):
                     continue
                 if kind == "balcony":
+                    if recessed and L >= 2 * corner + LOGGIA_W:         # wider than a window: keep it off the corner
+                        c = min(max(c, corner + LOGGIA_W / 2), L - corner - LOGGIA_W / 2)
+                    if not self.balcony_fits(name, c, pair):
+                        kind = "main"
+                if kind == "balcony":
                     ground = max(q["ground"] for q in self.cells(name) if q["a"] <= c + 1 and q["b"] >= c - 1)
-                    if recessed and floor > ground and add("loggia", (s["wall"], LOGGIA_W, LOGGIA_H), c, floor, 0.3):
+                    if recessed and floor > ground and add("loggia", (s["wall"], LOGGIA_W, LOGGIA_H), c, floor, 0.3) and self.balcony_at(name, c, pair):
                         continue
-                    if not recessed and k > -lower(c) and add("balcony_door", self.lib.doors["balcony"], c, floor + 0.02, 0.3):
+                    if not recessed and k > -lower(c) and add("balcony_door", self.lib.doors["balcony"], c, floor + 0.02, 0.3) and self.balcony_at(name, c, pair):
                         continue
                     kind = "main"
                 t = kinds[names.get(kind, kind)]
                 add_window(t, c, floor + (t[3] if kind == "small" else win.get("sill", t[3])))
-        for kind, c in row:                                     # low windows high up in a tall plinth
+        for kind, c, _ in row:                                  # low windows high up in a tall plinth
             t = kinds[names.get(kind, "small")] if kind != "balcony" else kinds[names["main"]]
             near = [q for q in self.cells(name) if q["a"] < c + t[1] / 2 - 0.01 and q["b"] > c - t[1] / 2 + 0.01]
             if near and kind != "small" and t[4]:
@@ -1600,8 +1629,10 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
                 w["stretches"] = [(q, at) for q in stretches for at in [q.place(w)] if at is not None]
     fit_doors(given.get("doors") or shown, bool(given.get("doors")), parts, inside, style, library)
     if outside:
+        columns = []                                            # of balconies, over the whole building
         for p in parts:
-            p.falling_ground = True
+            p.falling_ground = p.light_balconies = True
+            p.columns = columns
         find_stairwells(parts, bool(given.get("doors")))
     stair_doors(given.get("stair_doors", ()), parts, inside, style, library, terrain)
     for area, height in passages:

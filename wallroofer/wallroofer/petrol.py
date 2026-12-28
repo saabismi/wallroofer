@@ -45,16 +45,28 @@ def slab(face, outline, under, top, p, beside=None):
     for t in triangles(outline):
         face([(*q, top - p["parapet"]) for q in t], t, p["roof"])
         face([(*q, under) for q in t[::-1]], t[::-1], p["ceiling"])
+    usual = [[0, p["stripe"][0], p["edge"]], [*p["stripe"], p["colour"]], [p["stripe"][1], p["thick"], p["edge"]]]
+    for z0, z1, mat, *out in p.get("bands") or usual:           # a band with a fourth number stands out from the edge
+        band(face, orient(outline.buffer(out[0], join_style="mitre") if out else outline), under + z0, under + z1, mat, bool(out))
     c = np.asarray(orient(outline).exterior.coords)
-    low, high = under + p["stripe"][0], under + p["stripe"][1]
     for a, b in zip(c, c[1:]):
         L = float(np.hypot(*(b - a)))
-        if L < 0.02:
-            continue
-        for z0, z1, mat in ((under, low, p["edge"]), (low, high, p["colour"]), (high, top, p["edge"])):
-            if z1 - z0 > 0.01:
-                face([(*a, z0), (*b, z0), (*b, z1), (*a, z1)], [(0, z0), (L, z0), (L, z1), (0, z1)], mat)
-        face([(*b, top - p["parapet"]), (*a, top - p["parapet"]), (*a, top), (*b, top)], [(0, 0), (L, 0), (L, p["parapet"]), (0, p["parapet"])], p["edge"])
+        if L > 0.02:
+            face([(*b, top - p["parapet"]), (*a, top - p["parapet"]), (*a, top), (*b, top)], [(0, 0), (L, 0), (L, p["parapet"]), (0, p["parapet"])], p["edge"])
+
+
+def band(face, outline, z0, z1, mat, ledges=False):
+    """A strip round the outline, with its upper and lower side if it stands out."""
+    c = np.asarray(outline.exterior.coords)
+    for a, b in zip(c, c[1:]):
+        L = float(np.hypot(*(b - a)))
+        if L > 0.02 and z1 - z0 > 0.01:
+            face([(*a, z0), (*b, z0), (*b, z1), (*a, z1)], [(0, z0), (L, z0), (L, z1), (0, z1)], mat)
+    if ledges:
+        rim = shapely.difference(outline, outline.buffer(-0.35, join_style="mitre"))
+        for t in triangles(rim):
+            face([(*q, z1) for q in t], t, mat)
+            face([(*q, z0) for q in t[::-1]], t[::-1], mat)
 
 
 def pumps(face, outline, under, p, level, beside=None):
@@ -82,16 +94,30 @@ def pumps(face, outline, under, p, level, beside=None):
         floor = max(level(*g.at(a, b)) for a in stops)
         g.box(stops[0] - 0.8, stops[-1] + 0.8, b - ISLAND / 2, b + ISLAND / 2, floor - 1.0, floor + KERB, "plinth_concrete")
         for a in stops:
-            facades.column(face, g.at(a, b), floor, under, dict(radius=p["radius"], material=p["post"]))
+            facades.column(face, g.at(a, b), floor, under, dict({"size": p["size"]} if p.get("size") else {"radius": p["radius"]}, material=p["post"]), u)
             places.append(g.at(a, b))
             features.append(dict(kind="column", source="assumed", confidence=0.4))
-        for a, d in zip(stops, stops[1:]):
-            m, z = (a + d) / 2, floor + KERB
-            g.box(m - PUMP[0] / 2, m + PUMP[0] / 2, b - PUMP[1] / 2, b + PUMP[1] / 2, z, z + 0.95, p["pump"])
-            g.box(m - PUMP[0] / 2 + 0.03, m + PUMP[0] / 2 - 0.03, b - PUMP[1] / 2 + 0.03, b + PUMP[1] / 2 - 0.03, z + 0.95, z + 1.4, "trim_dark")
-            g.box(m - PUMP[0] / 2, m + PUMP[0] / 2, b - PUMP[1] / 2, b + PUMP[1] / 2, z + 1.4, z + PUMP[2], p["colour"])
+        spots = [(a + d) / 2 for a, d in zip(stops, stops[1:])]
+        if p.get("pump_at"):                                    # pumps beside the columns: distances from each of them
+            spots = [a + d for a in stops for d in p["pump_at"]]
+        for m in spots:
+            pump(g, m, b, floor + KERB, p)
             features.append(dict(kind="pump", source="assumed", confidence=0.4))
     return features, places
+
+
+def pump(g, a, b, z, p):
+    """A pump: a coloured body, a dark front with its displays, a coloured top and the hoses at its ends."""
+    L, W, H = PUMP
+    low, top = p.get("pump_foot") or p["pump"], p.get("pump_top") or p["colour"]
+    g.box(a - L / 2, a + L / 2, b - W / 2, b + W / 2, z, z + 0.45, low)
+    g.box(a - L / 2, a + L / 2, b - W / 2, b + W / 2, z + 0.45, z + 0.95, p["pump"])
+    g.box(a - L / 2 + 0.03, a + L / 2 - 0.03, b - W / 2 + 0.03, b + W / 2 - 0.03, z + 0.95, z + 1.4, "trim_dark")
+    g.box(a - L / 2, a + L / 2, b - W / 2, b + W / 2, z + 1.4, z + H, top)
+    for s in (-1, 1):
+        for q in (-0.12, 0.12):
+            x = a + s * (L / 2 + 0.05)
+            g.box(x - 0.04, x + 0.04, b + q - 0.04, b + q + 0.04, z + 0.55, z + 1.25, "trim_dark")
 
 
 def sign(face, at, along, ground, p):
@@ -136,6 +162,9 @@ def draw(mesh, footprint, cells, ground, below, terrain, base, library, neighbou
     slab(mesh.face, outline, under, top, p)
     features, _ = pumps(mesh.face, outline, under, p, lambda x, y: float(terrain(x, y)), beside)
     features.append(dict(kind="canopy", height=round(top - ground, 2), source="point cloud" if heights else "assumed", confidence=0.8 if heights else 0.3))
+    for q in p.get("sign_on_edge") or ():                       # the name on the edge of the canopy
+        board(mesh.face, dict(q, at=None), None, library, under - ground, ground, outline)
+        features.append(dict(kind="sign", source="set by hand", confidence=1.0))
     spot = sign_place(outline, roads, shapely.union_all([outline, *neighbours])) if p.get("sign") else None
     if spot:
         at, along = spot
@@ -155,3 +184,150 @@ def extra(face, item, local, library, sizes):
     top = item.get("top", p["height"])
     slab(face, outline, top - p["thick"], top, p)
     pumps(face, outline, top - p["thick"], p, lambda x, y: item.get("bottom", 0.0))
+
+
+def board(face, item, local, library, bottom=None, ground=0.0, outline=None):
+    """A sign with the same picture on both sides, such as a price pylon.
+
+    at, bearing (the way its front looks), material; width and height if not those of the material; bottom, the height of its
+    lower edge; depth, sides (material of its edges), base ([how far it reaches out, height] of a concrete foot),
+    legs (how high it stands on two legs, and their material), one_sided. On the edge of a canopy: side (compass bearing) and along
+    (metres from the middle of that side) instead of at and bearing.
+    """
+    info = library.materials[item["material"]]
+    W, H, D = item.get("width", info["width_m"]), item.get("height", info["height_m"]), item.get("depth", 0.3)
+    if item.get("at") is None:
+        c, best = np.asarray(outline.exterior.coords), None
+        a = math.radians(item["side"])
+        for p, q in zip(c, c[1:]):
+            d = (q - p) / max(float(np.hypot(*(q - p))), 1e-6)
+            if best is None or np.array((d[1], -d[0])) @ (math.sin(a), math.cos(a)) > best[0]:
+                best = float(np.array((d[1], -d[0])) @ (math.sin(a), math.cos(a))), (p + q) / 2, d
+        _, middle, u = best
+        at, z = middle + u * item.get("along", 0.0) + np.array((u[1], -u[0])) * (D / 2 + item.get("out", 0.0)), ground + bottom + item.get("bottom", 0.0)
+    else:
+        a = math.radians(item["bearing"])
+        at, u, z = local(item["at"]), np.array((math.cos(a), -math.sin(a))), ground + item.get("bottom", 0.0)
+    g, sides, legs = Block(face, at, u), item.get("sides", "trim_dark"), item.get("legs")
+    if legs:
+        for s in (-1, 1):
+            x = s * (W / 2 - 0.09)
+            g.box(x - 0.09, x + 0.09, -D / 2, D / 2, z - 0.4, z + legs[0], legs[1])
+        z += legs[0]
+    if item.get("base"):
+        out, high = item["base"]
+        g.box(-W / 2 - out, W / 2 + out, -D / 2 - out, D / 2 + out, z - 0.6, z + high, "plinth_concrete")
+        z += high
+    g.box(-W / 2, W / 2, -D / 2, D / 2, z, z + H, sides)
+    for s in (1 if item.get("at") is None else -1,) if item.get("one_sided") else (1, -1):
+        p, q = g.at(-s * W / 2, -s * (D / 2 + 0.012)), g.at(s * W / 2, -s * (D / 2 + 0.012))
+        face([(*p, z), (*q, z), (*q, z + H), (*p, z + H)], [(0, 0), (1, 0), (1, 1), (0, 1)], item["material"])
+    if item.get("ball"):                                        # the green ball of Neste Oil with its light blue shade
+        r, x, h = item["ball"]
+        for s in (1, -1):
+            for R, X, out, mat in ((r, x, 0.1, "trim_neste_green"), (0.55 * r, x - 0.62 * r, 0.14, "trim_neste_sky"), (0.42 * r, x - 0.48 * r, 0.17, "trim_white")):
+                disc(face, g, s * X if s > 0 else -X, -s, D / 2 + out, z + h, R, mat, W / 2 if mat != "trim_neste_green" else None)
+
+
+def disc(face, g, x, way, out, z, r, mat, half=None):
+    """A thin round plate on one side of a sign, cut off at its edges if half its width is given."""
+    ring = [(x + r * math.cos(a), z + r * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 25)[:-1]]
+    if half is not None:
+        ring = [(min(max(q, -half), half), h) for q, h in ring]
+    if way > 0:                                                 # the other side is seen from the other way
+        ring = ring[::-1]
+    face([(*g.at(q, way * out), h) for q, h in ring], [(q, h) for q, h in ring], mat)
+    for (a, h), (b, k) in zip(ring, ring[1:] + ring[:1]):
+        face([(*g.at(a, way * (out - 0.1)), h), (*g.at(b, way * (out - 0.1)), k), (*g.at(b, way * out), k), (*g.at(a, way * out), h)][::-1],
+             [(0, 0), (0.2, 0), (0.2, 0.1), (0, 0.1)], mat)
+
+
+# Letters as strokes on a grid 1 wide and 1.2 high from their left lower corner, in the way of Neste's old and new names.
+LETTERS = {"N": [(0, 0, 0, 1.2), (0, 1.2, 1, 1.2), (1, 0, 1, 1.2)], "E": [(0, 0, 0, 1.2), (0, 0, 1, 0), (0, 0.6, 0.9, 0.6), (0, 1.2, 1, 1.2)],
+           "S": [(0, 0, 1, 0), (1, 0, 1, 0.6), (0, 0.6, 1, 0.6), (0, 0.6, 0, 1.2), (0, 1.2, 1, 1.2)], "T": [(0.5, 0, 0.5, 1.2), (0, 1.2, 1, 1.2)],
+           "O": [(0, 0, 0, 1.2), (1, 0, 1, 1.2), (0, 0, 1, 0), (0, 1.2, 1, 1.2)], "I": [(0.1, 0, 0.1, 1.2)], "L": [(0, 0, 0, 1.2), (0, 0, 0.9, 0)]}
+
+
+def letters(face, item, local):
+    """Upright letters on a frame, such as a name on a roof: at (the middle), bearing (the way they look), text, height, bottom, material."""
+    a = math.radians(item["bearing"])
+    g, k, z = Block(face, local(item["at"]), (-math.cos(a), math.sin(a))), item["height"] / 1.4, item["bottom"]
+    steps = [0.75 if c in " I" else 1.5 for c in item["text"]]
+    x, t, d = -(sum(steps) - 0.5) * k / 2, 0.11 * k, item.get("depth", 0.12) / 2
+    ends = x, -x
+    for c, w in zip(item["text"], steps):
+        for x0, z0, x1, z1 in LETTERS.get(c, ()):
+            g.box(x + x0 * k - t, x + x1 * k + t, -d, d, z + (z0 + 0.1) * k - t, z + (z1 + 0.1) * k + t, item.get("material", "trim_white"))
+        x += w * k
+    for h in (0.25, 0.95):                                      # the frame behind them
+        g.box(ends[0], ends[1], d + 0.03, d + 0.07, z + h * k, z + h * k + 0.05, "trim_dark")
+    for q in np.linspace(ends[0] + 0.2, ends[1] - 0.2, 4):
+        g.box(q - 0.03, q + 0.03, d + 0.03, d + 0.09, z - 0.3, z + 1.2 * k, "trim_dark")
+
+
+def concrete_canopy(face, item, local):
+    """A canopy cast in concrete whose underside comes down in steps from the long sides to the columns and curves up at both ends.
+
+    outline: corners of the roof. bearing: of the long axis, which goes through its middle. top, edge (thickness of the thin rim), roof, material.
+    steps: [distance from the long side, height of its underside], from the edge inwards. ends: length of the curved ends.
+    columns: along (from the middle), across, radius. light: material of the light tubes along the steps. bottom: height of the ground.
+    """
+    outline = orient(shapely.Polygon([local(q) for q in item["outline"]]))
+    a = math.radians(item["bearing"])
+    g = Block(face, np.asarray(outline.centroid.coords[0]), (math.sin(a), math.cos(a)))
+    own = lambda q: (float((np.asarray(q) - g.c) @ g.u), float((np.asarray(q) - g.c) @ g.v))
+    flat = orient(shapely.Polygon([own(q) for q in outline.exterior.coords]))
+    top, rim, mat = item["top"], item["top"] - item["edge"], item.get("material", "concrete_light")
+    P = lambda s, d, z: (*g.at(s, d), z)
+    for t in triangles(flat):
+        face([P(*q, top) for q in t], t, item["roof"])
+        face([P(*q, rim) for q in t[::-1]], t[::-1], mat)
+    c = list(flat.exterior.coords)
+    for p, q in zip(c, c[1:]):
+        L = math.dist(p, q)
+        face([P(*p, rim), P(*q, rim), P(*q, top), P(*p, top)], [(0, 0), (L, 0), (L, top - rim), (0, top - rim)], item.get("trim", "trim_dark"))
+    s0, d0, s1, d1 = flat.buffer(-0.3, join_style="mitre").bounds
+    half = min(-d0, d1) + 0.3
+    lowest = item["steps"][-1][1]
+    E, wide = item["ends"], half - item["steps"][0][0] * 0.35   # the curved ends are a bit wider than the upper step
+
+    def across(s):
+        """How far the underside reaches at a distance along the axis, inside the rim."""
+        cut = flat.buffer(-0.3, join_style="mitre").intersection(LineString([(s, -99), (s, 99)]))
+        lo, hi = (cut.bounds[1], cut.bounds[3]) if not cut.is_empty else (0.0, 0.0)
+        return max(lo, -wide), min(hi, wide)
+    above = rim
+    for k, (inset, z) in enumerate(item["steps"]):              # the stepped middle
+        w = half - inset
+        g.box(s0 + E, s1 - E, -w, w, z, above + 0.02, mat)
+        if item.get("light"):
+            for d in (-1, 1):
+                y = d * (w + 0.07)
+                g.box(s0 + E + 0.3, s1 - E - 0.3, y - 0.05, y + 0.05, above - 0.17, above - 0.07, item["light"])
+        above = z
+    rise = [(E * (1 - math.cos(v)), lowest + (rim - lowest) * (1 - math.sin(v))) for v in np.linspace(math.pi / 2, 0, 9)]
+    for way, end in ((-1, s0), (1, s1)):
+        line = [(end - way * x, z) for x, z in rise]            # from the lowest step up to the tip
+        for (p, z0), (q, z1) in zip(line, line[1:]):
+            (a0, a1), (b0, b1) = across(p), across(q)
+            L = math.hypot(q - p, z1 - z0)
+            pts, uv = [P(p, a0, z0), P(p, a1, z0), P(q, b1, z1), P(q, b0, z1)], [(a0, 0), (a1, 0), (b1, L), (b0, L)]
+            face(*((pts, uv) if way < 0 else (pts[::-1], uv[::-1])), mat)
+            for d, a, b in ((-1, a0, b0), (1, a1, b1)):         # its sides, up to the rim
+                pts, uv = [P(p, a, z0), P(q, b, z1), P(q, b, rim), P(p, a, rim)], [(p, z0), (q, z1), (q, rim), (p, rim)]
+                face(*((pts[::-1], uv[::-1]) if (d > 0) == (way > 0) else (pts, uv)), mat)
+        x = end - way * E                                       # and the wall towards the steps
+        lo, hi = across(x)
+        q, uv = [P(x, lo, lowest), P(x, hi, lowest), P(x, hi, rim), P(x, lo, rim)], [(0, 0), (hi - lo, 0), (hi - lo, rim - lowest), (0, rim - lowest)]
+        face(*((q[::-1], uv[::-1]) if way < 0 else (q, uv)), mat)
+    ground = item.get("bottom", 0.0)
+    pillars = item["columns"]
+    p = {**item["sizes"], **item.get("pumps", {})}
+    for s in pillars["along"]:
+        reach = max(abs(d) for d in pillars["across"])
+        g.box(s - 0.75, s + 0.75, -reach - 1.2, reach + 1.2, ground - 0.8, ground + KERB, "plinth_concrete")
+        for d in pillars["across"]:
+            facades.column(face, g.at(s, d), ground, lowest, dict(radius=pillars["radius"], material=mat), g.u)
+        turned = Block(face, g.at(s, 0), g.v)
+        for d in item.get("pump_at", (0.0,)):
+            pump(turned, d, 0.0, ground + KERB, p)

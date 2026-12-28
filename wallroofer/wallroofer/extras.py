@@ -23,7 +23,7 @@ ON_ROOF = "drum", "canopy"      # these stand on a roof, which goes on under the
 def add(mesh, items, middle, ground, library):
     """Draw the items into a mesh whose origin is the map point `middle` at height zero."""
     draw = dict(chimney=chimney, pipe=pipe, block=block, panel=panel, auditorium=auditorium, drum=drum, canopy=canopy, columns=columns,
-                petrol_canopy=petrol_canopy, price_sign=price_sign)
+                petrol_canopy=petrol_canopy, price_sign=price_sign, sign=sign, letters=letters, concrete_canopy=concrete_canopy)
     for i, item in enumerate(items):
         kind = item.get("kind")
         if kind not in draw:
@@ -382,3 +382,18 @@ def price_sign(face, item, local, library):
     a = math.radians(item["bearing"])
     petrol.sign(face, local(item["at"]), (math.cos(a), -math.sin(a)), item.get("bottom", 0.0),
                 dict(sizes, sign=item.get("height", sizes["sign"]), colour=item.get("colour", sizes["colour"])))
+
+
+def sign(face, item, local, library):
+    """A sign with a picture on both sides, such as a price pylon (see petrol.board)."""
+    petrol.board(face, dict(item, material=known(item["material"], library)), local, library)
+
+
+def letters(face, item, local, _):
+    """Upright letters, such as a name on a roof (see petrol.letters)."""
+    petrol.letters(face, item, local)
+
+
+def concrete_canopy(face, item, local, library):
+    """A canopy cast in concrete with a stepped underside (see petrol.concrete_canopy)."""
+    petrol.concrete_canopy(face, dict(item, sizes=library.styles["23_huoltoasema_katos"]["parts"][0]["petrol"]), local)

@@ -90,6 +90,8 @@ class Mesh:
 class Part:
     """One rectangular volume. Local axes: a runs along the ridge, b across it."""
 
+    light_balconies = False     # True: recessed balconies are white inside, with a panel and a rail in front
+
     def __init__(self, spec, mesh, log, library):
         self.s, self.mesh, self.log, self.lib = spec, mesh, log, library
         self.turned = spec.get("ridge", "x") == "y"
@@ -342,6 +344,8 @@ class Part:
         """Recessed balcony: an open room in the wall with a door at the back and a parapet."""
         P = lambda s, z, d: self.at(name, s, z, -d)
         s0, s1, z0, z1, r, wall = o["s0"], o["s1"], o["z0"], o["z1"], LOGGIA_D, self.facade(name)
+        if self.light_balconies and not o.get("parapet"):
+            return self.light_loggia(name, o)
         tex, w, h = self.lib.doors["balcony"]
         a, b, c = (s0 + s1 - w) / 2, (s0 + s1 + w) / 2, z0 + h
         self.quad([P(a, z0, r), P(b, z0, r), P(b, c, r), P(a, c, r)], tex, [(0, 0), (1, 0), (1, 1), (0, 1)])
@@ -353,6 +357,26 @@ class Part:
         self.quad([P(s1, z0, r), P(s1, z0, 0), P(s1, z1, 0), P(s1, z1, r)], wall)
         material, height = o.get("parapet") or ("render_white", 1.0)
         self.outside_box(name, s0, s1, -0.1, 0, z0, z0 + height, material)
+
+    def light_loggia(self, name, o):
+        """A recessed balcony that can't be taken for a dark window: white inside, a door and a window at the back,
+        a panel in front of the wall and a round rail over it."""
+        P = lambda s, z, d: self.at(name, s, z, -d)
+        s0, s1, z0, z1, r, wall = o["s0"], o["s1"], o["z0"], o["z1"], LOGGIA_D, self.facade(name)
+        inside = "render_white"
+        self.quad([P(s0, z0, r), P(s1, z0, r), P(s1, z1, r), P(s0, z1, r)], inside)
+        self.quad([P(s0, z0, 0), P(s1, z0, 0), P(s1, z0, r), P(s0, z0, r)], "plinth_concrete")
+        self.quad([P(s0, z1, r), P(s1, z1, r), P(s1, z1, 0), P(s0, z1, 0)], "trim_white")
+        self.quad([P(s0, z0, 0), P(s0, z0, r), P(s0, z1, r), P(s0, z1, 0)], inside)
+        self.quad([P(s1, z0, r), P(s1, z0, 0), P(s1, z1, 0), P(s1, z1, r)], inside)
+        m, d = (s0 + s1) / 2, r - 0.03
+        for tex, a, b, lo, hi in (("door_glass_white", m - 1.1, m - 0.2, 0.05, 2.1), ("window_single_white", m, m + 1.2, 0.85, 2.1)):
+            self.quad([P(a, z0 + lo, d), P(b, z0 + lo, d), P(b, z0 + hi, d), P(a, z0 + hi, d)], tex, [(0, 0), (1, 0), (1, 1), (0, 1)])
+        light = any(k in wall for k in ("white", "beige", "light"))
+        self.outside_box(name, s0 + 0.02, s1 - 0.02, 0.03, 0.08, z0 + 0.06, z0 + 0.9, "panel_grey" if light else "render_white")
+        ring = [(0.05 + 0.025 * math.cos(k * math.pi / 3), z0 + 1.05 + 0.025 * math.sin(k * math.pi / 3)) for k in range(7)]
+        for (d0, h0), (d1, h1) in zip(ring, ring[1:]):
+            self.quad([P(s0, h0, -d0), P(s0, h1, -d1), P(s1, h1, -d1), P(s1, h0, -d0)], "railing_light")
 
     def outside_box(self, name, s0, s1, d0, d1, z0, z1, mat, top=None):
         """A box against a wall: s along it, d outwards from it (negative is inside)."""

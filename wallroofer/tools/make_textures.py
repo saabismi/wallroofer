@@ -16,6 +16,9 @@ import numpy as np
 from PIL import Image, ImageDraw
 from scipy.spatial import cKDTree
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import signs  # noqa: E402
+
 N = 256
 
 
@@ -402,6 +405,7 @@ TEXTURES = {
     "copper_brown": ("wall", 2.0, 2.0, patina, ((128, 84, 54), 8.0)),
     "steel_blue_grey": ("wall", 3.0, 3.0, patina, ((118, 129, 139), 1.5)),
     "tile_facade_grey": ("wall", 1.6, 1.6, facade_tiles, ((158, 163, 168),)),
+    "tile_facade_brown": ("wall", 1.6, 1.6, facade_tiles, ((136, 127, 113),)),
     "tile_facade_white": ("wall", 1.6, 1.6, facade_tiles, ((214, 214, 209),)),
     "panel_beige": ("wall", 3.0, 2.8, panel, ((203, 188, 162), 4.0)),
     "panel_grey": ("wall", 3.0, 2.8, panel, ((168, 168, 164), 4.0)),
@@ -439,6 +443,15 @@ TEXTURES = {
     "trim_brown": ("detail", 1.0, 1.0, plain, ((92, 68, 51),)),
     "trim_red": ("detail", 1.0, 1.0, plain, ((126, 50, 40),)),
     "trim_blue": ("detail", 1.0, 1.0, plain, ((38, 54, 92),)),
+    "trim_orange": ("detail", 1.0, 1.0, plain, (signs.ORANGE,)),
+    "trim_amber": ("detail", 1.0, 1.0, plain, (signs.AMBER,)),
+    "trim_lime": ("detail", 1.0, 1.0, plain, (signs.GREEN,)),
+    "trim_signal_red": ("detail", 1.0, 1.0, plain, (signs.ESSO_RED,)),
+    "trim_esso_blue": ("detail", 1.0, 1.0, plain, (signs.ESSO_BLUE,)),
+    "trim_neste_blue": ("detail", 1.0, 1.0, plain, (signs.NAVY,)),
+    "trim_neste_green": ("detail", 1.0, 1.0, plain, (signs.NESTE_GREEN,)),
+    "trim_neste_sky": ("detail", 1.0, 1.0, plain, (signs.NESTE_SKY,)),
+    "neon_blue": ("detail", 1.0, 1.0, plain, ((40, 70, 255),)),
     "trim_dark": ("detail", 1.0, 1.0, plain, ((70, 73, 76),)),
     "drainpipe_metal": ("detail", 1.0, 1.0, plain, ((176, 179, 179),)),
     "door_wood_white": ("opening", 1.0, 2.1, joinery, (WHITE, [(150, 22, 206, 150)],
@@ -471,6 +484,8 @@ FRAMES = {"white": WHITE, "brown": BROWN, "dark": DARK, "red": RED, "blue": BLUE
 for kind, (w, h, fn, args) in WINDOWS.items():
     for colour, rgb in FRAMES.items():
         TEXTURES[f"window_{kind}_{colour}"] = ("opening", w, h, fn, (rgb, *args))
+for name, (w, h, fn) in signs.SIGNS.items():
+    TEXTURES[name] = ("opening", w, h, fn, ())
 
 
 def main(out):

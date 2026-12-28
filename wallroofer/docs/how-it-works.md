@@ -55,7 +55,7 @@ wallroofer aims at something else: buildings that look right when you walk or fl
 
    **Detached houses of the 1940s and 1950s** (style `01_rintamamiestalo`) follow their own rule. The whole main part gets one gable roof at one height, and the closed porch gets a lower gable of its own. There is always one full storey, and the second storey is inside the roof, with a window in each gable. In a style file this is `"one_roof": true`, and `porch_part` says which part describes the porch.
 
-   **Blocks of flats** outside your own footprints get their windows by stairwell. The stairwells are at the known doors, or evenly spaced where none are known. On both sides of each one come the same windows and balconies, in mirror image, and the stairwell itself has small windows between the floors. The order is under `rhythm` in the style.
+   **Blocks of flats** outside your own footprints get their windows by stairwell. The stairwells are at the known doors, or evenly spaced where none are known. On both sides of each one come the same windows and balconies, in mirror image, and the stairwell itself has small windows between the floors. The order is under `rhythm` in the style. A flat has one column of balconies: two stand side by side only where the flats on both sides of a stairwell meet. Recessed balconies are white inside, with a panel and a rail in front, so that they don't look like stairwells.
 
    **On a slope** the plinth reaches down to the ground. Where it would be taller than a whole storey, the wall continues down with normal windows and at least 0.3 m of plinth stays visible below it. A plinth over about 1 m tall gets low basement windows that match the windows above. Entrances are at ground level, and no window is placed below the ground.
 
@@ -196,7 +196,7 @@ wallroofer is a separate Python program in the [wallroofer](..) folder. It does 
 | `doors.py` | Doors of the right period |
 | `stairs.py` | Outdoor stairs. The same file as in roader |
 | `facades.py` | Facades, recesses, columns and doors given in a building's file |
-| `petrol.py` | Canopies, pumps and price signs of petrol stations |
+| `petrol.py` | Canopies, pumps, signs and roof letters of petrol stations |
 | `extras.py` | Chimneys, canopies and other things added by hand |
 | `geometry.py` | Geometry of windows, balconies and other details |
 | `georef.py` | Placing your own models with control points, and fitting them to the terrain |

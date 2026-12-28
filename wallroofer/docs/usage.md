@@ -487,6 +487,9 @@ More entries in the same file are for buildings that need to look like one parti
 | `columns` | Free-standing columns | `at` (list of points), `bottom`, `top`, `material`, and `radius` or `size` with `bearing` |
 | `petrol_canopy` | The canopy of a petrol station with its pumps | `at`, `bearing` (of its long side), `length`, `width`; optional `top`, `colour` |
 | `price_sign` | The price sign of a petrol station | `at`, `bearing`, `height`, `colour` |
+| `sign` | A sign with the same picture on both sides, such as a price pylon | `at`, `bearing` (the way its front looks), `material` (one of the `sign_…` materials); optional `width`, `height`, `depth`, `sides` (material of its edges), `base` (how far a concrete foot reaches out, and its height), `legs` (how high it stands on two legs, and their material), `bottom`, `one_sided`, `ball` (Neste's green ball: radius, distance from the middle, height) |
+| `letters` | Upright letters on a frame, such as a name on a roof | `at` (the middle), `bearing` (the way they look), `text` (letters of `NESTE OIL` so far), `height`, `bottom`; optional `material`, `depth` |
+| `concrete_canopy` | A canopy cast in concrete, with a stepped underside and curved ends | `outline`, `bearing` (of its long axis), `top`, `edge`, `roof`, `steps` (each the distance from the long side and the height of the underside there), `ends` (length of the curved ends), `columns`: `along`, `across`, `radius`; optional `material`, `trim`, `light` (material of the light tubes), `bottom`, `pump_at`, `pumps` |
 
 The measured points of a drum or a canopy are left out when the roof is fitted, so the roof goes on under it.
 
@@ -538,6 +541,15 @@ If something does not fit, for example a window over a door, it is left out and 
 #### Petrol stations
 
 Give the canopy the style `23_huoltoasema_katos` and the shop `24_huoltoasema`. The canopy gets its height from the point cloud, and pumps, columns and a price sign beside the road. The colours of the chain are `"parts.0.petrol.colour"` for the canopy and `"parts.0.fascia": ["trim_red", 0.35]` for the shop. If the canopy and the shop are one footprint, or the canopy is missing from it, add it with `extras`.
+
+For a canopy that looks like the real one, these are under `parts.0.petrol` in `overrides`:
+
+- `bands`: the stripes of its edge from below, each with the lower and upper height and a material. A fourth number makes a stripe stand out.
+- `sign_on_edge`: signs on the edge, each with `material`, `side` (compass bearing), `along` (metres from the middle of that side) and `bottom`.
+- `size`: width and depth of square columns. `pump_at`: pumps beside each column, as distances from it. `pump`, `pump_foot`, `pump_top`: colours of the pumps.
+- `sign`: `null` leaves out the automatic price sign, so that you can put a `sign` in `extras` where the real one stood.
+
+The logos and price signs are drawn in `tools/signs.py`, not cut from photos. After a change there, run `tools/make_textures.py` and copy the new pictures.
 
 ### A style, or a new one
 

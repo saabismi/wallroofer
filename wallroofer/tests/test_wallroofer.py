@@ -1403,6 +1403,47 @@ def test_petrol_station_has_pumps_and_a_sign():
     assert len(found(report, "pump")) >= 2 and found(report, "column") and not found(report, "window", "door")
 
 
+def extras_mesh(items):
+    """Extras of a building that stands on the height 0, in map coordinates."""
+    mesh = geometry.Mesh()
+    extras.add(mesh, items, np.zeros(2), 0.0, geometry.Library(Path(cli.__file__).parent / "data"))
+    return mesh
+
+
+def test_a_sign_shows_its_picture_the_right_way_round_on_both_sides():
+    mesh = extras_mesh([dict(kind="sign", at=[30, 5], bearing=90, material="sign_esso_tall", legs=[1.0, "trim_dark"])])
+    faces = [(np.array([mesh.v[i] for i in f]), np.array(uv)) for f, uv, m in zip(mesh.f, mesh.uv, mesh.m) if m == "sign_esso_tall"]
+    ways = set()
+    for v, uv in faces:
+        n = np.cross(v[1] - v[0], v[2] - v[0])
+        assert min(q[2] for q in v) == pytest.approx(1.0) or n[2] == pytest.approx(0)
+        right = np.cross((0, 0, 1), n / np.linalg.norm(n))      # to the right for someone who looks at this side
+        a, b = np.argmin(uv[:, 0]), np.argmax(uv[:, 0])
+        assert (v[b] - v[a]) @ right > 0 and v[np.argmax(uv[:, 1])][2] > v[np.argmin(uv[:, 1])][2]
+        ways.add(round(float(np.sign(n[0]))))
+    assert ways == {-1, 1}
+
+
+def test_concrete_canopy_steps_down_to_its_columns():
+    item = dict(kind="concrete_canopy", outline=[[30, 0], [54, 0], [54, 14], [30, 14]], bearing=90, top=5.0, edge=0.2, roof="gravel_brown",
+                steps=[[2, 4.0], [4, 3.2]], ends=4, light="neon_blue", columns=dict(along=[-6, 0, 6], across=[-1.7, 1.7], radius=0.27))
+    mesh = extras_mesh([item])
+    v = np.array([mesh.v[i] for f, m in zip(mesh.f, mesh.m) if m == "concrete_light" for i in f])
+    under = lambda x, y: v[(abs(v[:, 0] - x) < 0.8) & (abs(v[:, 1] - y) < 0.8)][:, 2]
+    assert 3.2 in np.round(under(42 - 8, 7 - 3), 2) and 4.0 in np.round(under(42 - 8, 7 - 5), 2)
+    assert v[:, 2].max() == pytest.approx(4.82, abs=0.03) and "neon_blue" in mesh.m and "gravel_brown" in mesh.m
+
+
+def test_one_balcony_column_to_a_flat():
+    shape = box(0, 0, 60, 12).union(box(12, -1, 16.5, 1)).union(box(20, -1, 24.5, 1)).union(box(27, -1, 32, 1))
+    mesh, report = building(shape, 16, style="22_kerrostalo_1960")
+    rails = [np.mean([mesh.v[i] for i in f], axis=0) for f, m in zip(mesh.f, mesh.m) if m == "railing_light"]
+    for south in (True, False):
+        columns = sorted({round(float(x), 1) for x, y, _ in rails if (y < 6) == south})
+        assert all(c - a > 7 for a, c in zip(columns, columns[2:]))     # at most a pair, one on each side of a stairwell
+    assert rails and found(report, "loggia")
+
+
 def test_door_spots_from_a_base_map(tmp_path):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
     import door_spots

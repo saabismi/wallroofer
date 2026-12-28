@@ -239,6 +239,11 @@
   "width_m": 1.6,
   "height_m": 1.6
  },
+ "tile_facade_brown": {
+  "group": "wall",
+  "width_m": 1.6,
+  "height_m": 1.6
+ },
  "tile_facade_white": {
   "group": "wall",
   "width_m": 1.6,
@@ -420,6 +425,51 @@
   "height_m": 1.0
  },
  "trim_blue": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_orange": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_amber": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_lime": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_signal_red": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_esso_blue": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_neste_blue": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_neste_green": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_neste_sky": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "neon_blue": {
   "group": "detail",
   "width_m": 1.0,
   "height_m": 1.0
@@ -653,5 +703,65 @@
   "group": "opening",
   "width_m": 1.9,
   "height_m": 0.6
+ },
+ "sign_abc_tall": {
+  "group": "opening",
+  "width_m": 1.5,
+  "height_m": 5.4
+ },
+ "sign_abc_low": {
+  "group": "opening",
+  "width_m": 1.6,
+  "height_m": 3.9
+ },
+ "sign_abc_letters": {
+  "group": "opening",
+  "width_m": 2.4,
+  "height_m": 1.2
+ },
+ "sign_abc_deli": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 0.6
+ },
+ "sign_abc_automat": {
+  "group": "opening",
+  "width_m": 1.6,
+  "height_m": 0.4
+ },
+ "sign_neste_tall": {
+  "group": "opening",
+  "width_m": 1.7,
+  "height_m": 7.4
+ },
+ "sign_neste_prices": {
+  "group": "opening",
+  "width_m": 1.5,
+  "height_m": 1.7
+ },
+ "sign_neste_way": {
+  "group": "opening",
+  "width_m": 1.7,
+  "height_m": 0.62
+ },
+ "sign_esso_tall": {
+  "group": "opening",
+  "width_m": 1.7,
+  "height_m": 5.4
+ },
+ "sign_esso_word": {
+  "group": "opening",
+  "width_m": 1.6,
+  "height_m": 0.6
+ },
+ "sign_esso_service": {
+  "group": "opening",
+  "width_m": 8.0,
+  "height_m": 0.8
+ },
+ "sign_esso_wash": {
+  "group": "opening",
+  "width_m": 8.0,
+  "height_m": 0.8
  }
-}
+}
