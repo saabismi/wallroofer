@@ -19,6 +19,7 @@ FARTHEST = 160.0        # metres of the longest driveway
 LAWN = 0.55             # share of clearly visible grass from which no driveway is believable, and a length for which it doesn't matter
 SHORT = 14.0
 EXIT = 30.0             # metres of paved way that a new exit to the street is worth
+TIP = 1.5               # metres; half the width from which a yard's end counts as a spike
 AREA = 30.0             # square metres of the smallest paved yard
 PAVED = 0.15            # hardness of the photo from which ground counts as paved
 COST = dict(paved=1.0, dark=2.0, crown=3.0, grass=6.0, foot=1.6, building=400.0, street=0.02)
@@ -213,6 +214,7 @@ def find(photo, houses, plan, built, drawn=None, leave=None, highways=None):
     cut = [g for g in shapely.get_parts(whole) if not g.intersects(ways) and g.area > 0.5 * AREA]
     necks = [g for g in before if any(g.intersects(q) for q in cut)]                       # a narrow place that led to a yard stays as it was
     whole = shapes.polygons(shapely.union_all([whole, *necks]).difference(shapely.union_all([walls, leave])))
+    whole = shapes.without_tips(whole, TIP, ways, drives)
     found = []
     for g in shapely.get_parts(whole):
         if g.area < 0.5 * AREA or not g.intersects(ways):                                  # nothing without a way to it

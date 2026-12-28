@@ -47,6 +47,15 @@ def opened(g, r=SLIVER):
     return polygons(g.buffer(-r, join_style="mitre").buffer(r, join_style="mitre"))
 
 
+def without_tips(g, r, ways=None, drives=None):
+    """Without the spikes and arms narrower than 2 r; corners stay sharp. `ways`: roads, which a narrow place may lead to, `drives`: driveways,
+    which are narrow themselves."""
+    core = polygons(g.buffer(-r).buffer(r))
+    tips = [p for p in shapely.get_parts(polygons(g.difference(core.buffer(0.05)))) if p.area > 0.4 * r * r
+            and not (ways is not None and p.intersects(ways)) and not (drives is not None and p.intersection(drives).area > 0.3 * p.area)]
+    return opened(polygons(g.difference(shapely.union_all(tips))), 0.5) if tips else g
+
+
 def ribbon(chain, inner, outer, mask):
     """Area between two offsets from the chain, for the pieces between stations that are in mask (one shorter than the chain)."""
     a, b = chain.xy + chain.side * inner[:, None], chain.xy + chain.side * outer[:, None]

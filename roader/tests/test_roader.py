@@ -11,7 +11,7 @@ import rasterio
 import shapely
 from scipy.spatial import cKDTree
 
-from roader import bays, cli, gltf, islands, land, marks, network, paths, photo, refine, roads, second, shapes, stairs, yards
+from roader import clean, cli, gltf, islands, land, marks, network, paths, photo, refine, roads, second, shapes, spots, stairs, yards
 from roader.mesh import Mesh
 
 SIZE, X0, Y0 = 300, 1000.0, 2000.0
@@ -273,38 +273,43 @@ def test_the_other_half_of_a_divided_street_is_found(tmp_path):
     assert len(found) == 2 and found[0].parts[0][:2] == pytest.approx((7, 13), abs=1)
 
 
-def test_lines_between_parking_spots(tmp_path):
-    n = 300
-    gx, gy = np.meshgrid((np.arange(n) + 0.5) / 5, 60 - (np.arange(n) + 0.5) / 5)
-    grey = 120 + np.random.default_rng(2).normal(0, 3, (n, n))
-    grey[(np.abs(gy - 20) < 2.5) & (np.abs((gx - 11.05) % 2.5) < 0.2) & (gx > 10) & (gx < 50)] = 170
-    grey[(np.abs(gy - 20) < 2.5) & (np.abs(gx - 26) < 2.2)] = 60                                  # a parked car hides two of them
-    with rasterio.open(tmp_path / "photo.tif", "w", driver="GTiff", width=n, height=n, count=1, dtype="uint8", crs="EPSG:3067",
-                       transform=rasterio.transform.from_origin(0, 60, 0.2, 0.2)) as f:
-        f.write(np.clip(grey, 0, 255).astype("u1"), 1)
-    clear = SimpleNamespace(shade=0, covered=np.zeros(1), sample=lambda layer, at: np.zeros(at.shape[:-1]))
-    found = bays.find(clear, marks.Detail([tmp_path / "photo.tif"]), shapely.box(5, 12, 55, 50), shapely.Polygon())
-    assert len(found) == 1
-    found = found[0]
-    x = np.sort([g.centroid.x for g in found])
-    assert 15 <= len(x) <= 17 and np.allclose(np.diff(x), 2.5, atol=0.45) and all(abs(g.centroid.y - 20) < 3 for g in found)
-    assert not bays.find(clear, marks.Detail([tmp_path / "photo.tif"]), shapely.box(5, 26, 55, 55), shapely.Polygon())
+def spots_of(lot, *gates):
+    found = spots.lay_out(lot, gates)
+    return found, shapely.union_all([s[2] for row in found.rows for s in row])
 
 
-def test_parking_lines_lie_on_the_painted_ones(tmp_path):
-    n = 300
-    gx, gy = np.meshgrid((np.arange(n) + 0.5) / 5, 60 - (np.arange(n) + 0.5) / 5)
-    grey = 120 + np.random.default_rng(3).normal(0, 3, (n, n))
-    grey[(gy > 14) & (gy < 24) & (np.abs((gx - 11.05) % 2.5) < 0.2) & (gx > 10) & (gx < 50)] = 170          # two rows back to back
-    with rasterio.open(tmp_path / "photo.tif", "w", driver="GTiff", width=n, height=n, count=1, dtype="uint8", crs="EPSG:3067",
-                       transform=rasterio.transform.from_origin(0, 60, 0.2, 0.2)) as f:
-        f.write(np.clip(grey, 0, 255).astype("u1"), 1)
-    clear = SimpleNamespace(shade=0, covered=np.zeros(1), sample=lambda layer, at: np.zeros(at.shape[:-1]))
-    lot = shapely.box(5, 8, 55, 50)
-    (found,) = bays.find(clear, marks.Detail([tmp_path / "photo.tif"]), lot, shapely.Polygon())
-    x0, y0, x1, y1 = shapely.bounds(np.array(found)).T
-    assert len(found) >= 15 and np.allclose(y0, 14, atol=1) and np.allclose(y1, 24, atol=1) and (x1 - x0 < 0.6).all()
-    assert all(lot.covers(g) for g in found)
+def test_parking_spots_leave_room_to_drive():
+    lot = shapely.box(0, 0, 60, 34).difference(shapely.box(12, 16, 48, 18))               # a strip of grass in the middle
+    found, taken = spots_of(lot, (0, 17))
+    assert sum(map(len, found.rows)) > 50
+    beside = [row for row in found.rows if shapely.union_all([s[2] for s in row]).dwithin(shapely.box(12, 16, 48, 18), 0.6)]
+    assert len(beside) == 2                                                               # rows on both sides of the strip
+    assert taken.within(lot.buffer(0.1)) and taken.distance(shapely.Point(0, 17)) > 3      # the way in stays free
+    way = found.reached(taken)
+    assert all(s[3].intersection(way).area > 0.85 * s[3].area for row in found.rows for s in row)
+    assert taken.area == pytest.approx(sum(s[2].area for row in found.rows for s in row), rel=0.01)     # no spot on another
+
+
+def test_no_parking_spots_in_a_passage():
+    lot = shapely.union_all([shapely.box(0, 0, 40, 18), shapely.box(40, 4, 60, 13), shapely.box(60, 0, 100, 18)])
+    assert not spots_of(lot, (0, 9))[1].intersects(shapely.box(42, 0, 58, 18))
+
+
+def test_a_lot_gets_a_clean_shape(tmp_path):
+    real = shapely.box(20, 20, 60, 60).difference(shapely.box(28, 39, 52, 41))
+    p = lawn(tmp_path, real)
+    p.covered = np.zeros_like(p.dark)
+    teeth = shapely.union_all([shapely.box(x, 58, x + 2, 62) for x in range(22, 58, 5)] + [shapely.box(57, 30, 63, 32)])
+    new = clean.lot(p, shapes.polygons(shapely.box(20, 20, 60, 60).symmetric_difference(teeth)), shapely.Polygon())
+    assert new.symmetric_difference(real).area < 0.05 * real.area
+    assert len(shapely.get_coordinates(shapely.Polygon(shapely.get_parts(new)[0].exterior).simplify(0.3))) < 20
+    assert not new.contains(shapely.Point(40, 40))                                        # the strip of grass is still there
+
+
+def test_yards_have_no_spikes_but_keep_their_driveway():
+    yard, spike, drive = shapely.box(0, 0, 12, 12), shapely.Polygon([(12, 4), (22, 5), (12, 7)]), shapely.box(4, -15, 6.5, 0)
+    new = shapes.without_tips(shapely.union_all([yard, spike, drive]), 1.5, drives=drive)
+    assert new.intersection(shapely.box(15, 0, 30, 12)).area < 0.1 and new.intersection(drive).area > 0.98 * drive.area
 
 
 def lawn(tmp_path, *drawn):

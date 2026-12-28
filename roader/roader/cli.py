@@ -15,7 +15,7 @@ import pandas as pd
 import shapely
 from scipy.spatial import cKDTree
 
-from . import __version__, gltf, heights, land, marks, paths, qgis, roads, shapes, stairs, tiles, yards
+from . import __version__, clean, gltf, heights, land, marks, paths, qgis, roads, shapes, stairs, tiles, yards
 from .library import Library
 from .photo import Photo
 
@@ -94,7 +94,7 @@ def settings(argv):
     for key in (*inputs, "output_directory"):
         if not s.get(key):
             p.error(f"no {key.replace('_', ' ')} given")
-    for key in (*inputs, "parking_source", "polygon_source", "stairs_source", "sea_source", "tree_source", "detail_source", "shade_source", "map_source", "manifest", "library"):
+    for key in (*inputs, "parking_source", "polygon_source", "stairs_source", "sea_source", "tree_source", "detail_source", "shade_source", "map_source", "yard_source", "leave_source", "manifest", "library"):
         for path in s[key] if isinstance(s.get(key), list) else [s.get(key)]:
             if path and not Path(path).exists():
                 p.error(f"{key.replace('_', '-')}: {path} does not exist")
@@ -208,7 +208,7 @@ def write_passages(path, rows, drawn, points, where, crs):
         log.info("%d passages through buildings: %s", sum(f["kind"] == "passage" for _, f in rows), path)
 
 
-def find_lots(s, photo, network, library, built, specs, crs, drawn=None, leave=None):
+def find_lots(s, photo, network, library, built, specs, crs, drawn=None, leave=None, only=None):
     """Parking areas with their surface, after the changes made by hand."""
     known = shapely.Polygon()
     if s.get("parking_source"):
@@ -227,6 +227,7 @@ def find_lots(s, photo, network, library, built, specs, crs, drawn=None, leave=N
     walls = shapes.polygons(shapely.union_all([paved, *([] if photo.roofs is None else [photo.roofs])]))
     kept = shapely.union_all([*([] if photo.strips is None else [photo.strips]), *([] if fast.is_empty else [beside])])
     lots = [(q, dict(facts)) for g, facts in lots for q in shapely.get_parts(shapes.calm(g, walls, kept)) if q.area > 8]
+    lots = clean.everything(photo, lots, lanes, shapely.union_all([walls, *([] if fast.is_empty else [beside])]), only)
     if drawn is not None:                                         # a yard drawn by hand replaces what the photo shows there
         by_hand = shapely.union_all(shapely.force_2d(drawn.geometry.values))
         lots = [(g if g.disjoint(by_hand) else shapes.opened(shapes.polygons(g.difference(by_hand)), 1.5), facts) for g, facts in lots]
@@ -345,7 +346,13 @@ def run(s):
     through = network.passages(buildings)
     drawn = gpd.read_file(s["yard_source"]).to_crs(crs) if s.get("yard_source") and not s.get("no_yards") else None
     leave = left_alone(s, crs)
-    lots = find_lots(s, photo, network, library, built, specs, crs, drawn, leave)
+    grid = Grid(s, photo.bounds)
+    try:
+        chosen = [tuple(int(v) for v in t.split("_")) for t in s.get("tile") or ()]
+    except ValueError:
+        sys.exit("roader: write a tile as column_row, for example --tile 4_5 or --tile=-5_3")
+    only = shapely.union_all([grid.box(k) for k in chosen]).buffer(grid.size / 4) if chosen else None       # where parking lots get their shape and spots
+    lots = find_lots(s, photo, network, library, built, specs, crs, drawn, leave, only)
     log.info("%d parking areas and yards, %d bridges (%.0f s)", len(lots), len(network.bridges), time.time() - started)
     if s.get("tree_source"):
         photo.covered = trees | photo.covered
@@ -353,12 +360,6 @@ def run(s):
     if detail and not detail.sharp():
         log.warning("the photo is too coarse for crossings and lane markings: give one with pixels of %.1f m or less as --detail-source", marks.PIXEL)
         detail = None
-    grid = Grid(s, photo.bounds)
-    try:
-        chosen = [tuple(int(v) for v in t.split("_")) for t in s.get("tile") or ()]
-    except ValueError:
-        sys.exit("roader: write a tile as column_row, for example --tile 4_5 or --tile=-5_3")
-    only = shapely.union_all([grid.box(k) for k in chosen]).buffer(grid.size / 4) if chosen else None       # where the lines of parking spots are needed
     plan = tiles.Plan(network, lots, detail, flights, only)
     if s.get("stairs_source"):
         log.info("%d staircases and %d retaining walls", *map(len, flights))
