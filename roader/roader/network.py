@@ -30,7 +30,7 @@ def unit(v):
 def smooth(points, keep):
     """Curve through the points of a line; `keep` marks points that stay sharp corners."""
     points = np.asarray(points, float)
-    if len(points) < 3:
+    if len(points) < 2:
         return points, np.arange(len(points))
     step = np.diff(points, axis=0)
     size = np.linalg.norm(step, axis=1)

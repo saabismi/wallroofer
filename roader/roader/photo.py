@@ -5,9 +5,10 @@ from rasterio import features
 from rasterio.enums import Resampling
 from rasterio.transform import from_origin
 from rasterio.vrt import WarpedVRT
-from scipy.ndimage import gaussian_filter, map_coordinates, uniform_filter
+from scipy.ndimage import distance_transform_edt, gaussian_filter, map_coordinates, uniform_filter
 from shapely import union_all
 
+SLOPE_CELL = 2.0        # metres between the heights that slopes are worked out from
 STEP = 0.4              # metres; two pixels of a 0.2 m photo, which removes most of its noise
 BINS = (48, 48)         # brightness, greenness
 GREEN = (-0.05, 0.35)
@@ -40,6 +41,7 @@ class Photo:
         self.hard = self.dark = self.shade = self.lessons = None
         self.strips = None                                     # clearly visible grass and hedges, as polygons
         self.roofs = None                                      # buildings, as polygons
+        self.slope = np.zeros(shape, "f4")                     # of the ground, 0.1 = ten metres in a hundred
         self.covered = np.zeros(shape, bool)                   # under trees or roofs
 
     def pixels(self, xy):
@@ -102,6 +104,24 @@ class Photo:
         self.hard[fresh] = np.maximum(self.hard[fresh], 0.6)
         self.hard = uniform_filter(self.hard, 3)
         self.shade = self.dark.astype("f4")                    # the same for sampling
+
+    def slopes(self, points):
+        """Work out how steep the ground is, from the ground points of the lidar."""
+        x0, y0, x1, y1 = self.bounds
+        size = int((y1 - y0) / SLOPE_CELL) + 1, int((x1 - x0) / SLOPE_CELL) + 1
+        p = points[self.inside(points[:, :2])]
+        if len(p) < 4:
+            return
+        at = np.ravel_multi_index((((y1 - p[:, 1]) / SLOPE_CELL).astype(int), ((p[:, 0] - x0) / SLOPE_CELL).astype(int)), size)
+        count = np.bincount(at, minlength=size[0] * size[1]).reshape(size)
+        z = np.bincount(at, p[:, 2], minlength=size[0] * size[1]).reshape(size) / np.maximum(count, 1)
+        far, near = distance_transform_edt(count == 0, return_indices=True)
+        dy, dx = np.gradient(gaussian_filter(z[tuple(near)], 0.7), SLOPE_CELL)
+        steep = np.where(far * SLOPE_CELL < 8, np.hypot(dx, dy), 0)                        # nothing is known far from the points, as under a roof
+        r, c = np.meshgrid(*((np.arange(n) + 0.5) * s / SLOPE_CELL - 0.5 for n, s in zip(self.light.shape, self.pixel[::-1])), indexing="ij", sparse=True)
+        for a in range(0, len(r), 1024):
+            rows = r[a:a + 1024]
+            self.slope[a:a + 1024] = map_coordinates(steep, np.broadcast_arrays(rows, c), order=1, mode="nearest")
 
     def doubt(self):
         """Ground that looks nearly like paving, but isn't: brown heath on rock, and white roofs that lean over the ground."""

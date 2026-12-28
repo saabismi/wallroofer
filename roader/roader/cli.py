@@ -191,6 +191,21 @@ def read_lines(s, crs):
     return shapely.force_2d(g.geometry.values), pd.to_numeric(g[s["road_class"]]).astype(int).values, level, names, g.crs
 
 
+def write_passages(path, rows, drawn, points, where, crs):
+    """The openings that roads and yards need in buildings, for the program that makes the buildings."""
+    if drawn is not None and "under" in drawn:
+        for i in np.flatnonzero(drawn["under"].fillna(0) > 0):
+            g = shapely.force_2d(drawn.geometry.iloc[i])
+            near = points[shapely.contains_xy(g.buffer(6), *points[:, :2].T), 2]
+            floor = dict(floor=round(float(np.percentile(near, 10)), 2), top=round(float(np.percentile(near, 90)), 2)) if len(near) else {}
+            rows.append((g, dict(kind="passage", name=str(drawn["name"].iloc[i]) if "name" in drawn else f"opening {i}", clear=float(drawn["under"].iloc[i]), source="drawn by hand", **floor)))
+    rows = [(g, f) for g, f in rows if g.intersects(where)]
+    path.unlink(missing_ok=True)
+    if rows:
+        gpd.GeoDataFrame([f for _, f in rows], geometry=[g for g, _ in rows], crs=crs).to_file(path, driver="GeoJSON", engine="pyogrio")
+        log.info("%d passages through buildings: %s", sum(f["kind"] == "passage" for _, f in rows), path)
+
+
 def find_lots(s, photo, network, library, built, specs, crs, drawn=None, leave=None):
     """Parking areas with their surface, after the changes made by hand."""
     known = shapely.Polygon()
@@ -310,7 +325,9 @@ def run(s):
             log.info("%d paths found in the photo that the map leaves out", sum(n.startswith(paths.MARK) for n in more[3]))
             lines, classes, levels, names = more
             network = roads.Roads(lines, classes, levels, names, library, photo, points, specs)
+    network.through(buildings)
     network.measure()
+    photo.slopes(points)
     photo.doubt()                                                 # only for lots and yards; the edges of the roads are measured by now
     if s.get("shade_source"):
         photo.see_through(np.atleast_1d(s["shade_source"]).tolist())
@@ -320,6 +337,7 @@ def run(s):
     network.crossings()
     network.rise(points)
     network.fields()
+    through = network.passages(buildings)
     drawn = gpd.read_file(s["yard_source"]).to_crs(crs) if s.get("yard_source") and not s.get("no_yards") else None
     leave = left_alone(s, crs)
     lots = find_lots(s, photo, network, library, built, specs, crs, drawn, leave)
@@ -392,6 +410,8 @@ def run(s):
     chosen = {names[i] for i in np.flatnonzero(shapely.intersects(lines, where))} | {f["id"] for g, f in lots if g.intersects(where)}
     gltf.save({folder / "manifest.json": json.dumps(manifest, indent=1), out / "checks.json": json.dumps(checks, indent=1),
                **{out / "roads" / f"{i}.json": json.dumps(specs[i], indent=1, ensure_ascii=False) for i in sorted(chosen)}})
+    if s.get("polygon_source"):
+        write_passages(out / "passages.geojson", through, drawn, points, where, crs)
     qgis.write(out / "roads_report.gpkg", network, lots, plan, chosen, where, crs)
     worst = sum(c["above"] for c in checks.values())
     log.info("check: terrain stands above a road at %d of %d places", worst, sum(c["points"] for c in checks.values()))

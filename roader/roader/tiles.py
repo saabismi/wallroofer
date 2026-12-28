@@ -261,14 +261,22 @@ class Plan:
         grass, self.extra = (shapes.polygons(g.difference(lifted)) for g in (grass, self.extra))
         self.island_rows, self.one_way, filled = islands.find(roads, shapes.polygons(lanes.union(self.extra)), grass, self.crossings)
         self.island_rows = [(q, facts) for g, facts in self.island_rows for q in shapely.get_parts(shapes.polygons(g.difference(lifted))) if q.area > islands.LEAST]
-        self.islands = shapes.polygons(shapely.union_all([g for g, _ in self.island_rows]))
         self.extra = shapes.polygons(self.extra.union(filled.difference(rest)))
+        inside = getattr(roads, "openings", shapely.Polygon())
+        if not inside.is_empty:                                    # the photo shows the roof: what the roads leave of a tunnel is a paved island
+            self.island_rows = [(q, facts) for g, facts in self.island_rows for q in shapely.get_parts(shapes.polygons(g.difference(inside))) if q.area > islands.LEAST]
+            self.extra = shapes.polygons(self.extra.difference(inside))
+            left = shapes.polygons(inside.difference(shapely.union_all([lanes, rest, lifted])))
+            wide = [g for g in shapely.get_parts(shapes.opened(left, 0.4)) if g.area > islands.LEAST]
+            self.island_rows += [(g, dict(source="space between roads in a tunnel", confidence=0.4)) for g in wide]
+            self.extra = shapes.polygons(self.extra.union(left.difference(shapely.union_all(wide))))
+        self.islands = shapes.polygons(shapely.union_all([g for g, _ in self.island_rows]))
         near = cKDTree(np.vstack([c.xy for c in roads.chains if c.kind == "car"]))
         line = np.concatenate([c.line for c in roads.chains if c.kind == "car"])
         self.kerbed, self.stones = [], {}
         for g, facts in self.island_rows:
             style = roads.styles[line[near.query(g.centroid.coords[0])[1]]]
-            stone, kerb = islands.paved(roads.photo, g), style["kerb"]
+            stone, kerb = facts["source"].endswith("in a tunnel") or islands.paved(roads.photo, g), style["kerb"]
             facts.update(surface=style["island"]["surface"] if stone else "grass", kerb=bool(style["island"]["kerb"]))
             if facts["kerb"]:
                 self.kerbed.append(((("main", "rim", kerb["surface"])), shapes.polygons(g.difference(g.buffer(-kerb["width"], join_style="mitre")))))

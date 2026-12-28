@@ -13,6 +13,7 @@ REACHED = 9.0           # metres; a house this close to a street, a lot or a dri
 DOOR = 4.0              # the same for a footpath
 NEAR = 22.0             # metres around buildings where paved ground belongs to a yard
 WIDTH = 3.0             # metres, of a driveway
+STEEP = 0.28            # slope of a bank or a cliff that no car drives over
 CELL = 1.2              # metres between the places among which its way is searched
 FARTHEST = 160.0        # metres of the longest driveway
 LAWN = 0.55             # share of clearly visible grass from which no driveway is believable, and a length for which it doesn't matter
@@ -23,12 +24,20 @@ PAVED = 0.15            # hardness of the photo from which ground counts as pave
 COST = dict(paved=1.0, dark=2.0, crown=3.0, grass=6.0, foot=1.6, building=400.0, street=0.02)
 
 
+def steep(photo):
+    """Banks and cliffs. What the photo clearly shows as paved is none, whatever the few points of the lidar say."""
+    return (photo.slope > STEEP) & ~((photo.hard > 0.5) & (photo.shade < 0.5))
+
+
 def paved(photo, houses, built, taken):
     """Paved ground beside buildings that the photo shows clearly, as calm polygons."""
     near = shapes.grown(photo.paint(houses), NEAR)
-    room = near & ~built & ~taken
+    room = near & ~built & ~taken & ~steep(photo)
     hard = (photo.hard > np.where(photo.shade > 0.5, 0.35, PAVED)) & ~photo.covered & room
     hard = ndimage.binary_opening(hard | taken, shapes.disc(1.0)) & hard
+    wide = shapes.shrunk(hard, shapes.LOT_WIDTH)                                            # a wide yard goes on through the shade of a building, up to its wall
+    far = shapes.INTO_SHADE
+    hard |= photo.dark & ~photo.covered & room & shapes.grown(wide, shapes.LOT_WIDTH + far) & shapes.grown(built, far)
     hard = shapes.shrunk(shapes.grown(hard, 1.8), 1.8) & room                       # cars, their shadows and single trees
     whole = hard | taken                                                            # a driveway goes on right up to its street or lot
     hard = shapes.grown(shapes.shrunk(whole, 1.3), 1.3) & hard
@@ -65,6 +74,7 @@ class Ways:
         self.cost = COST["paved"] * hard + COST["dark"] * dark + COST["crown"] * crown + COST["grass"] * grass
         self.cost[cells(photo.paint(foot)) > 0.3] = COST["foot"]
         self.cost += COST["building"] * cells(shapes.grown(built, 0.4))
+        self.cost += COST["building"] * (cells(steep(photo)) > 0.3)
         self.street = cells(photo.paint(streets)) > 0.5
         self.cost[self.street] = COST["street"]
         self.used = self.street.copy()
@@ -140,10 +150,24 @@ def driveways(photo, houses, pieces, streets, foot, built):
     return out
 
 
+def apart(g):
+    """A yard, and the wide areas in it one by one: each may have its own surface."""
+    wide = [q for q in shapely.get_parts(shapes.opened(g, shapes.LOT_WIDTH)) if q.area > 4 * AREA]
+    rest = [q for q in shapely.get_parts(shapes.polygons(g.difference(shapely.union_all(wide)))) if q.area > 0.01] if wide else [g]
+    for q in rest:
+        near = max(range(len(wide)), key=lambda i: wide[i].buffer(0.1).intersection(q).area) if wide and q.area < 3 * AREA else None
+        if near is None:
+            wide.append(q)
+        else:
+            wide[near] = shapes.polygons(shapely.union_all([wide[near], q]))
+    return [q for w in wide for q in shapely.get_parts(w) if q.area > 0.01]
+
+
 def find(photo, houses, plan, built, drawn=None, leave=None, highways=None):
     """Yards as (polygon, facts): paved ground beside houses that a street or a driveway reaches, and the driveways themselves.
 
     `drawn`: yards drawn by hand, a table with an attribute `surface`; they win over what the photo shows.
+    The drawn ones may have an attribute `under`: the height in metres of an opening in a building, through which the ground goes on.
     `leave`: places that stay free, such as sports fields and pools.
     `highways`: roads that no driveway joins or crosses.
     """
@@ -159,6 +183,9 @@ def find(photo, houses, plan, built, drawn=None, leave=None, highways=None):
     built = built | photo.paint(leave.buffer(1.0))
     houses = [g for g in houses if g.intersects(shapely.box(*photo.bounds))]
     by_hand = []
+    if drawn is not None and "under" in drawn:
+        through = shapes.polygons(shapely.union_all([shapely.Polygon(), *(shapely.force_2d(g) for g, h in zip(drawn.geometry, drawn["under"]) if h and h > 0)]))
+        roofs, built = shapes.polygons(roofs.difference(through)), built & ~photo.paint(through)
     if drawn is not None:
         for g, surface in zip(drawn.geometry, drawn["surface"]):
             by_hand.append((shapes.polygons(shapely.force_2d(g).difference(shapely.union_all([taken, roofs]))), surface))
@@ -174,17 +201,24 @@ def find(photo, houses, plan, built, drawn=None, leave=None, highways=None):
     thin = whole.difference(shapes.opened(whole, 1.2).buffer(0.05)).intersection(shapely.union_all([streets, foot]).buffer(2.5))
     whole = shapes.opened(shapes.polygons(whole.difference(thin)), 0.8)                     # no strips along streets and paths
     shapely.prepare(drives)
-    ways = shapely.union_all([streets, foot]).buffer(0.3)
+    ways = shapely.union_all([streets, foot, *(g for g, _ in by_hand)]).buffer(0.3)
     shapely.prepare(ways)
     out = [(g, dict(mapped=0.0, visible=1.0, yard="drawn", drawn=surface)) for g, surface in by_hand if not g.is_empty]
     passage = drives.buffer(0.6).difference(shapely.union_all(houses)).intersection(shapely.union_all([taken, roofs.buffer(0.7)]))      # a tight place between two houses
     whole = shapes.polygons(shapely.union_all([whole, shapes.polygons(passage.difference(taken))]))
     walls = shapes.polygons(shapely.union_all([taken, roofs]))
+    before = [g for g in shapely.get_parts(whole) if g.intersects(ways)]
     whole = shapes.calm(whole, walls, leave if photo.strips is None else leave.union(photo.strips))
     whole = shapes.polygons(shapely.union_all([whole, drives.difference(shapely.union_all([walls, leave]))]))       # nothing breaks a driveway
+    cut = [g for g in shapely.get_parts(whole) if not g.intersects(ways) and g.area > 0.5 * AREA]
+    necks = [g for g in before if any(g.intersects(q) for q in cut)]                       # a narrow place that led to a yard stays as it was
+    whole = shapes.polygons(shapely.union_all([whole, *necks]).difference(shapely.union_all([walls, leave])))
+    found = []
     for g in shapely.get_parts(whole):
         if g.area < 0.5 * AREA or not g.intersects(ways):                                  # nothing without a way to it
             continue
+        found += apart(g)
+    for g in found:
         on = g.intersection(drives).area / g.area if not drives.is_empty else 0
         at = np.random.default_rng(0).uniform(g.bounds[:2], g.bounds[2:], (1500, 2))
         at = at[shapely.contains_xy(g, *at.T)]
