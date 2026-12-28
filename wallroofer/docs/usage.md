@@ -696,7 +696,7 @@ Any other key of a style works too, for example `kerb.surface` or `bridge.column
 
 ### Yards drawn by hand
 
-Where the photo shows something newer or older than what you want, draw the yard yourself. [larger_area_yards.geojson](../../roader/examples/larger_area_yards.geojson) is an example that you can open in QGIS. Name your file as `yard-source` in the config file. A yard may overlap roads and buildings, because roader cuts those out.
+Where the photo shows something newer or older than what you want, draw the yard yourself. [tapiola_otaniemi_keilaniemi_yards.geojson](../../roader/examples/tapiola_otaniemi_keilaniemi_yards.geojson) is an example that you can open in QGIS. Name your file as `yard-source` in the config file. A yard may overlap roads and buildings, because roader cuts those out.
 
 | Attribute | Meaning |
 |---|---|
@@ -725,7 +725,7 @@ These keys in a style decide what is made on and beside the road:
 
 ### Outdoor stairs
 
-All three programs read one list of stairs, the file that `stairs-source` names. [larger_area_stairs.geojson](../../roader/examples/larger_area_stairs.geojson) is an example. Its positions, widths and heights come from the base map of the City of Espoo (CC BY 4.0). Open it in QGIS, change it, and run the tiles again.
+All three programs read one list of stairs, the file that `stairs-source` names. [tapiola_otaniemi_keilaniemi_stairs.geojson](../../roader/examples/tapiola_otaniemi_keilaniemi_stairs.geojson) is an example. Its positions, widths and heights come from the base map of the City of Espoo (CC BY 4.0). Open it in QGIS, change it, and run the tiles again.
 
 A staircase is one feature made of lines that lie across it, from the bottom to the top. Two lines are enough: the foot of the lowest step and the edge of the top. The programs make the steps between them.
 

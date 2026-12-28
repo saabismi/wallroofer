@@ -4,20 +4,20 @@
 
 [input]
 # points_2013_part1-3: the 2013 cloud without the ground that was dug or filled after 2008
-pointcloud = ["testdata/tapio-ota_2008_mml.laz", "previews/2026-12-25_larger_area/points_2013_part1.laz", "previews/2026-12-25_larger_area/points_2013_part2.laz", "previews/2026-12-25_larger_area/points_2013_part3.laz", "previews/2026-12-25_larger_area/points_2008.laz"]
-orthophoto = "previews/2026-12-25_larger_area/orthophoto_2005.tif"
-detail-source = "previews/2026-12-25_larger_area/orthophoto_2005_sharp"      # a folder: the same photo as sheets with 0.2 m pixels, for crossings and lane markings
+pointcloud = ["testdata/tapio-ota_2008_mml.laz", "testdata/tapiola_otaniemi_keilaniemi/points_2013_part1.laz", "testdata/tapiola_otaniemi_keilaniemi/points_2013_part2.laz", "testdata/tapiola_otaniemi_keilaniemi/points_2013_part3.laz", "testdata/tapiola_otaniemi_keilaniemi/points_2008.laz"]
+orthophoto = "testdata/tapiola_otaniemi_keilaniemi/orthophoto_2005.tif"
+detail-source = "testdata/tapiola_otaniemi_keilaniemi/orthophoto_2005_sharp"      # a folder: the same photo as sheets with 0.2 m pixels, for crossings and lane markings
 # the city's orthophotos of other years: they only tell what lies in the shade of the 2005 one, beside parking lots and yards
-shade-source = ["previews/2026-12-25_larger_area/orthophoto_2001.tif", "previews/2026-12-25_larger_area/orthophoto_2007.tif", "previews/2026-12-25_larger_area/orthophoto_2009.tif", "previews/2026-12-25_larger_area/orthophoto_2013.tif"]
+shade-source = ["testdata/tapiola_otaniemi_keilaniemi/orthophoto_2001.tif", "testdata/tapiola_otaniemi_keilaniemi/orthophoto_2007.tif", "testdata/tapiola_otaniemi_keilaniemi/orthophoto_2009.tif", "testdata/tapiola_otaniemi_keilaniemi/orthophoto_2013.tif"]
 road-source = "testdata/mtk_2007/roads_2007.gpkg"
 parking-source = "testdata/mtk_2007/parking_2007.gpkg"
-polygon-source = "previews/2026-12-25_larger_area/footprints_2004.gpkg"
-stairs-source = "roader/examples/larger_area_stairs.geojson"            # outdoor stairs and retaining walls; edit it in QGIS
-yard-source = "roader/examples/larger_area_yards.geojson"                    # yards drawn by hand, with an attribute surface: asphalt or gravel
+polygon-source = "testdata/tapiola_otaniemi_keilaniemi/footprints_2004.gpkg"
+stairs-source = "roader/examples/tapiola_otaniemi_keilaniemi_stairs.geojson"            # outdoor stairs and retaining walls; edit it in QGIS
+yard-source = "roader/examples/tapiola_otaniemi_keilaniemi_yards.geojson"                    # yards drawn by hand, with an attribute surface: asphalt or gravel
 leave-source = ["landcoverer/examples/otaniemi_features.geojson", "landcoverer/examples/tapiola_keilaniemi_features.geojson"]    # sports fields, pools and gardens: landcoverer makes them
 sea-source = "testdata/mtk_2007/sea_2007.gpkg"
 map-source = "testdata/mtk_2007/mtk_2007.gpkg"                            # Maastotietokanta: ditches, streams, embankments and cliffs
-tree-source = "previews/2026-12-25_larger_area/points_2008.laz"
+tree-source = "testdata/tapiola_otaniemi_keilaniemi/points_2008.laz"
 tree-class = [3]
 
 [output]

@@ -2,7 +2,7 @@
 # Paths are relative to the folder you run the command in.
 
 [input]
-pointcloud = "previews/2026-12-25_larger_area/points_2008.laz"                 # needs ground and vegetation points
+pointcloud = "testdata/tapiola_otaniemi_keilaniemi/points_2008.laz"                 # needs ground and vegetation points
 orthophoto = "testdata/tapio-ota-orto-2005_pieni.tif"                          # its area is the area that is read
 infrared = "testdata/infrared_2009.tif"                                        # false colour, before the leaves came out
 autumn = "testdata/leafless_2008.tif"                                           # the oblique photos of 6 November 2008 as a map; tells reeds and evergreens

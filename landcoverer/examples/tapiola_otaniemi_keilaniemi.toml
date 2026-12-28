@@ -3,14 +3,14 @@
 # Paths are relative to the folder you run the command in.
 
 [input]
-pointcloud = "previews/2026-12-25_larger_area/points_2008.laz"                 # needs ground and vegetation points
-orthophoto = "previews/2026-12-25_larger_area/orthophoto_2005.tif"             # its area is the area that is read
+pointcloud = "testdata/tapiola_otaniemi_keilaniemi/points_2008.laz"                 # needs ground and vegetation points
+orthophoto = "testdata/tapiola_otaniemi_keilaniemi/orthophoto_2005.tif"             # its area is the area that is read
 infrared = "testdata/infrared_2009.tif"                                        # false colour, before the leaves came out
 autumn = "testdata/leafless_2008.tif"                                          # the oblique photos of 6 November 2008 as a map; tells reeds and evergreens
-building-source = "previews/2026-12-25_larger_area/footprints_2004.gpkg"
+building-source = "testdata/tapiola_otaniemi_keilaniemi/footprints_2004.gpkg"
 map-source = "testdata/mtk_2007/mtk_2007.gpkg"                                 # Maastotietokanta 2007: marsh, rock, lakes, forest types, fences, pools, power lines
 sea-source = "testdata/mtk_2007/sea_2007.gpkg"                                 # the same outline as roader's
-stairs-source = "roader/examples/larger_area_stairs.geojson"                  # nothing grows on the stairs
+stairs-source = "roader/examples/tapiola_otaniemi_keilaniemi_stairs.geojson"                  # nothing grows on the stairs
 terrain-tiles = "../Godot_projects/tapio-ota-viewer/tiles_roader"              # plants stand on this ground
 features = ["landcoverer/examples/otaniemi_features.geojson", "landcoverer/examples/tapiola_keilaniemi_features.geojson"] # sports fields, flower beds, piers; edit it in QGIS
 scans = "../Godot_projects/tapio-ota-viewer/tiles/models.json"                 # plants under these are hidden with the scan
