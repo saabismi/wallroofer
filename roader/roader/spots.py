@@ -5,7 +5,8 @@ import shapely
 from . import shapes
 
 WIDE, DEEP = 2.5, 5.0       # metres of one spot
-AISLE = 6.0                 # metres of free ground in front of a spot, to turn in and out
+LEAST = 200                 # square metres of a lot that gets spots
+AISLE = 5.2                 # metres of free ground in front of a spot, to turn in and out
 LANE = 3.0                  # metres of the narrowest way through the lot
 FEWEST = 4                  # spots in a row, at least
 CORNER = 35                 # degrees from which a side of the lot ends
@@ -206,16 +207,18 @@ def lay_out(lot, gates=(), look=None):
         return None
     way = lambda g: np.arctan2(*np.diff(shapely.get_coordinates(g)[[0, -1]], axis=0)[0][::-1])
     inside = [g for g in around if not g.dwithin(even_outline(even), DEEP)]
-    if inside and inside[0].length > STRIP:                        # rows stand along the grass strips between them
+    led = bool(inside) and inside[0].length > STRIP
+    if led:                                                    # rows stand along the grass strips between them
         lead = way(inside[0])
-        rest = [g for g in around if not any(g is q for q in inside) and (abs(np.sin(way(g) - lead)) < 0.5 or g.length > 0.6 * around[0].length)]
+        strips = shapely.union_all(inside)                         # cars drive around their ends and along slanted sides
+        rest = [g for g in around if not any(g is q for q in inside) and (abs(np.sin(way(g) - lead)) < 0.35 or abs(np.sin(way(g) - lead)) > 0.95 and g.distance(strips) > DEEP + AISLE)]
         around = inside + sorted(rest, key=lambda g: (abs(np.sin(way(g) - lead)) > 0.5, -g.length))
     elif around[0].length > 40:                                    # cars drive around the ends of the rows along a short end
         around = [g for g in around if abs(np.sin(way(g) - way(around[0]))) < 0.5 or g.length > 0.6 * around[0].length]
     across = next((g for g in around if abs(np.sin(way(g) - way(around[0]))) > 0.7), None)
     best = None
-    for base in [around[0]] + ([across] if across is not None else []):
-        for first in ("sides", "middle"):
+    for base in [around[0]] + ([across] if across is not None and not led else []):
+        for first in ("sides",) if led else ("sides", "middle"):
             out = Lot(even, gates)
             for step in ("sides", "middle") if first == "sides" else ("middle", "sides"):
                 if step == "sides":

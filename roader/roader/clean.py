@@ -3,6 +3,9 @@
 The photo says for each place how much it looks like asphalt. A shape is good when it covers much asphalt and little else, and
 each corner has its price. So a side stays straight past a parked car, a crown or a shadow.
 """
+import os
+from concurrent.futures import ThreadPoolExecutor
+
 import numpy as np
 import shapely
 from scipy import ndimage
@@ -22,6 +25,7 @@ LONG = 9.0              # metres of the shortest strip
 ISLE = 12.0             # square metres of the smallest island that is no strip
 LEAD = 22.0             # metres of the longest way to a road that is looked for
 REACH = 15.0            # metres that a strip goes on up to an island in its line
+PALE = 0.15             # what the ground of a lot must be worth on average; gravel is worth less and keeps the shape that was found
 GAP = 9.0               # metres of a gap in a strip
 
 
@@ -33,6 +37,7 @@ class Worth:
         self.origin = np.array((x0, y0))
         x, y = np.arange(x0, x1, CELL), np.arange(y0, y1, CELL)
         at = np.stack(np.meshgrid(x, y), -1)
+        self.grid = at
         hard = photo.sample(photo.hard, at)
         crown, dark = photo.sample(photo.covered.astype("f4"), at) > 0.5, photo.sample(photo.dark.astype("f4"), at) > 0.5
         self.looks, self.crown = np.where(dark, 0.4, hard), crown
@@ -370,22 +375,49 @@ def in_line(xy, q):
     return np.median(np.abs(e - fit(t))) < 1.6
 
 
+def tidy(g, r=1.1):
+    """A small yard or a way to a lot without its spikes and teeth."""
+    calm = shapely.simplify(shapes.without_tips(g, r), 0.8)
+    return shapes.polygons(calm.buffer(-0.7).buffer(1.4).buffer(-0.7))
+
+
 def lot(photo, g, apart):
     """A clean shape in place of a detected lot. `apart`: roads and buildings, which cut it."""
     if g.area < LEAST:
-        return g
+        return shapes.polygons(tidy(g).difference(apart))
     whole = shapes.polygons(shapely.union_all([shapely.Polygon(p.exterior) for p in shapely.get_parts(g)]))
     core = whole.buffer(-ARM).buffer(ARM)
     out = []
     apart = shapes.around(apart, whole.buffer(MARGIN + 3))
     for p in shapely.get_parts(core):
-        if p.area < LEAST / 2:
-            out.append(p.intersection(g))
-            continue
         worth = Worth(photo, p, apart)
+        if p.area < LEAST / 2 or worth.value[within(p.buffer(-0.5), worth.grid)].mean() < PALE:           # small, or not asphalt
+            out.append(tidy(p.intersection(g)))
+            continue
         ring = shapely.get_coordinates(shapely.simplify(shapely.geometry.polygon.orient(shapely.Polygon(p.exterior)), 1.0))[:-1]
-        outline = curved(fitted(worth, ring))
+        outline = shapes.opened(curved(fitted(worth, ring)), 0.5)
         out.append(outline.difference(islands(worth, outline.difference(apart.buffer(1.0)))))
     clean = shapes.polygons(shapely.union_all(out))
-    arms = [a for a in shapely.get_parts(shapes.polygons(g.difference(core.buffer(0.3)))) if a.area > 12]
-    return shapes.polygons(shapely.union_all([clean, *shapely.buffer(arms, 0.4)]).difference(apart)) if arms else shapes.polygons(clean.difference(apart))
+    arms = [a for a in shapely.get_parts(tidy(shapes.polygons(g.difference(core.buffer(0.3))))) if a.area > 12]
+    return shapes.polygons(shapely.union_all([clean, *shapely.buffer(arms, 0.4)]).difference(apart))
+
+
+def everything(photo, found, lanes, apart, only=None):
+    """Clean shapes for all detected lots, (area, facts), and their missing ways to a road. `only`: where they are needed."""
+    before = [g for g, _ in found]
+    tree = shapely.STRtree(before)
+    def one(n):
+        g = before[n]
+        if only is not None and not only.intersects(g):
+            return g
+        near = shapes.around(apart, g.buffer(LEAD + MARGIN))
+        others = [before[m] for m in tree.query(g, predicate="dwithin", distance=LEAD + MARGIN) if m != n]
+        beside = shapely.union_all([near, *others])
+        new = lot(photo, g, beside)
+        if g.area < LEAST or new.is_empty:
+            return new
+        more = ways(photo, new, lanes, beside)
+        return new if more.is_empty else shapes.polygons(new.union(more).difference(beside))
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        new = list(pool.map(one, range(len(found))))
+    return [(g, facts) for g, (_, facts) in zip(new, found) if g.area > 8]
