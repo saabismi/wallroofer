@@ -117,6 +117,8 @@ WALK = (1.4, 4.2)       # metres, narrowest and widest sidewalk
 USUAL_WALK = 2.5
 PALER = 7               # how much paler than the lane a sidewalk must look, of 255
 SEPARATE = 12.0         # metres; a mapped footpath this close means that the pale edge of the road is a shoulder
+LEAST_WALK = 30         # stations; a sidewalk that only the photo shows is at least this long
+AGAINST = 15            # stations without a pale strip, in full view, over which a sidewalk from the photo is not continued
 LEAST_LANES = 4.4       # metres of lanes that must remain between the sidewalks
 
 
@@ -126,11 +128,16 @@ def runs(mask):
     return list(zip(change[::2], change[1::2]))
 
 
-def bridge_gaps(on, hidden, short=45, long=150, least=18):
-    """Join stretches over gaps that are short, or longer but mostly hidden. Drop what stays very short."""
+def bridge_gaps(on, hidden, short=45, long=150, least=18, against=None):
+    """Join stretches over gaps that are short, or longer but mostly hidden. Drop what stays very short.
+
+    against: stations that were seen to be something else. A gap with more than AGAINST of them stays open.
+    """
     on = on.copy()
     found = runs(on)
     for (_, a), (b, _) in zip(found, found[1:]):
+        if against is not None and against[a:b].sum() > AGAINST:
+            continue
         if b - a <= short or (b - a <= long and hidden[a:b].mean() > 0.5):
             on[a:b] = True
     for a, b in runs(on):
@@ -198,8 +205,9 @@ def sidewalks(chain, edges, photo, tree, foot, allowed):
         offset, half = beside(chain, edges, s, tree, foot)
         lined = bridge_gaps(np.isfinite(offset), ~edges.seen)
         pale = np.nan_to_num(paler, nan=-99) > PALER
-        pale &= allowed & ~np.isfinite(beside(chain, edges, s, tree, foot, SEPARATE)[0])      # people have their own path here
-        pale = bridge_gaps(pale, np.isnan(paler), least=30) & allowed
+        own = bridge_gaps(np.isfinite(beside(chain, edges, s, tree, foot, SEPARATE)[0]), np.zeros(len(chain), bool))      # people have their own path here
+        pale &= allowed & ~own
+        pale = bridge_gaps(pale, np.isnan(paler), least=LEAST_WALK, against=own | (paler < -50)) & allowed & ~own
         on = lined | pale
         if not on.any():
             continue
