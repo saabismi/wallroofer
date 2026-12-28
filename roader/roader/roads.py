@@ -20,6 +20,11 @@ LINKED = 6.0            # metres from a footpath within which a sidewalk must co
 INSIDE = 0.3            # share of a sidewalk that may lie inside other roads
 APPROACH = 25           # metres; how far beyond an underpass the lower road is kept apart from the road above it
 NEARBY, DEEP = 8.0, 1.2  # metres: a path this close to the edge of a road and this far below it is on the lower level
+TUNNEL = 5.0            # metres; a road that runs further than this inside a building goes through it
+CLEAR_HEIGHT = dict(car=4.5, foot=3.0)   # metres left free above a road or path inside a building; assumed
+BESIDE = 0.3            # metres between the edge of the road and the wall of the tunnel
+THIN_WALL = 7.0         # metres; roads closer together than this share one opening
+PILLARS, PILLAR = 8, 0.6    # metres from one pillar to the next in such an opening, and from the edge of a road to a pillar's middle
 CROSSED = 30            # metres around a crossing where the lower road has no say in the height of the bridge
 
 
@@ -64,10 +69,76 @@ class Roads:
             ok &= ~mask[r, c]
         self.photo.learn(np.vstack([c.xy for c in self.chains if c.kind == "car"]), other[ok])
 
+    def highways(self):
+        """Roads that no driveway, yard or parking area may join: those whose style says so, and the ramps between them."""
+        shut = [any(self.styles[i].get("access") is False for i in np.unique(c.line)) for c in self.chains]
+        ends = [c.xy[[0, -1]] for c in self.chains]
+        if not any(shut):
+            return shapely.Polygon()
+        tree = cKDTree(np.vstack([c.xy for c, s in zip(self.chains, shut) if s]))
+        shut = [s or c.kind == "car" and (tree.query(e)[0] < 1.0).all() for c, s, e in zip(self.chains, shut, ends)]
+        return shapely.union_all([self.outline(c, self.pieces(c)) for c, s in zip(self.chains, shut) if s])
+
+    def through(self, buildings):
+        """Find the stretches that run inside a building. They stay at the level of the ground around it, also where the map
+        calls them lower than the ground: the building gets a tunnel, the road no slope."""
+        inside = shapes.polygons(buildings.buffer(-1.0))
+        shapely.prepare(inside)
+        for n, c in enumerate(self.chains):
+            on = shapely.contains_xy(inside, *c.xy.T) if not inside.is_empty else np.zeros(len(c), bool)
+            step = np.hypot(*np.diff(c.xy, axis=0).T).mean() if len(c) > 1 else 1
+            c.inside = np.zeros(len(c), bool)
+            for a, b in edges.runs(on):
+                if (b - a) * step > TUNNEL:                        # less is a corner that map and footprint draw differently
+                    c.inside[a:b] = True
+            level = self.level[n].copy()
+            for a, b in edges.runs(level == -1):
+                if c.inside[a:b].mean() > 0.4:
+                    level[a:b] = 0
+            self.level[n] = level
+
+    def passages(self, buildings):
+        """What the buildings have to leave free: (polygon, facts) of the roads inside them and a metre more at both ends, and points of pillars
+        between roads that share one opening."""
+        out, around, spots = [], buildings.buffer(1.0, join_style="mitre"), []
+        for c in self.chains:
+            for a, b in edges.runs(c.inside):
+                on = np.zeros(len(c) - 1, bool)
+                on[max(0, a - 6):b + 5] = True
+                road = shapes.polygons(self.outline(c, on))
+                g = max(shapely.get_parts(shapes.polygons(road.buffer(BESIDE, join_style="mitre").intersection(around))), key=lambda q: q.area, default=None)
+                if g is None:
+                    continue
+                out.append((g, road, dict(name=self.ids[c.line[(a + b) // 2]], clear=CLEAR_HEIGHT[c.kind], floor=float(c.z[a:b].min()), top=float(c.z[a:b].max()), source="map road")))
+                k = np.arange(a + 4, b - 3, PILLARS)
+                spots += [c.xy[k] + c.side[k] * (c.edges.shift[k] + side)[:, None] for side in (c.edges.outer[0, k] + PILLAR, -c.edges.outer[1, k] - PILLAR)]
+        self.openings = shapely.Polygon()
+        if not out:
+            return []
+        rows, close = [], shapely.union_all([g.buffer(THIN_WALL / 2, join_style="mitre") for g, _, _ in out]).buffer(-THIN_WALL / 2, join_style="mitre")
+        self.openings = shapes.polygons(close.intersection(buildings))
+        for whole in shapely.get_parts(close):                     # what is left between two roads is too thin for a wall
+            facts = [f for g, _, f in out if g.representative_point().within(whole)]
+            if facts:
+                rows.append((shapely.simplify(whole, 0.05), dict(kind="passage", name=", ".join(f["name"] for f in facts), clear=max(f["clear"] for f in facts), floor=round(min(f["floor"] for f in facts), 2),
+                                                                 top=round(max(f["top"] for f in facts), 2), source="map road")))
+        roads, kept = shapely.union_all([r for _, r, _ in out]).buffer(PILLAR - 0.05), []
+        for p in np.vstack(spots) if spots else ():
+            at = shapely.Point(p)
+            if at.within(buildings) and at.within(close.buffer(-1.0)) and not at.within(roads) and all(np.hypot(*(p - q)) > PILLARS * 0.7 for q in kept):
+                kept.append(p)
+        return rows + [(shapely.Point(p), dict(kind="pillar", radius=0.35, name="between two roads", source="assumed")) for p in kept]
+
     def measure(self):
         """Edges of all roads, then their sidewalks."""
         for c, level in zip(self.chains, self.level):
-            c.edges = edges.measure(c, self.photo, self.width[c.line] / 2, self.widest[c.line] / 2, level < 0)
+            blind = level < 0
+            for a, b in edges.runs(getattr(c, "inside", np.zeros(len(c), bool))):
+                blind[max(0, a - 3):b + 3] = True                  # the photo shows the roof
+            c.edges = edges.measure(c, self.photo, self.width[c.line] / 2, self.widest[c.line] / 2, blind)
+            on, usual = getattr(c, "inside", np.zeros(len(c), bool)), self.width[c.line] / 2      # nothing is known of the width in there
+            c.edges.lane[:, on] = np.minimum(c.edges.lane, usual)[:, on]
+            c.edges.outer[:, on] = np.minimum(c.edges.outer, usual)[:, on]
         self.short_ends()
         foot = [c for c in self.chains if c.kind == "foot"]
         near, tree = None, None

@@ -1,5 +1,5 @@
 # Otaniemi, Tapiola and Keilaniemi in 2004. Run in the repository's root folder:
-#   roader -c roader/examples/tapiola_otaniemi_keilaniemi.toml --tile=-5_3 roader_output_larger
+#   roader -c roader/examples/tapiola_otaniemi_keilaniemi.toml --tile=-5_3 roader_output_v4
 # Sources: orthophoto City of Espoo 2005, map data and point cloud National Land Survey of Finland, both CC BY 4.0.
 
 [input]
@@ -7,6 +7,8 @@
 pointcloud = ["testdata/tapio-ota_2008_mml.laz", "previews/2026-12-25_larger_area/points_2013_part1.laz", "previews/2026-12-25_larger_area/points_2013_part2.laz", "previews/2026-12-25_larger_area/points_2013_part3.laz", "previews/2026-12-25_larger_area/points_2008.laz"]
 orthophoto = "previews/2026-12-25_larger_area/orthophoto_2005.tif"
 detail-source = "previews/2026-12-25_larger_area/orthophoto_2005_sharp"      # a folder: the same photo as sheets with 0.2 m pixels, for crossings and lane markings
+# the city's orthophotos of other years: they only tell what lies in the shade of the 2005 one, beside parking lots and yards
+shade-source = ["previews/2026-12-25_larger_area/orthophoto_2001.tif", "previews/2026-12-25_larger_area/orthophoto_2007.tif", "previews/2026-12-25_larger_area/orthophoto_2009.tif", "previews/2026-12-25_larger_area/orthophoto_2013.tif"]
 road-source = "testdata/mtk_2007/roads_2007.gpkg"
 parking-source = "testdata/mtk_2007/parking_2007.gpkg"
 polygon-source = "previews/2026-12-25_larger_area/footprints_2004.gpkg"

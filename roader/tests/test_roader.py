@@ -11,7 +11,7 @@ import rasterio
 import shapely
 from scipy.spatial import cKDTree
 
-from roader import bays, cli, gltf, islands, land, marks, network, paths, photo, refine, second, shapes, stairs, yards
+from roader import bays, cli, gltf, islands, land, marks, network, paths, photo, refine, roads, second, shapes, stairs, yards
 from roader.mesh import Mesh
 
 SIZE, X0, Y0 = 300, 1000.0, 2000.0
@@ -601,3 +601,75 @@ def test_lines_are_read_from_a_map_file(tmp_path):
     g = gpd.GeoDataFrame(dict(LUOKKA=[36311, 36312, 99999], VERSUH=[0, -1, 0]), geometry=[shapely.LineString([(0, y), (50, y)]) for y in (0, 5, 9)], crs="EPSG:3067")
     g.to_file(tmp_path / "map.gpkg", layer="virtavesikapea")
     assert [r[:3] for r in land.read(tmp_path / "map.gpkg", g.crs, shapely.box(10, -10, 30, 20))] == [("water", 36311, 0), ("water", 36312, -1)]
+
+
+def test_another_year_shows_what_lies_in_the_shade(tmp_path):
+    asphalt, grass, dark = (125, 122, 112), (85, 115, 60), (30, 38, 44)
+    lot, shades = np.s_[:, 100:300], (np.s_[150:260, 60:340], np.s_[290:340, 60:340])       # the shadows of the two photos fall apart
+    for name, shade in zip(("now", "then"), shades):
+        rgb = np.empty((400, 400, 3), "u1")
+        rgb[:], rgb[lot], rgb[shade] = grass, asphalt, dark
+        with rasterio.open(tmp_path / f"{name}.tif", "w", driver="GTiff", width=400, height=400, count=3, dtype="uint8", crs="EPSG:3067",
+                           transform=rasterio.transform.from_origin(0, 80, 0.2, 0.2)) as f:
+            f.write(rgb.transpose(2, 0, 1))
+    p = photo.Photo(tmp_path / "now.tif")
+    at = np.random.default_rng(0).uniform(2, 78, (4000, 2))
+    on = (at[:, 0] > 21) & (at[:, 0] < 59)
+    p.learn(at[on], at[(at[:, 0] < 19) | (at[:, 0] > 61)])
+    asphalt_there, grass_there = np.array([[40.0, 40.0]]), np.array([[15.0, 40.0]])
+    assert p.dark.any() and abs(p.sample(p.hard, asphalt_there)[0]) < 0.1
+    p.see_through([tmp_path / "then.tif"])
+    assert p.sample(p.hard, asphalt_there)[0] > 0.4 and p.sample(p.hard, grass_there)[0] < -0.3 and not p.dark[110:120, 60:140].any()
+
+
+def test_no_driveway_joins_a_highway(tmp_path):
+    highway, street = shapely.box(0, 0, 80, 10), shapely.box(0, 72, 80, 80)
+    house = shapely.box(35, 20, 47, 30)
+    p = lawn(tmp_path, highway, street, shapely.box(30, 10, 52, 34), shapely.box(39, 30, 42, 72))      # paved right up to the highway
+    streets = shapely.union_all([highway, street])
+    found = shapely.union_all([g for g, _ in yards.find(p, [house], plan_with(streets), p.paint(house), highways=highway)])
+    assert not found.dwithin(highway, 2.5) and found.dwithin(street, 0.3)
+
+
+def test_calm_outlines_reach_the_wall_and_keep_the_grass():
+    lot, wall, strip = shapely.box(0, 2, 30, 20), shapely.box(0, -10, 30, 0), shapely.box(10, 18, 20, 25)
+    teeth = shapely.union_all([shapely.box(x, 20, x + 0.8, 21.2) for x in range(0, 30, 3)])
+    calm = shapes.calm(lot.union(teeth), wall, strip)
+    assert calm.dwithin(wall, 0.05) and calm.intersection(wall).area < 0.01 and calm.intersection(strip).area < 0.01
+    assert len(calm.exterior.coords) < 25
+
+
+def test_no_driveway_goes_down_a_cliff_but_one_goes_through_an_opening(tmp_path):
+    near, far = shapely.box(0, 0, 80, 8), shapely.box(0, 72, 80, 80)                        # the near street is up on a cliff
+    wall, yard = shapely.box(0, 44, 80, 56), shapely.box(30, 18, 50, 44)
+    p = lawn(tmp_path, near, far, yard, shapely.box(36, 56, 44, 72))
+    p.hard[p.paint(shapely.box(30, 8, 50, 18))] = 0                                           # deep shade
+    p.dark = p.paint(shapely.box(30, 8, 50, 18))
+    p.shade = p.dark.astype("f4")
+    grid = np.stack(np.meshgrid(np.arange(0.5, 80), np.arange(0.5, 80)), -1).reshape(-1, 2)
+    p.slopes(np.column_stack((grid, np.where(grid[:, 1] < 13, 6.0, 0.0))))
+    drawn = gpd.GeoDataFrame(dict(surface=["asphalt"], under=[3.5]), geometry=[shapely.box(37, 43, 43, 57)], crs="EPSG:3067")
+    found = shapely.union_all([g for g, _ in yards.find(p, [wall], plan_with(shapely.union_all([near, far])), p.paint(wall), drawn)])
+    assert not found.dwithin(near, 2) and found.intersection(yard).area > 0.7 * yard.area
+    whole = [g for g in shapely.get_parts(found.buffer(0.1)) if g.intersects(yard)]
+    assert len(whole) == 1 and whole[0].intersects(far) and found.intersection(wall).area < 12 * 6.5
+
+
+def test_a_road_inside_a_building_stays_level_and_leaves_an_opening(tmp_path):
+    p = lawn(tmp_path, shapely.box(0, 27, 80, 33), shapely.box(0, 39, 80, 45))
+    house = shapely.box(25, 10, 55, 70)
+    x = lambda a, b, y: shapely.LineString([(a, y), (b, y)])
+    lines = [x(2, 24, 30), x(24, 56, 30), x(56, 78, 30), x(2, 78, 42), x(2, 20, 60), x(20, 24, 60)]
+    library = cli.Library(Path(cli.__file__).parent / "data")
+    r = roads.Roads(lines, [12131] * 6, np.array([0, -1, 0, 0, 0, -1]), list("abcdef"), library, p, None, {})
+    r.through(house)
+    r.measure()
+    assert sum((level < 0).sum() for level in r.level) > 0 and all((level[c.inside] == 0).all() for c, level in zip(r.chains, r.level))
+    grid = np.stack(np.meshgrid(np.arange(0.5, 80), np.arange(0.5, 80)), -1).reshape(-1, 2)
+    grid = grid[~shapely.contains_xy(house, *grid.T)]
+    r.surfaces(); r.crossings(); r.rise(np.column_stack((grid, np.full(len(grid), 6.0))))
+    rows = r.passages(house)
+    (opening, facts), = [v for v in rows if v[1]["kind"] == "passage"]
+    pillars = [g for g, f in rows if f["kind"] == "pillar"]
+    assert abs(facts["floor"] - 6) < 0.1 and facts["clear"] == 4.5 and opening.bounds[0] < 24.5 and opening.bounds[2] > 55.5
+    assert opening.bounds[1] < 28 and opening.bounds[3] > 44 and len(pillars) >= 3 and all(32 < g.y < 39 for g in pillars)

@@ -45,6 +45,7 @@ def parser():
     g.add_argument("--tree-class", type=int, action="append", help="LAS class of trees; default 3, 4 and 5")
     g.add_argument("--detail-source", action="append", help="sharp photo (pixels of 0.3 m or less) for crossings and lane markings, a file or a folder with its map sheets; can be repeated, the best first; "
                    "default: the orthophoto, if it is sharp enough")
+    g.add_argument("--shade-source", action="append", help="photo of another year, whose shadows fall elsewhere: it tells what lies in the shade beside parking areas and yards; can be repeated")
     g.add_argument("--no-new-paths", action="store_true", default=None, help="only the paths of the map, none that are found in the photo")
     g.add_argument("--no-marks", action="store_true", default=None, help="leave out zebra crossings and lane markings")
     g.add_argument("--stairs-source", help="list of outdoor stairs and retaining walls; the ground is shaped to all of them, those with builder = path are drawn")
@@ -93,7 +94,7 @@ def settings(argv):
     for key in (*inputs, "output_directory"):
         if not s.get(key):
             p.error(f"no {key.replace('_', ' ')} given")
-    for key in (*inputs, "parking_source", "polygon_source", "stairs_source", "sea_source", "tree_source", "detail_source", "map_source", "manifest", "library"):
+    for key in (*inputs, "parking_source", "polygon_source", "stairs_source", "sea_source", "tree_source", "detail_source", "shade_source", "map_source", "manifest", "library"):
         for path in s[key] if isinstance(s.get(key), list) else [s.get(key)]:
             if path and not Path(path).exists():
                 p.error(f"{key.replace('_', '-')}: {path} does not exist")
@@ -192,6 +193,21 @@ def read_lines(s, crs):
     return shapely.force_2d(g.geometry.values), pd.to_numeric(g[s["road_class"]]).astype(int).values, level, names, g.crs
 
 
+def write_passages(path, rows, drawn, points, where, crs):
+    """The openings that roads and yards need in buildings, for the program that makes the buildings."""
+    if drawn is not None and "under" in drawn:
+        for i in np.flatnonzero(drawn["under"].fillna(0) > 0):
+            g = shapely.force_2d(drawn.geometry.iloc[i])
+            near = points[shapely.contains_xy(g.buffer(6), *points[:, :2].T), 2]
+            floor = dict(floor=round(float(np.percentile(near, 10)), 2), top=round(float(np.percentile(near, 90)), 2)) if len(near) else {}
+            rows.append((g, dict(kind="passage", name=str(drawn["name"].iloc[i]) if "name" in drawn else f"opening {i}", clear=float(drawn["under"].iloc[i]), source="drawn by hand", **floor)))
+    rows = [(g, f) for g, f in rows if g.intersects(where)]
+    path.unlink(missing_ok=True)
+    if rows:
+        gpd.GeoDataFrame([f for _, f in rows], geometry=[g for g, _ in rows], crs=crs).to_file(path, driver="GeoJSON", engine="pyogrio")
+        log.info("%d passages through buildings: %s", sum(f["kind"] == "passage" for _, f in rows), path)
+
+
 def find_lots(s, photo, network, library, built, specs, crs, drawn=None, leave=None):
     """Parking areas with their surface, after the changes made by hand."""
     known = shapely.Polygon()
@@ -200,7 +216,17 @@ def find_lots(s, photo, network, library, built, specs, crs, drawn=None, leave=N
     everything = [network.pieces(c) for c in network.chains]
     paved = shapes.polygons(shapely.union_all([network.outline(c, m) for c, m in zip(network.chains, everything)]))
     lanes = shapes.polygons(shapely.union_all([network.outline(c, m) for c, m in zip(network.chains, everything) if c.kind == "car"]))
+    fast = network.highways()
+    if not fast.is_empty:
+        paved, lanes = (shapes.polygons(g.difference(fast)) for g in (paved, lanes))
+        beside = shapes.polygons(fast.buffer(shapes.APART))
+        built = built | photo.paint(beside)
     lots = shapes.parking(photo, paved, lanes, built, known)
+    if not fast.is_empty:
+        lots = [(shapes.opened(shapes.polygons(g.difference(beside)), 1.0) if g.intersects(beside) else g, facts) for g, facts in lots]
+    walls = shapes.polygons(shapely.union_all([paved, *([] if photo.roofs is None else [photo.roofs])]))
+    kept = shapely.union_all([*([] if photo.strips is None else [photo.strips]), *([] if fast.is_empty else [beside])])
+    lots = [(q, dict(facts)) for g, facts in lots for q in shapely.get_parts(shapes.calm(g, walls, kept)) if q.area > 8]
     if drawn is not None:                                         # a yard drawn by hand replaces what the photo shows there
         by_hand = shapely.union_all(shapely.force_2d(drawn.geometry.values))
         lots = [(g if g.disjoint(by_hand) else shapes.opened(shapes.polygons(g.difference(by_hand)), 1.5), facts) for g, facts in lots]
@@ -301,7 +327,13 @@ def run(s):
             log.info("%d paths found in the photo that the map leaves out", sum(n.startswith(paths.MARK) for n in more[3]))
             lines, classes, levels, names = more
             network = roads.Roads(lines, classes, levels, names, library, photo, points, specs)
+    network.through(buildings)
     network.measure()
+    photo.slopes(points)
+    photo.doubt()                                                 # only for lots and yards; the edges of the roads are measured by now
+    if s.get("shade_source"):
+        photo.see_through(np.atleast_1d(s["shade_source"]).tolist())
+        photo.rule_out(built, ~shapes.grown(ground, NO_GROUND))
     network.surfaces()
     log.info("road edges measured (%.0f s)", time.time() - started)
     network.crossings()
@@ -310,6 +342,7 @@ def run(s):
     stairs.finish(stairs.settle(flights[0], points, tree), points, tree, prints, room=True)
     network.rise(points, flights[0])
     network.fields()
+    through = network.passages(buildings)
     drawn = gpd.read_file(s["yard_source"]).to_crs(crs) if s.get("yard_source") and not s.get("no_yards") else None
     leave = left_alone(s, crs)
     lots = find_lots(s, photo, network, library, built, specs, crs, drawn, leave)
@@ -330,7 +363,7 @@ def run(s):
     if s.get("stairs_source"):
         log.info("%d staircases and %d retaining walls", *map(len, flights))
     if s.get("polygon_source") and not s.get("no_yards"):
-        found = described(yards.find(photo, shapely.get_parts(shapes.polygons(shapely.union_all(shapely.make_valid(prints)))), plan, built, drawn, leave), photo, library, specs)
+        found = described(yards.find(photo, shapely.get_parts(shapes.polygons(shapely.union_all(shapely.make_valid(prints)))), plan, built, drawn, leave, network.highways()), photo, library, specs)
         plan.add(found)
         lots += found
         log.info("%d yards and driveways (%.0f s)", len(found), time.time() - started)
@@ -388,6 +421,8 @@ def run(s):
     chosen = {names[i] for i in np.flatnonzero(shapely.intersects(lines, where))} | {f["id"] for g, f in lots if g.intersects(where)}
     gltf.save({folder / "manifest.json": json.dumps(manifest, indent=1), folder / "land.json": json.dumps(land.as_text(plan.shaped), separators=(",", ":")), out / "checks.json": json.dumps(checks, indent=1),
                **{out / "roads" / f"{i}.json": json.dumps(specs[i], indent=1, ensure_ascii=False) for i in sorted(chosen)}})
+    if s.get("polygon_source"):
+        write_passages(out / "passages.geojson", through, drawn, points, where, crs)
     qgis.write(out / "roads_report.gpkg", network, lots, plan, chosen, where, crs)
     worst = sum(c["above"] for c in checks.values())
     log.info("check: terrain stands above a road at %d of %d places", worst, sum(c["points"] for c in checks.values()))

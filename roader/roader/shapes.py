@@ -22,6 +22,8 @@ DRIVE = 2.4             # metres; half the width of a drive between a lot and it
 FARTHEST = 90           # metres of the longest such drive
 CELL = 1.2              # metres between the places among which its way is searched
 LOT_WIDTH = 2.8         # metres; half the width a parking area has everywhere
+APART = 3.0             # metres of ground between a highway and the parking areas and yards beside it
+INTO_SHADE = 9.0        # metres that a parking area goes on into a shade that no photo sees through
 BESIDE_LOT = 12.0       # metres around wide paved areas where grass strips are looked for
 
 
@@ -169,6 +171,20 @@ def tidy(p, r=EVEN):
     return polygons(shapely.simplify(shapely.union_all(parts), 0.7)) if parts else q
 
 
+def calm(g, beside, free, r=1.5):
+    """Areas with calm outlines: few corners, and no slits or teeth, also not between them and the roads and walls next to them.
+
+    `beside`: those roads and buildings, which the areas don't cover. `free`: grass strips and islands that stay.
+    """
+    if g.is_empty:
+        return g
+    place = g.buffer(2 * r + 1)
+    beside, free = around(beside, place), around(free, place)
+    q = shapely.union_all([g, beside]).buffer(r).buffer(-r - 1.0).buffer(1.0)                 # with what is beside it, so that joints stay closed
+    q = shapely.simplify(polygons(q.intersection(g.buffer(1.5 * r)).difference(beside)), 0.8)
+    return opened(polygons(shapely.union_all([q, q.buffer(0.9).intersection(beside.buffer(0.9)).intersection(q.buffer(0.9))]).difference(shapely.union_all([beside, free]))), 0.8)
+
+
 def drive(photo, lot, lanes, built, others):
     """The way from a lot to the nearest road, over what looks most like asphalt. Returns (area, share of grass on it), or None.
 
@@ -180,7 +196,7 @@ def drive(photo, lot, lanes, built, others):
     x, y = np.meshgrid(x0 + CELL * np.arange(nx), y0 + CELL * np.arange(ny))
     at = np.stack((x, y), -1)
     hard = photo.sample(photo.hard, at)
-    unseen = (photo.sample(photo.shade, at) > 0.5) | (photo.sample(photo.covered.astype("f4"), at) > 0.5)
+    unseen = (photo.sample(photo.dark.astype("f4"), at) > 0.5) | (photo.sample(photo.covered.astype("f4"), at) > 0.5)
     here = lambda g: (shapely.prepare(g), shapely.contains_xy(g, x, y))[1]
     cost = np.where(unseen, 2.5, np.where(hard > 0.1, 1.0, 9.0))
     cost[here(around(others, place))] = 1.2
@@ -219,6 +235,8 @@ def parking(photo, roads, lanes, built, known):
     seen = photo.hard > 0.1
     guess = photo.paint(known.buffer(-1)) & (photo.dark | (photo.hard > -0.3)) & ~seen         # tree shadow inside a mapped area
     open_ground = (seen | guess) & ~built
+    wide = shrunk(open_ground, LOT_WIDTH)
+    open_ground |= photo.dark & ~built & grown(wide, LOT_WIDTH + INTO_SHADE)                    # up to the trees or the wall that cast it
     wide = shrunk(open_ground, LOT_WIDTH)
     strips = photo.strips = hedges(photo, built, grown(wide, LOT_WIDTH + BESIDE_LOT))
     planted = photo.paint(strips)
