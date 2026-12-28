@@ -11,7 +11,7 @@ import rasterio
 import shapely
 from scipy.spatial import cKDTree
 
-from roader import clean, cli, gltf, islands, land, marks, network, paths, photo, refine, roads, second, shapes, spots, stairs, tiles, yards
+from roader import clean, cli, edges, gltf, islands, land, marks, network, paths, photo, refine, roads, second, shapes, spots, stairs, tiles, yards
 from roader.mesh import Mesh
 
 SIZE, X0, Y0 = 300, 1000.0, 2000.0
@@ -353,6 +353,60 @@ def test_a_path_across_a_lawn_is_found(tmp_path):
     assert len(new) == 1 and new[0].hausdorff_distance(path) < 1.5 and set(cuts) == {0, 1}
     pieces = paths.cut(left, cuts[0])
     assert len(pieces) == 2 and pieces[0].touches(pieces[1]) and new[0].touches(pieces[0])
+
+
+def crossing_of(kinds, ends=None):
+    """Two lines, 4 m wide, that cross at (0, 0), with all that is needed to look at their junction. ends: of the second line."""
+    chains = []
+    for n, (kind, xy) in enumerate(zip(kinds, (np.column_stack((np.arange(-60.0, 61), np.zeros(121))), np.column_stack((np.zeros(121), np.arange(-60.0, 61)))))):
+        size = np.full((2, 121), 2.0)
+        chains.append(network.Chain(kind, xy, np.tile((0.0, 1.0) if n == 0 else (-1.0, 0.0), (121, 1)), np.full(121, n), (1 + 2 * n, 2 + 2 * n), [(0, 1 + 2 * n), (60, 0), (120, 2 + 2 * n)]))
+        chains[-1].edges = SimpleNamespace(shift=np.zeros(121), outer=size.copy(), lane=size.copy(), walk_source=[np.full(121, "", "U12") for _ in (0, 1)])
+        chains[-1].zone = np.zeros(121, int)
+    area = roads.Roads.__new__(roads.Roads)
+    area.chains, area.ends = chains, {0: 4, 1: 1, 2: 1, 3: 1, 4: 1}
+    return area
+
+
+def test_paths_meet_with_a_curve_but_not_at_a_road():
+    for kinds, curve in ((("foot", "foot"), True), (("car", "foot"), False)):
+        area = crossing_of(kinds)
+        plan = tiles.Plan.__new__(tiles.Plan)
+        plan.roads, plan.islands, plan.parts = area, shapely.Polygon(), {}
+        for c in area.chains:
+            key = ("main", "lane" if c.kind == "car" else "foot", "asphalt" if c.kind == "car" else "gravel")
+            plan.parts[key] = plan.parts.get(key, shapely.Polygon()).union(area.outline(c, area.pieces(c)))
+        before = plan.parts["main", "foot", "gravel"].area
+        plan.soft_paths()
+        paths = plan.parts["main", "foot", "gravel"]
+        assert paths.contains(shapely.Point(2.5, 2.5)) == curve
+        assert not paths.contains(shapely.Point(3.5, 3.5))
+        assert (paths.area - before == pytest.approx(4 * 0.215 * 9, rel=0.1)) if curve else paths.area == pytest.approx(before)
+
+
+def test_a_sharp_fork_is_not_filled_far_out():
+    a, b = shapely.LineString([(0, 0), (60, 0)]).buffer(1.5), shapely.LineString([(0, 0), (60, 16)]).buffer(1.5)
+    more = shapes.soft_corners(a.union(b), [((0, 0), 1.5)])
+    assert more.is_empty or more.bounds[2] < 7
+
+
+def test_a_sidewalk_ends_where_another_road_begins():
+    area = crossing_of(("car", "car"))
+    c = area.chains[0]
+    c.edges.outer[0] += 2
+    c.edges.walk_source[0][:62] = "map line"
+    area.false_sidewalks()
+    on = c.edges.walk_source[0] != ""
+    assert on[:55].all() and not on[59:].any()                      # the crossing road begins at x = -2, station 58
+    assert (c.edges.lane[0] == c.edges.outer[0])[59:62].all()
+
+
+def test_a_sidewalk_is_not_continued_where_none_is_seen():
+    on, seen = np.zeros(200, bool), np.zeros(200, bool)
+    on[:60] = on[100:] = True
+    assert edges.bridge_gaps(on, seen)[60:100].all()
+    seen[60:100] = True                                             # in full view, and no sidewalk
+    assert not edges.bridge_gaps(on, ~seen, against=seen)[60:100].any()
 
 
 def test_a_grass_strip_parts_a_lot_from_the_road(tmp_path):

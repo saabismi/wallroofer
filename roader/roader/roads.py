@@ -203,15 +203,15 @@ class Roads:
                 covered = np.zeros(len(c), bool)
                 covered[i[(other != n) & shapely.contains_xy(lanes[other], *middle[i].T)]] = True
                 for a, b in edges.runs(e.walk_source[s] != ""):
-                    if (e.walk_source[s][a:b] == "map line").any():
-                        continue
+                    mapped = (e.walk_source[s][a:b] == "map line").any()
                     alone = paths is None or paths.query(middle[a:b])[0].min() > LINKED
-                    if alone or covered[a:b].mean() > INSIDE:
+                    if covered[a:b].all() or not mapped and (alone or covered[a:b].mean() > INSIDE):
                         e.lane[s][a:b] = e.outer[s][a:b]
                         e.walk_source[s][a:b] = ""
                         continue
                     free = np.flatnonzero(~covered[a:b])                    # an end that runs into a junction stops at its edge
-                    for i, j in ((a, a + free[0]), (a + free[-1] + 1, b)):
+                    rest = free[-1] + 1 - free[0]
+                    for i, j in ((a, a + free[0]), (a + free[-1] + 1, b)) if mapped or rest >= edges.LEAST_WALK else ((a, b),):
                         e.lane[s][i:j] = e.outer[s][i:j]
                         e.walk_source[s][i:j] = ""
 

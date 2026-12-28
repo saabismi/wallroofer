@@ -71,22 +71,10 @@ class Plan:
         outer = shapes.rounded(shapes.polygons(lanes.union(walks)), places).difference(smooth)
         fill = {("main", "lane"): smooth.difference(lanes), ("main", "walk"): outer.difference(walks)}
         for (zone, kind), g in fill.items():
-            keys = [k for k in self.parts if k[:2] == (zone, kind)]
-            pieces = [(k, p) for k in keys for p in shapely.get_parts(self.parts[k])]
-            shapely.prepare([p for _, p in pieces])
-            tree, extra = shapely.STRtree([p for _, p in pieces]), {}
-            for p in shapely.get_parts(shapes.polygons(g)):
-                ring = p.buffer(0.05)
-                touch = {}
-                for i in tree.query(ring, predicate="intersects"):
-                    k, q = pieces[i]
-                    touch[k] = touch.get(k, 0) + shapes.around(q, ring).intersection(ring).area
-                if touch and p.area > 0.05:
-                    extra.setdefault(max(keys, key=lambda k: touch.get(k, -1)), []).append(p.buffer(0.001))
-            for k, more in extra.items():
-                self.parts[k] = shapes.polygons(shapely.union_all([self.parts[k], *more]))
+            self.fill(zone, kind, g)
         for k in [k for k in self.parts if k[:2] == ("main", "lane")]:      # rounded corners may have grown over an island
             self.parts[k] = shapes.polygons(self.parts[k].difference(self.islands))
+        self.soft_paths()
         self.lots = {}
         for g, facts in lots:
             self.lots.setdefault(facts["surface"][0], []).append(g)
@@ -131,6 +119,37 @@ class Plan:
                 self.marks = split
         self.mark_tree = shapely.STRtree([g for _, _, g in self.marks])
         self.shaped, self.shaped_tree = [], shapely.STRtree([])
+
+    def fill(self, zone, kind, g):
+        """Give each piece of g to the surface of this kind that it touches most."""
+        keys = [k for k in self.parts if k[:2] == (zone, kind)]
+        pieces = [(k, p) for k in keys for p in shapely.get_parts(self.parts[k])]
+        shapely.prepare([p for _, p in pieces])
+        tree, extra = shapely.STRtree([p for _, p in pieces]), {}
+        for p in shapely.get_parts(shapes.polygons(g)):
+            ring = p.buffer(0.05)
+            touch = {}
+            for i in tree.query(ring, predicate="intersects"):
+                k, q = pieces[i]
+                touch[k] = touch.get(k, 0) + shapes.around(q, ring).intersection(ring).area
+            if touch and p.area > 0.05:
+                extra.setdefault(max(keys, key=lambda k: touch.get(k, -1)), []).append(p.buffer(0.001))
+        for k, more in extra.items():
+            self.parts[k] = shapes.polygons(shapely.union_all([self.parts[k], *more]))
+
+    def soft_paths(self):
+        """A small curve where paths meet each other. A path meets a road at a sharp corner."""
+        roads, nodes, cars = self.roads, {}, {n for c in self.roads.chains if c.kind == "car" for _, n in c.knots}
+        for c in roads.chains:
+            if c.kind == "foot":
+                for k, n in c.knots:
+                    if c.zone[k] == 0 and roads.ends[n] > 1 + (0 < k < len(c) - 1) and n not in cars:
+                        nodes[n] = c.xy[k], max(nodes.get(n, (0, 0))[1], float(c.edges.outer[:, k].max()))
+        paths = shapely.union_all([g for k, g in self.parts.items() if k[:2] == ("main", "foot")])
+        if nodes and not paths.is_empty:
+            taken = shapely.union_all([g for k, g in self.parts.items() if k[0] == "main" and k[1] in ("lane", "walk")] + [self.islands])
+            more = shapes.soft_corners(paths, nodes.values())
+            self.fill("main", "foot", more.difference(shapes.around(taken, more)))
 
     def shape(self, lines, height, buildings, open_water):
         """Ditches, embankments and cliffs of the map. Called when all roads and yards are known."""

@@ -12,6 +12,8 @@ from .photo import STEP
 
 ROWS = 1024             # rows of the photo worked on at a time
 ROUND = 5.0             # metres, corner radius where roads meet
+PATH_ROUND = (3.0, 1.5, 0.7)      # metres; curves tried where paths meet, the largest that fits is used
+PATH_REACH = 5.0        # metres from the meeting place, beyond the width of the path, within which its curves must end
 SLIVER = 0.3            # metres; anything narrower than twice this is dropped
 LOT_AREA = 150          # square metres of the smallest parking area found from the photo alone
 LEAF = 0.09             # greenness of grass and leaves, at least
@@ -80,6 +82,25 @@ def rounded(area, places):
     near = area.intersection(places.buffer(ROUND + 1))
     fill = near.buffer(ROUND).buffer(-ROUND).intersection(places)
     return polygons(area.union(fill))
+
+
+def soft_corners(area, nodes, radii=PATH_ROUND):
+    """What fills the inner corners where paths meet. nodes: (point, half width) of each meeting place.
+
+    A sharp fork gets a smaller curve, so that the ground between its two paths is not paved far from the meeting place.
+    """
+    parts = shapely.get_parts(polygons(area))
+    tree, out = shapely.STRtree(parts), []
+    for at, half in nodes:
+        place = shapely.Point(at).buffer(half + PATH_REACH)
+        near = shapely.union_all(parts[tree.query(place, predicate="intersects")]).intersection(place.buffer(max(radii) + 1))
+        left = place
+        for r in radii:
+            for p in shapely.get_parts(polygons(near.buffer(r).buffer(-r).difference(near).intersection(left))):
+                if p.area > 0.02 and p.within(place.buffer(-0.05)):
+                    out.append(p)
+                    left = left.difference(p.buffer(0.3))
+    return polygons(shapely.union_all(out)) if out else shapely.Polygon()
 
 
 def squared(polygon, tolerance=2.2, bend=14):
