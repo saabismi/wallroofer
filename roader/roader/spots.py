@@ -11,8 +11,11 @@ FEWEST = 4                  # spots in a row, at least
 CORNER = 35                 # degrees from which a side of the lot ends
 SIDE = 9.0                  # metres of the shortest side that gets a row
 FITS = 0.97                 # share of a spot that must lie on the lot
+SHORT, MANY = 6, 40         # rows of fewer spots than SHORT are left out of a lot with more than MANY: there they stand in the way
+NARROW = 5.5                # metres; half the width of a passage between two parts of a lot, which stays free
 GATE = 3.5                  # metres to both sides of a way in that stay free
 NOTCH = 1.5                 # metres; half the width of the notches and bumps in the outline that a row passes by
+STRIP = 15.0                # metres of the shortest strip of grass that rows follow
 EVEN = 1.0                  # metres that the outline may differ from an even side
 PAINT = 0.10                # metres; width of a line
 
@@ -57,6 +60,16 @@ def stations(line, start):
     return xy[picked], left[picked]
 
 
+def passages(lot):
+    """The narrow places that lead from one part of a lot to another."""
+    wide = shapely.get_parts(lot.buffer(-NARROW)).tolist()
+    if len(wide) < 2:
+        return shapely.Polygon()
+    wide = [g.buffer(NARROW * 1.02) for g in wide]
+    left = [p for p in shapely.get_parts(shapes.polygons(lot.difference(shapely.union_all(wide)))) if sum(p.dwithin(g, 0.1) for g in wide) > 1]
+    return shapely.union_all(left).buffer(1.0) if left else shapely.Polygon()
+
+
 def box(a, b, u, v, near, far):
     return shapely.Polygon([a + near * u, b + near * v, b + far * v, a + far * u])
 
@@ -65,6 +78,7 @@ class Lot:
     def __init__(self, lot, gates):
         self.lot, self.gates = lot, gates
         self.keep = shapely.union_all([shapely.Point(g).buffer(GATE) for g in gates]) if len(gates) else shapely.Polygon()
+        self.keep = self.keep.union(passages(lot))
         self.spots, self.fronts, self.rows = shapely.Polygon(), shapely.Polygon(), []
 
     def fit(self, line, both=False):
@@ -178,6 +192,11 @@ def seen(rows, look):
     return float((line - np.max([look(at + d * right).mean(1) for d in (-1.2, -1.0, 1.0, 1.2)], 0)).mean())
 
 
+def even_outline(lot):
+    """The outer edges of a lot, without its islands."""
+    return shapely.union_all([p.exterior for p in shapely.get_parts(lot)])
+
+
 def lay_out(lot, gates=(), look=None):
     """The rows of one lot. `gates`: points where a road or driveway comes in; `look`: brightness of the photo at points, which
     helps to choose between layouts when old paint can be seen."""
@@ -186,6 +205,13 @@ def lay_out(lot, gates=(), look=None):
     if not around:
         return None
     way = lambda g: np.arctan2(*np.diff(shapely.get_coordinates(g)[[0, -1]], axis=0)[0][::-1])
+    inside = [g for g in around if not g.dwithin(even_outline(even), DEEP)]
+    if inside and inside[0].length > STRIP:                        # rows stand along the grass strips between them
+        lead = way(inside[0])
+        rest = [g for g in around if not any(g is q for q in inside) and (abs(np.sin(way(g) - lead)) < 0.5 or g.length > 0.6 * around[0].length)]
+        around = inside + sorted(rest, key=lambda g: (abs(np.sin(way(g) - lead)) > 0.5, -g.length))
+    elif around[0].length > 40:                                    # cars drive around the ends of the rows along a short end
+        around = [g for g in around if abs(np.sin(way(g) - way(around[0]))) < 0.5 or g.length > 0.6 * around[0].length]
     across = next((g for g in around if abs(np.sin(way(g) - way(around[0]))) > 0.7), None)
     best = None
     for base in [around[0]] + ([across] if across is not None else []):
@@ -198,6 +224,8 @@ def lay_out(lot, gates=(), look=None):
                 else:
                     for g in middle(even, base):
                         out.add(out.fit(g, both=True))
+            if sum(map(len, out.rows)) > MANY:
+                out.rows = [r for r in out.rows if len({k for k, *_ in r}) >= SHORT]
             n = sum(map(len, out.rows))
             if n:
                 score = n * (1 + 0.6 * np.tanh(seen(out.centres(), look) / 4) if look else 1)
