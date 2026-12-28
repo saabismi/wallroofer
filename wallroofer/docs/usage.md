@@ -131,7 +131,7 @@ roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>
 | `stairs-source` | optional | The list of [outdoor stairs](#outdoor-stairs) and retaining walls. The ground is shaped to all of them, and those on paths are drawn |
 | `tree-source` and `tree-class` | optional | A treetop over a road is not taken for a grass island |
 
-The whole photo is studied on every run, so that a road looks the same in every tile. How long that takes depends on the area and the photos: with a sharp photo of Otaniemi, Tapiola and Keilaniemi, several minutes. Each tile then takes a few seconds. With `--tile`, the lines between parking spots are searched only near the chosen tiles.
+The whole photo is studied on every run, so that a road looks the same in every tile. How long that takes depends on the area and the photos: with a sharp photo of Otaniemi, Tapiola and Keilaniemi, several minutes. Each tile then takes a few seconds. With `--tile`, only the parking areas near the chosen tiles get their final shape and parking spots.
 
 Three options leave something out. In the config file they are written as `no-yards = true`:
 
@@ -426,7 +426,7 @@ Green says nothing about windows, doors and colours. They are always assumed unl
 
 In the report, `status` is "check first", "assumed", "ok" or "set by hand". Each fact also has its source and a confidence from 0 to 1. The limits for "check first" are guesses.
 
-In the layer `roads`, `line_source` says whether the line comes from the `map` or the `photo`. The lines between parking spots are in `markings` as the kind `parking spots`. Ids that start with P are parking areas, and those that start with Y are yards.
+In the layer `roads`, `line_source` says whether the line comes from the `map` or the `photo`. The lines between parking spots are in `markings` as the kind `parking spots`. Their source is "shape of the lot", because they are laid out by a rule and not read from the photo. Ids that start with P are parking areas, and those that start with Y are yards.
 
 If wallroofer uses `passage-source`, run roader for the whole area before wallroofer, and check that the path names the output folder of that run.
 

@@ -103,7 +103,11 @@ roader makes roads, sidewalks, kerbs, parking areas, bridges and the terrain. Th
 
    **Missing paths.** A thin paved line in the photo that crosses grass and joins known roads or paths becomes a path, even if the map does not have it.
 
-4. **Parking areas and yards.** Open hard surfaces beside a road become parking areas or paved yards. The map says where a parking area is, and the photo gives its shape. In the shade, photos of other years show what is there, if there are any, and the area continues to the wall or the trees. Grass strips and hedges stay between parking areas and roads. A roof in the point cloud with ground points under it comes from a later survey and does not block a parking area.
+4. **Parking areas and yards.** Open hard surfaces beside a road become parking areas or paved yards. The map says where a parking area is, and the photo gives its shape. In the shade, photos of other years show what is there, if there are any, and the area continues to the wall or the trees. Grass strips and hedges stay between parking areas and roads, and between rows, where they get one even width. Larger islands are made only where the photo shows them, and holes under 5 m² are filled. A roof in the point cloud with ground points under it comes from a later survey and does not block a parking area.
+
+   **Shape of parking areas.** An asphalt area of 300 m² or more gets a clean outline fitted to the photo, with straight sides and even curves. A corner is added only when it makes the fit clearly better, so a really jagged area comes out a little too clean on purpose. Gravel areas and small ones only lose their spikes. A short missing way from the area to a road, up to 22 m, is added. A bus stop or lay-by beside a parking area belongs to the road.
+
+   **Parking spots** are laid out from the shape of the area, on asphalt areas over 200 m² and only with a sharp enough photo. They are 2.5 x 5 m and go along the grass strips first, then along the sides, then back to back. Without a long grass strip, several layouts are tried, and usually the one with the most spots is taken. Ways in, passages between two parts of an area and the ends of rows stay free, so every spot can be reached. Old paint in the photo only helps to choose between layouts.
 
    **Driveways and yards.** Paved ground within about 22 m of a building becomes a yard, if the photo shows it clearly and no tree crown covers it. Every house over 50 m² that is not next to a street or path gets the cheapest way there over paved ground. The nearest houses come first, and later ones continue from their driveway, so it runs unbroken to the furthest house. Driveways don't join highways and don't go down banks steeper than about 28 %. A yard that no way leads to is left out.
 
@@ -115,7 +119,7 @@ roader makes roads, sidewalks, kerbs, parking areas, bridges and the terrain. Th
 
    **Through buildings.** A map road that runs more than 5 m inside a building stays at the level of the ground around it, also where the map marks it as below ground. The building gets an opening: 4.5 m clear for roads and 3.0 m for paths. Roads less than 7 m apart share one opening, with a paved, kerbed island and pillars every 8 m between them. The widths inside come from the road class, because the photo shows the roof. roader writes the openings in `passages.geojson`, and wallroofer cuts them.
 
-   **Zebra crossings and lines.** Crossings are found in a sharp photo from the 1 m rhythm of their stripes. Lane markings are followed in the photo, and hidden ones are filled in with the Finnish Road Administration's guideline *Tiemerkinnät* (TIEH 2000005-04), in force from 1 March 2004. The lines between parking spots are read row by row, and a row carries on through short shade. The paint is geometry 12 mm above the surface.
+   **Zebra crossings and lines.** Crossings are found in a sharp photo from the 1 m rhythm of their stripes. Lane markings are followed in the photo, and hidden ones are filled in with the Finnish Road Administration's guideline *Tiemerkinnät* (TIEH 2000005-04), in force from 1 March 2004. The paint is geometry 12 mm above the surface.
 
 8. **Terrain.** The road areas are cut out of the terrain, and the terrain shares its edge points with them. It can't come through the road, and there is no gap. With sea areas, the ground under the sea is flat, 1.5 m below zero.
 
@@ -129,7 +133,7 @@ roader makes roads, sidewalks, kerbs, parking areas, bridges and the terrain. Th
 
 | Comes from data | Assumed |
 |---|---|
-| Where roads run, visible edges, heights where there are ground points, visible sidewalks and grass islands, asphalt or gravel, visible crossings and lines, places of ditches, embankments and cliffs | Widths and pipes of ditches, hidden edges, hidden crossings and lines, height and width of kerbs, the structure of bridges, the height and pillars of openings through buildings |
+| Where roads run, visible edges, heights where there are ground points, visible sidewalks and grass islands, asphalt or gravel, visible crossings and lane markings, places of ditches, embankments and cliffs | Widths and pipes of ditches, hidden edges, hidden crossings and lane markings, places of parking spots, height and width of kerbs, the structure of bridges, the height and pillars of openings through buildings |
 
 `roads_report.gpkg` gives the source and a confidence from 0 to 1 for each fact.
 
@@ -141,7 +145,7 @@ roader makes roads, sidewalks, kerbs, parking areas, bridges and the terrain. Th
 - Parking areas under trees come out too small. So do those in deep shadow, unless photos of other years show them.
 - The photo and the point cloud can be from different years. Something that was demolished in between can come out as a paved yard.
 - The number of steps comes from the height of the stairs and a usual step of 16 cm, not from a count. Handrails follow a rule.
-- Rows of parking spots in deep shade are not read.
+- Parking spots follow a rule, so their number and direction can differ from the real ones.
 - There are no arrows, stop lines or hatched areas.
 
 ## landcoverer step by step
@@ -231,7 +235,8 @@ roader is in the [roader](../../roader) folder.
 | `paths.py` | Footpaths that the map leaves out |
 | `yards.py` | Driveways and yards |
 | `marks.py` | Zebra crossings and lines |
-| `bays.py` | Lines between parking spots |
+| `clean.py` | Clean shapes of parking areas, with even grass strips and rounded islands |
+| `spots.py` | Parking spots laid out from the shape of a parking area |
 | `roads.py` | Widths, surfaces, sidewalks, heights and crossings of all roads |
 | `shapes.py` | Areas of lanes, sidewalks, kerbs and parking |
 | `heights.py` | Heights of roads and ground |
