@@ -1,4 +1,4 @@
-# Run from the repository root:  landcoverer -c landcoverer/examples/larger_area.toml --tile 10_7 landcoverer_output
+# Run from the repository root:  landcoverer -c landcoverer/examples/tapiola_otaniemi_keilaniemi.toml --tile 10_7 landcoverer_output
 # Otaniemi, Tapiola and Keilaniemi. Write tiles with a minus sign like this: --tile=-9_3
 # Paths are relative to the folder you run the command in.
 

@@ -1,5 +1,5 @@
 # Otaniemi, Tapiola and Keilaniemi in 2004. Run in the repository's root folder:
-#   roader -c roader/examples/larger_area.toml --tile=-5_3 roader_output_larger
+#   roader -c roader/examples/tapiola_otaniemi_keilaniemi.toml --tile=-5_3 roader_output_larger
 # Sources: orthophoto City of Espoo 2005, map data and point cloud National Land Survey of Finland, both CC BY 4.0.
 
 [input]

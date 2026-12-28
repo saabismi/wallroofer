@@ -162,10 +162,10 @@ The whole area is always read first, about half a minute to a minute for Otaniem
 
 `format = "glb"` packs textures and geometry into one file for each tile and class.
 
-[larger_area.toml](../../landcoverer/examples/larger_area.toml) is an example with all of these inputs. If your autumn photos are oblique, `landcoverer/tools/make_leafless_map.py` joins them into one map for `autumn`. It needs a file that says where each photo was taken, like [oblique_2008_cameras.json](../../landcoverer/examples/oblique_2008_cameras.json):
+[tapiola_otaniemi_keilaniemi.toml](../../landcoverer/examples/tapiola_otaniemi_keilaniemi.toml) is an example with all of these inputs. If your autumn photos are oblique, `landcoverer/tools/make_leafless_map.py` joins them into one map for `autumn`. It needs a file that says where each photo was taken, like [oblique_2008_cameras.json](../../landcoverer/examples/oblique_2008_cameras.json):
 
 ```shell
-python landcoverer/tools/make_leafless_map.py landcoverer/examples/larger_area.toml landcoverer/examples/oblique_2008_cameras.json PHOTO_FOLDER testdata/leafless_2008.tif
+python landcoverer/tools/make_leafless_map.py landcoverer/examples/tapiola_otaniemi_keilaniemi.toml landcoverer/examples/oblique_2008_cameras.json PHOTO_FOLDER testdata/leafless_2008.tif
 ```
 
 ## Make your own config file

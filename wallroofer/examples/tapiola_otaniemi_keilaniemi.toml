@@ -1,4 +1,4 @@
-# Run from the repository root:  wallroofer -c wallroofer/examples/otaniemi_tapiola_keilaniemi.toml output_large
+# Run from the repository root:  wallroofer -c wallroofer/examples/tapiola_otaniemi_keilaniemi.toml output_large
 # The whole area as it was in 2004. The prepared files come from wallroofer/tools/footprints_2004.py and points_2004.py.
 
 [input]
