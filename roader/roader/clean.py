@@ -24,6 +24,7 @@ STRIP = (1.2, 4.5)      # metres; width of a strip of grass or a hedge
 LONG = 9.0              # metres of the shortest strip
 ISLE = 12.0             # square metres of the smallest island that is no strip
 LEAD = 22.0             # metres of the longest way to a road that is looked for
+LED = 3.0               # metres between a lot and the end of a road that leads to it
 NOTCH = 5.0             # metres; half the width of a notch in the outline that may be a strip of grass
 BESIDE = 7.0            # metres from a road within which a lot lies along it
 BAY = 8, 35             # metres; length of a bus stop or lay-by
@@ -448,7 +449,7 @@ def without_crumbs(g):
     return shapely.union_all([shapely.Polygon(p.exterior, [r for r in p.interiors if shapely.Polygon(r).area > CRUMB]) for p in shapely.get_parts(g)])
 
 
-def everything(photo, found, lanes, apart, only=None):
+def everything(photo, found, lanes, apart, only=None, entries=()):
     """Clean shapes for all detected lots, (area, facts), and their missing ways to a road, and the bays that belong to the road. `only`: where
     they are needed."""
     before, bays = [g for g, _ in found], []
@@ -463,7 +464,8 @@ def everything(photo, found, lanes, apart, only=None):
         new = without_crumbs(lot(photo, g, beside))
         if g.area < LEAST or new.is_empty:
             return new
-        more = ways(photo, new, lanes, beside)
+        led = any(new.dwithin(p, LED) for p in entries)                       # a lot that a road of the map leads to needs no other way in
+        more = shapely.Polygon() if led else ways(photo, new, lanes, beside)
         new = new if more.is_empty else shapes.polygons(new.union(more).difference(beside))
         found = bay(new, lanes)
         if not found.is_empty:

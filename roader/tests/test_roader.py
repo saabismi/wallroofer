@@ -752,3 +752,31 @@ def test_a_road_inside_a_building_stays_level_and_leaves_an_opening(tmp_path):
     pillars = [g for g, f in rows if f["kind"] == "pillar"]
     assert abs(facts["floor"] - 6) < 0.1 and facts["clear"] == 4.5 and opening.bounds[0] < 24.5 and opening.bounds[2] > 55.5
     assert opening.bounds[1] < 28 and opening.bounds[3] > 44 and len(pillars) >= 3 and all(32 < g.y < 39 for g in pillars)
+
+
+def test_a_path_has_a_straight_edge_at_the_road_and_an_island_keeps_its_tip():
+    area = crossing_of(("car", "foot"))
+    plan = tiles.Plan.__new__(tiles.Plan)
+    street, hole = shapely.box(-60, -5, 60, 5), shapely.box(-2, -5, 2, 5)         # the lanes left a hole where the path runs
+    plan.roads, plan.islands = area, shapely.union_all([shapely.box(-40, -1, -1, 1), shapely.box(2.5, -1, 40, 1)])
+    plan.parts = {("main", "lane", "asphalt"): street.difference(hole).difference(plan.islands), ("main", "foot", "gravel"): shapely.box(-2, -60, 2, 60)}
+    plan.mouths()
+    path, lanes = plan.parts["main", "foot", "gravel"], plan.parts["main", "lane", "asphalt"]
+    assert path.intersection(street).area < 1 and path.area == pytest.approx(4 * 110, rel=0.02)
+    assert lanes.contains(shapely.Point(0.5, 0)) and plan.islands.intersection(path).area < 0.01
+
+
+def test_nothing_is_paved_where_the_drawing_says_none(tmp_path):
+    street, green = shapely.box(0, 0, 80, 7), shapely.box(10, 7, 40, 30)
+    drawn = gpd.GeoDataFrame(dict(surface=["none"]), geometry=[green], crs="EPSG:3067")
+    p = lawn(tmp_path, street)
+    found = yards.find(p, [shapely.box(15, 15, 25, 25)], plan_with(street), np.zeros(p.hard.shape, bool), drawn)
+    assert all(g.intersection(green).area < 0.1 for g, _ in found)
+
+
+def test_a_road_inside_a_drawn_yard_gets_its_surface():
+    area = roads.Roads.__new__(roads.Roads)
+    area.lines = np.array([shapely.LineString([(0, 0), (30, 0)]), shapely.LineString([(30, 0), (90, 0)])])
+    area.styles, area.surface = [dict(changed=set()), dict(changed=set())], [("asphalt", 0.8, "photo colour", 0.03)] * 2
+    area.drawn_surfaces(gpd.GeoDataFrame(dict(surface=["gravel"]), geometry=[shapely.box(-5, -2, 35, 2)], crs="EPSG:3067"))
+    assert [s[0] for s in area.surface] == ["gravel", "asphalt"]
