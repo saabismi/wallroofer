@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 import shapely
+from scipy.ndimage import gaussian_filter1d
 from shapely import affinity
 
 from . import street
@@ -352,6 +353,7 @@ class Features:
         p = street.posts(f.shape)
         z = height(p)
         level = (z[:-1] + z[1:]) / 2 + 0.05
+        level += np.clip(gaussian_filter1d(np.pad(level, 6, "reflect", reflect_type="odd"), 1.5)[6:-6] - level, -0.3, 0.3)          # not every small bump shows in the top
         for i in range(len(p)):
             sides = level[max(i - 1, 0):i + 1]
             if inside(p[i]):

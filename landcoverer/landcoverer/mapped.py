@@ -92,40 +92,50 @@ class Finder:
                 pieces = [slice(a, min(a + 13, len(xy))) for a in range(0, len(xy), 12)]
                 shift, sure = zip(*(self.solid(xy[p], left[p]) for p in pieces))
                 kind = "noise_barrier" if beside_main or (beside_other and np.mean(sure) > 0.5) else "fence"
+                off = np.zeros(len(xy))
                 if any(sure):                                              # the parts that are seen carry the others along
                     mid = [(p.start + p.stop) / 2 for p in pieces]
                     off = np.interp(np.arange(len(xy)), [m for m, s in zip(mid, sure) if s], [o for o, s in zip(shift, sure) if s])
-                    xy = xy + left * ndimage.gaussian_filter1d(off, 3, mode="nearest")[:, None]
-                xy, keep = self.beside_roads(xy, left)
+                xy, keep = self.along_roads(xy, left, ndimage.gaussian_filter1d(off, 3, mode="nearest"))
                 for run in runs(keep):
                     if run.stop - run.start < 3:
                         continue
-                    shape = shapely.LineString(xy[run]).simplify(0.25)
+                    shape = shapely.LineString(xy[run]).simplify(0.1)
                     yield Feature(kind, shape, dict(height=2.5 if kind == "noise_barrier" else 3.0 if sports.distance(shape) < 5 else 2.0), "map fence")
 
-    def beside_roads(self, xy, left=None):
-        """Moves places on the edge of a road off it, only sideways if `left` is given. Also says which places are free after that:
-        a fence has an opening where a road or a path goes through it."""
+    def along_roads(self, xy, left, off):
+        """Moves a fence sideways off the roads, as one smooth line: `off` is how far to the left each place should be. Also says
+        which places are free: a fence has an opening where a road or a path goes through it, but none in a narrow strip between them."""
+        side = np.arange(-7, 7.1, 0.25)
+        at = xy[:, None] + left[:, None] * side[None, :, None]
+        free = self.s.raster.at(self.free, at.reshape(-1, 2), 99.0).reshape(len(xy), -1) > 0.4
+        open_at = np.zeros(len(xy), bool)
+        want = off.copy()
+        for _ in range(12):
+            for i, row in enumerate(free):
+                strips = [(side[q.start], side[q.stop - 1]) for q in runs(row)]
+                # 0.5 m from the edges of a strip, or in the middle of a narrow one
+                spots = [np.clip(want[i], a + 0.5, b - 0.5) if b - a > 1 else (a + b) / 2 for a, b in strips]
+                best = min(spots, key=lambda v: abs(v - want[i]), default=np.inf)
+                open_at[i] = abs(best - off[i]) <= 3
+                want[i] = best if open_at[i] else np.nan
+            if not open_at.any():
+                break
+            want = np.interp(np.arange(len(xy)), np.flatnonzero(open_at), want[open_at])
+            want = ndimage.gaussian_filter1d(want, 4, mode="nearest")
+        return xy + left * want[:, None], open_at
+
+    def beside_roads(self, xy):
+        """Moves places on the edge of a road off it, in any direction."""
         r = self.s.raster
         for _ in range(6):
-            d = r.at(self.free, xy, 99.0)
-            low = d < 1.0
+            low = r.at(self.free, xy, 99.0) < 1.0
             if not low.any():
                 break
             g = np.column_stack([(r.at(self.free, xy + step, 99.0) - r.at(self.free, xy - step, 99.0)) for step in ((1.5, 0), (0, 1.5))])
             size = np.linalg.norm(g, axis=1, keepdims=True)
-            way = np.where(size > 0.1, g / np.maximum(size, 1e-6), 0)
-            if left is not None:
-                side = np.einsum("ij,ij->i", way, left)
-                way = left * np.where(np.abs(side) > 0.6, np.sign(side), 0)[:, None]
-            xy = xy + np.where(low[:, None], way * 0.5, 0)
-        if left is not None:                                 # a narrow strip between a road and a path beside it
-            off = np.arange(-3, 3.1, 0.5)
-            free = r.at(self.free, (xy[:, None] + left[:, None] * off[None, :, None]).reshape(-1, 2), 99.0).reshape(len(xy), -1) > 0.4
-            near = np.argmin(np.where(free, np.abs(off), 9), 1)
-            move = np.where(free.any(1) & ~(r.at(self.free, xy, 99.0) > 0.4), off[near], 0)
-            xy = xy + left * move[:, None]
-        return xy, r.at(self.free, xy, 99.0) > 0.4
+            xy = xy + np.where(low[:, None] & (size > 0.1), g / np.maximum(size, 1e-6) * 0.5, 0)
+        return xy
 
     # ---- pools
     def pools(self):
@@ -186,7 +196,7 @@ class Finder:
                 spots += [a + (b - a) * i / n for i in range(n)]
             spots = np.array([*spots, shapely.get_coordinates(line)[-1]])
             far = np.r_[True, np.linalg.norm(np.diff(spots, axis=0), axis=1) > 8]
-            spots = self.beside_roads(spots[far])[0]
+            spots = self.beside_roads(spots[far])
             if len(spots) > 1:
                 height = float(np.median([self.height(shapely.Point(p), 1.5, 7, 12, 9.0) for p in spots]))
                 yield Feature("power_line", shapely.LineString(spots), dict(high=False, height=[round(height, 1)] * len(spots), stands=[True] * len(spots)), "map power line")

@@ -407,3 +407,15 @@ def test_forest_types_have_no_border(survey, tmp_path):
 
 def test_marsh_is_its_own_ground():
     assert GROUND["marsh"] == 11 == json.loads((DATA / "ground.json").read_text(encoding="utf-8"))["marsh"]["slot"]
+
+
+def test_a_noise_barrier_runs_smoothly_in_a_narrow_strip(survey):
+    bend = lambda e: Y + 40 + 6 * np.sin((e - X - 60) / 25)
+    line = lambda d, step: shapely.LineString([(e, bend(e) + d) for e in np.arange(X + 60, X + 126, step)])
+    road, path = line(-4.8, 2).buffer(4), line(2.6, 2).buffer(1.6)
+    s = seen_by(survey, hard=survey.raster.paint([road, path]), standing=np.empty((0, 3)))
+    (f,) = mapped.Finder(nothing() | dict(fence=[line(1.8, 6)], main_road=[line(-5, 6)]), s, []).all()
+    d = np.diff(street.posts(f.shape), axis=0)
+    turn = np.degrees(np.diff(np.unwrap(np.arctan2(d[:, 1], d[:, 0]))))
+    assert np.abs(turn).max() < 10 and f.shape.length > 60                                       # no openings and no zigzag
+    assert f.shape.intersection(road.buffer(-0.7)).length < 1
