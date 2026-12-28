@@ -1,6 +1,6 @@
 """Things that are drawn as map features and built as models: sports fields, courts, beds of flowers, hedges, piers.
 
-They are read from a GeoJSON file that can be edited in QGIS. `kind` says what a feature is; wallroofer/docs/usage.md lists the kinds
+They are read from a GeoJSON file that can be edited in QGIS. `kind` says what a feature is; docs/usage.md lists the kinds
 and their settings. Nothing here comes from a photo at run time.
 """
 import json
