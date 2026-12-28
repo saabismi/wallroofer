@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import shapely
 
-log = logging.getLogger("roofer")
+log = logging.getLogger("wallroofer")
 SWAP, REVIEW = 0.5, 0.1             # share of a footprint inside a model: goes with it; is mentioned in the log
 
 

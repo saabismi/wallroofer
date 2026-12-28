@@ -15,10 +15,10 @@ testdata/*
 # wallroofer results, previews and Python leftovers
 /output*/
 /wallroofer_output*/
+/roader_output*/
 /preview*/
 *.blend
 *.blend1
 __pycache__/
 *.egg-info/
 .pytest_cache/
-/roader_output*

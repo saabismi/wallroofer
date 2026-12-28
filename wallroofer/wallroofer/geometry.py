@@ -6,6 +6,7 @@ a style; `site.SitePart` reuses it for real footprints and fitted roofs.
 import json
 import math
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 import shapely
@@ -15,6 +16,7 @@ from shapely.ops import unary_union
 RECESS = 0.1          # window and door depth behind the wall surface
 CORNER = 0.8          # no opening closer than this to a corner
 PIPE_R, PIPE_END = 0.05, 0.2
+NO_POSTS = 1.6        # a canopy on the map that reaches out less than this hangs on the wall
 LOGGIA_W, LOGGIA_H, LOGGIA_D = 2.9, 2.45, 1.4   # recessed balcony
 
 
@@ -27,6 +29,8 @@ class Library:
         self.windows = {k: (v["texture"], v["width"], v["height"], v["sill"], v.get("low")) for k, v in kinds["windows"].items()}
         self.doors = {k: (v["texture"], v["width"], v["height"]) for k, v in kinds["doors"].items()}
         self.by_wall = kinds["textures_by_wall"]
+        rules = folder / "door_rules.json"                  # an older library of your own may not have them
+        self.door_rules = json.loads((rules if rules.exists() else Path(__file__).parent / "data" / rules.name).read_text(encoding="utf-8"))
         self.materials = json.loads((folder / "textures" / "materials.json").read_text(encoding="utf-8"))
         self.styles = {f.stem: json.loads(f.read_text(encoding="utf-8")) for f in sorted((folder / "styles").glob("*.json"))}
 
@@ -36,7 +40,12 @@ class Library:
         return p if p.exists() else self.dir / "textures" / "generated" / f"{name}.png"
 
     def opening_texture(self, name, part):
-        """Window and door texture for a part: some walls, such as red planks, always have white frames."""
+        """Window and door texture for a part: some walls, such as red planks, always have white frames.
+
+        The part's own frames (white, brown, dark, red or blue) win over that for windows.
+        """
+        if part.get("frames") and name.startswith("window_"):
+            return f"{name.rsplit('_', 1)[0]}_{part['frames']}"
         if not part.get("frames_by_wall", True):
             return name
         return self.by_wall.get(part["wall"], {}).get(name, name)
@@ -50,7 +59,7 @@ class Library:
             for k in keys:
                 node = node[k]
             node[last] = value
-        return dict(style, id=spec["id"])
+        return dict(style, id=spec["id"], id_of_style=spec["style"])
 
 
 def triangles(polygon):
@@ -64,21 +73,24 @@ def unit(v):
 
 
 class Mesh:
-    """Faces grouped by material name; UVs are given in metres."""
+    """Faces grouped by material name; UVs are given in metres. n: normals at the corners of a curved surface, or None."""
 
     def __init__(self):
-        self.v, self.f, self.uv, self.m = [], [], [], []
+        self.v, self.f, self.uv, self.m, self.n = [], [], [], [], []
 
-    def face(self, pts, uvs, mat):
+    def face(self, pts, uvs, mat, normals=None):
         i = len(self.v)
         self.v += [tuple(p) for p in pts]
         self.f.append(tuple(range(i, i + len(pts))))
         self.uv.append(uvs)
         self.m.append(mat)
+        self.n.append(normals)
 
 
 class Part:
     """One rectangular volume. Local axes: a runs along the ridge, b across it."""
+
+    light_balconies = False     # True: recessed balconies are white inside, with a panel and a rail in front
 
     def __init__(self, spec, mesh, log, library):
         self.s, self.mesh, self.log, self.lib = spec, mesh, log, library
@@ -133,6 +145,13 @@ class Part:
         return (a + da * s + db * out, b + db * s - da * out, z)
 
     # -- openings ---------------------------------------------------------
+    def floor(self, k):
+        """Height of a floor; 0 is the ground floor."""
+        return self.s["plinth"] + k * self.s["storey_h"]
+
+    def storey_at(self, z):
+        return math.floor((z - self.s["plinth"]) / self.s["storey_h"])
+
     def openings(self, name):
         s, long_wall = self.s, name in ("front", "back")
         L, corner = self.side(name)[2], s.get("corner", CORNER)
@@ -209,16 +228,46 @@ class Part:
         """The plinth as a shape on the wall, and how many storeys the wall goes down below the lowest usual one."""
         return box(-1, -99, self.side(name)[2] + 1, self.s["plinth"]), 0
 
-    def bands(self, lower=0):
+    def facade(self, name):
+        """Material of one wall."""
+        return self.s["wall"]
+
+    def stripes(self, name):
+        """Upright stripes of another material on one wall, or None."""
+        return self.s.get("stripes")
+
+    def striped(self, name, layers):
+        """The wall with its stripes as pieces of their own: (shape, material, left end of a stripe or 0)."""
+        s, L = self.stripes(name), self.side(name)[2]
+        n = round((L - s["gap"]) / (s["width"] + s["gap"])) if s else 0
+        if n < 1 or n * s["width"] > L - 0.4:                   # no room for a whole stripe
+            return [(*q, 0.0) for q in layers]
+        gap = (L - n * s["width"]) / (n + 1)                    # as many as fit, the same distance from each other and the corners
+        lefts = [gap + i * (s["width"] + gap) for i in range(n)]
+        boxes = [box(a, s.get("low", -99), a + s["width"], s.get("high", 999)) for a in lefts]
+        out = []
+        for piece, mat in layers:
+            if mat != self.facade(name):                        # not the plinth
+                out.append((piece, mat, 0.0))
+                continue
+            out.append((piece.difference(unary_union(boxes)), mat, 0.0))
+            out += [(piece.intersection(b), s["material"], a) for a, b in zip(lefts, boxes)]
+        return out
+
+    def painted(self, name, pieces):
+        """The pieces of a wall after sections of other materials have taken their place."""
+        return pieces
+
+    def bands(self, wall, lower=0):
         """Wall materials by height, bottom up."""
         s, z = self.s, self.s["plinth"] - lower * self.s["storey_h"]
         out, band = [], s.get("band")
         for k in range(-lower, s["storeys"] if band else -lower):
-            f = s["plinth"] + k * s["storey_h"]
-            out += [(z, f + band["low"], s["wall"]), (max(z, f + band["low"]), f + band["high"], band["material"])]
+            f = self.floor(k)
+            out += [(z, f + band["low"], wall), (max(z, f + band["low"]), f + band["high"], band["material"])]
             z = f + band["high"]
         eave = self.H if "gable_wall" in s else 999
-        out += [(z, eave, s["wall"]), (eave, 999, s.get("gable_wall"))]
+        out += [(z, eave, wall), (eave, 999, s.get("gable_wall"))]
         return [b for b in out if b[1] - b[0] > 1e-6]
 
     def profile(self, name):
@@ -242,19 +291,21 @@ class Part:
         flashing = self.flashing(name)
         layers = [(shape.intersection(plinth), "plinth_concrete")] if not flashing else [(shape, flashing)]
         if not flashing:
-            layers += [(shape.intersection(box(-1, z0, L + 1, z1)).difference(plinth), mat) for z0, z1, mat in self.bands(lower)]
+            layers += [(shape.intersection(box(-1, z0, L + 1, z1)).difference(plinth), mat) for z0, z1, mat in self.bands(self.facade(name), lower)]
         if self.s.get("under_window"):                          # coloured panel from the sill to the floor
             s = self.s
-            floor = lambda z: s["plinth"] + math.floor((z - s["plinth"]) / s["storey_h"]) * s["storey_h"]
+            floor = lambda z: self.floor(self.storey_at(z))
             panels = unary_union([box(o["s0"], floor(o["z0"]), o["s1"], o["z0"]) for o in ops if o["kind"] == "window"])
+            if not shape.buffer(0.001).contains(panels):        # over an opening for a road
+                panels = shape.intersection(panels)
             layers = [(p.difference(panels), mat) for p, mat in layers] + [(panels, s["under_window"])]
-        for piece, mat in layers:
+        for piece, mat, left in self.painted(name, self.striped(name, layers)):
             for poly in getattr(piece, "geoms", [piece]):
                 if poly.geom_type != "Polygon" or poly.is_empty:
                     continue
                 for t in triangles(poly):
                     self.mesh.face([self.world(*self.at(name, x, z)) for x, z in t],
-                                   [(x, z - self.s["plinth"]) for x, z in t], mat)
+                                   [(x - left, z - self.s["plinth"]) for x, z in t], mat)
         for o in ops:
             self.opening(name, o)
         self.log += ops
@@ -268,24 +319,35 @@ class Part:
         s0, s1, z0, z1, r = o["s0"], o["s1"], o["z0"], o["z1"], RECESS
         if o["kind"] == "loggia":
             return self.loggia(name, o)
-        full = [(0, 0), (1, 0), (1, 1), (0, 1)]
+        n = o.get("repeat", 1)                                  # a long strip of windows
+        u0, u1 = o.get("share", (0, n))                         # one that goes round a bend is drawn in pieces
+        full = [(u0, 0), (u1, 0), (u1, 1), (u0, 1)]
         self.quad([P(s0, z0, r), P(s1, z0, r), P(s1, z1, r), P(s0, z1, r)], o["texture"], full)
-        lining = "trim_white" if "dark" not in o["texture"] else "trim_dark"
+        lining = next((f"trim_{c}" for c in ("dark", "red", "blue") if o["texture"].endswith(f"_{c}") or c == "dark" and c in o["texture"]), "trim_white")
         self.quad([P(s0, z0, 0), P(s1, z0, 0), P(s1, z0, r), P(s0, z0, r)], lining)
         self.quad([P(s0, z1, r), P(s1, z1, r), P(s1, z1, 0), P(s0, z1, 0)], lining)
-        self.quad([P(s0, z0, 0), P(s0, z0, r), P(s0, z1, r), P(s0, z1, 0)], lining)
-        self.quad([P(s1, z0, r), P(s1, z0, 0), P(s1, z1, 0), P(s1, z1, r)], lining)
+        if u0 == 0:
+            self.quad([P(s0, z0, 0), P(s0, z0, r), P(s0, z1, r), P(s0, z1, 0)], lining)
+        if u1 == n:
+            self.quad([P(s1, z0, r), P(s1, z0, 0), P(s1, z1, 0), P(s1, z1, r)], lining)
         ground = o.get("ground", 0.0)
         if o["kind"] == "door" and z0 - ground > 0.2:
             n = max(1, round((z0 - ground) / 0.18))             # a landing and steps down from it
-            for i in range(n):
+            rise = (z0 - ground - 0.03) / n
+            for i in range(n + self.more_steps(name, (s0 + s1) / 2, n, ground, rise)):
                 self.outside_box(name, s0 - 0.2, s1 + 0.2, 0 if i == 0 else 0.7 + 0.3 * i, 1.0 + 0.3 * i,
-                                 -self.s.get("below", 0), ground + (z0 - ground - 0.03) * (n - i) / n, "plinth_concrete")
+                                 -self.s.get("below", 0), ground + rise * (n - i), "plinth_concrete")
+
+    def more_steps(self, name, s, n, ground, rise):
+        """How many steps to add at the foot of a stair whose ground falls away in front of it."""
+        return 0
 
     def loggia(self, name, o):
         """Recessed balcony: an open room in the wall with a door at the back and a parapet."""
         P = lambda s, z, d: self.at(name, s, z, -d)
-        s0, s1, z0, z1, r, wall = o["s0"], o["s1"], o["z0"], o["z1"], LOGGIA_D, self.s["wall"]
+        s0, s1, z0, z1, r, wall = o["s0"], o["s1"], o["z0"], o["z1"], LOGGIA_D, self.facade(name)
+        if self.light_balconies and not o.get("parapet"):
+            return self.light_loggia(name, o)
         tex, w, h = self.lib.doors["balcony"]
         a, b, c = (s0 + s1 - w) / 2, (s0 + s1 + w) / 2, z0 + h
         self.quad([P(a, z0, r), P(b, z0, r), P(b, c, r), P(a, c, r)], tex, [(0, 0), (1, 0), (1, 1), (0, 1)])
@@ -295,7 +357,28 @@ class Part:
         self.quad([P(s0, z1, r), P(s1, z1, r), P(s1, z1, 0), P(s0, z1, 0)], "trim_white")
         self.quad([P(s0, z0, 0), P(s0, z0, r), P(s0, z1, r), P(s0, z1, 0)], wall)
         self.quad([P(s1, z0, r), P(s1, z0, 0), P(s1, z1, 0), P(s1, z1, r)], wall)
-        self.outside_box(name, s0, s1, -0.1, 0, z0, z0 + 1.0, "render_white")
+        material, height = o.get("parapet") or ("render_white", 1.0)
+        self.outside_box(name, s0, s1, -0.1, 0, z0, z0 + height, material)
+
+    def light_loggia(self, name, o):
+        """A recessed balcony that can't be taken for a dark window: white inside, a door and a window at the back,
+        a panel in front of the wall and a round rail over it."""
+        P = lambda s, z, d: self.at(name, s, z, -d)
+        s0, s1, z0, z1, r, wall = o["s0"], o["s1"], o["z0"], o["z1"], LOGGIA_D, self.facade(name)
+        inside = "render_white"
+        self.quad([P(s0, z0, r), P(s1, z0, r), P(s1, z1, r), P(s0, z1, r)], inside)
+        self.quad([P(s0, z0, 0), P(s1, z0, 0), P(s1, z0, r), P(s0, z0, r)], "plinth_concrete")
+        self.quad([P(s0, z1, r), P(s1, z1, r), P(s1, z1, 0), P(s0, z1, 0)], "trim_white")
+        self.quad([P(s0, z0, 0), P(s0, z0, r), P(s0, z1, r), P(s0, z1, 0)], inside)
+        self.quad([P(s1, z0, r), P(s1, z0, 0), P(s1, z1, 0), P(s1, z1, r)], inside)
+        m, d = (s0 + s1) / 2, r - 0.03
+        for tex, a, b, lo, hi in (("door_glass_white", m - 1.1, m - 0.2, 0.05, 2.1), ("window_single_white", m, m + 1.2, 0.85, 2.1)):
+            self.quad([P(a, z0 + lo, d), P(b, z0 + lo, d), P(b, z0 + hi, d), P(a, z0 + hi, d)], tex, [(0, 0), (1, 0), (1, 1), (0, 1)])
+        light = any(k in wall for k in ("white", "beige", "light"))
+        self.outside_box(name, s0 + 0.02, s1 - 0.02, 0.03, 0.08, z0 + 0.06, z0 + 0.9, "panel_grey" if light else "render_white")
+        ring = [(0.05 + 0.025 * math.cos(k * math.pi / 3), z0 + 1.05 + 0.025 * math.sin(k * math.pi / 3)) for k in range(7)]
+        for (d0, h0), (d1, h1) in zip(ring, ring[1:]):
+            self.quad([P(s0, h0, -d0), P(s0, h1, -d1), P(s1, h1, -d1), P(s1, h0, -d0)], "railing_light")
 
     def outside_box(self, name, s0, s1, d0, d1, z0, z1, mat, top=None):
         """A box against a wall: s along it, d outwards from it (negative is inside)."""
@@ -374,10 +457,10 @@ class Part:
     def door_roof(self, door):
         """A canopy on posts (wide) or a small porch roof above a door."""
         s, side = self.s, door["side"]
-        w, d = (s["canopy"], 2.0) if s.get("canopy") else (2.0, 1.3)
+        w, d = door.get("canopy") or ((s["canopy"], 2.0) if s.get("canopy") else (2.0, 1.3))
         c, z = (door["s0"] + door["s1"]) / 2, door["z1"] + 0.15
         self.outside_box(side, c - w / 2, c + w / 2, 0, d, z, z + 0.18, s["roof"]["trim"], "felt_black")
-        for e in (c - w / 2 + 0.1, c + w / 2 - 0.2):
+        for e in (c - w / 2 + 0.1, c + w / 2 - 0.2) if d > NO_POSTS or not door.get("canopy") else ():
             self.outside_box(side, e, e + 0.1, d - 0.15, d - 0.05, -s.get("below", 0), z, s["roof"]["trim"])
 
     def shop_front(self, side):

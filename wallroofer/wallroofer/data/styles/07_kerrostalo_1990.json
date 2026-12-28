@@ -44,6 +44,66 @@
      6
     ],
     "recessed": true
+   },
+   "rhythm": {
+    "spacing": 18.0,
+    "stairs": "stairwell",
+    "front": [
+     [
+      "small",
+      2.0
+     ],
+     [
+      "second",
+      3.7
+     ],
+     [
+      "main",
+      6.8
+     ],
+     [
+      "second",
+      9.9
+     ],
+     [
+      "small",
+      11.7
+     ],
+     [
+      "main",
+      14.0
+     ],
+     [
+      "second",
+      17.0
+     ]
+    ],
+    "balcony": [
+     [
+      "balcony",
+      2.1
+     ],
+     [
+      "main",
+      5.2
+     ],
+     [
+      "main",
+      8.4
+     ],
+     [
+      "second",
+      11.2
+     ],
+     [
+      "main",
+      13.8
+     ],
+     [
+      "balcony",
+      17.0
+     ]
+    ]
    }
   }
  ],

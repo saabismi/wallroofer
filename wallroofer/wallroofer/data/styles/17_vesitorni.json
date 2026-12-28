@@ -28,7 +28,6 @@
     "funnel": 4,
     "shaft_radius": 3.5,
     "pillar": [1.1, 1.8],
-    "arch": 2.0,
     "house_share": 0.74,
     "house_top": 19,
     "storey_h": 3.5,

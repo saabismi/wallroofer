@@ -5,7 +5,7 @@ import os
 import geopandas as gpd
 import pandas as pd
 
-log = logging.getLogger("roofer")
+log = logging.getLogger("wallroofer")
 GOOD_FIT, POOR_PART = 0.8, 0.6      # share of points within 0.3 m of the roof: whole building, one part of it
 UNSURE = 0.3                        # style confidence at or below this is worth a look
 OUTBUILDING = 40                    # a lifted roof on anything smaller is not worth a look, square metres
@@ -31,9 +31,9 @@ def row(b, titles):
     shaped = b["roof_source"] == "point cloud"
     by_hand = b["style_reason"] == "set by hand"
     why = []
-    if shaped and fit < GOOD_FIT:
+    if fit is not None and shaped and fit < GOOD_FIT:
         why.append(f"only {fit:.0%} of the points are within 0.3 m of the roof")
-    elif shaped and any(p["within_30cm"] < POOR_PART and p["area"] >= 20 for p in parts):
+    elif fit is not None and shaped and any(p["within_30cm"] < POOR_PART and p["area"] >= 20 for p in parts):
         why.append("one part of the roof fits the points badly")
     if b["roofs_lifted"] and b["area"] >= OUTBUILDING:
         why.append("a roof was measured too close to the ground and was lifted")
@@ -54,6 +54,8 @@ def row(b, titles):
         edited="yes" if b["edited"] else "",
         style=b["style"], style_name=titles.get(b["style"], ""), style_reason=b["style_reason"],
         style_confidence=b["style_confidence"], use_class=b["use_class"],
+        wall=b["wall"], wall_from=b.get("wall_from", ""),
+        year=b["year"], year_from=b["year_from"] or "", purpose=b["purpose"] or "", door=b["door"] or "",
         roof=main["roof"], roof_source=b["roof_source"], roof_parts=len(b["parts"]), points=b["points"],
         points_per_m2=round(b["points"] / b["area"], 2), fit_percent=None if fit is None else round(100 * fit),
         median_error=round(sum(p["points"] * p["median_error"] for p in parts) / n, 3) if n else None,
@@ -82,7 +84,8 @@ def categories(attribute, classes, alpha):
             + "</symbols></renderer-v2><blendMode>0</blendMode><layerGeometryType>2</layerGeometryType></qgis>")
 
 
-ROOFS = {"flat": ("#969696", "Flat"), "shed": ("#fdd049", "Shed"), "gable": ("#e6843c", "Gable"), "hip": ("#8c6bb1", "Hip")}
+ROOFS = {"flat": ("#969696", "Flat"), "shed": ("#fdd049", "Shed"), "gable": ("#e6843c", "Gable"), "hip": ("#8c6bb1", "Hip"),
+         "arch": ("#41b6c4", "Arch")}
 
 
 def write(path, report, shapes, parts, titles, crs):

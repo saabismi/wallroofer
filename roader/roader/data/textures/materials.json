@@ -1,0 +1,13 @@
+{
+ "asphalt": {"file": "paved", "width_m": 4.0, "height_m": 4.0},
+ "gravel": {"file": "unpaved", "width_m": 4.0, "height_m": 4.0},
+ "granite_salmon": {"file": "structures", "width_m": 2.0, "height_m": 2.0},
+ "granite_grey": {"file": "structures", "width_m": 2.0, "height_m": 2.0},
+ "paving_grey": {"file": "structures", "width_m": 1.2, "height_m": 1.2},
+ "marking_white": {"file": "structures", "width_m": 2.0, "height_m": 2.0, "roughness": 0.8},
+ "marking_yellow": {"file": "structures", "width_m": 2.0, "height_m": 2.0, "roughness": 0.8},
+ "concrete": {"file": "structures", "width_m": 3.0, "height_m": 3.0},
+ "pipe_dark": {"file": "structures", "width_m": 1.0, "height_m": 1.0},
+ "railing_light": {"file": "structures", "width_m": 1.0, "height_m": 1.0, "roughness": 0.5},
+ "railing_steel": {"file": "structures", "width_m": 1.0, "height_m": 1.0, "roughness": 0.6}
+}

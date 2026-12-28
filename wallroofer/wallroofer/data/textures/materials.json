@@ -9,6 +9,16 @@
   "width_m": 2.28,
   "height_m": 2.8
  },
+ "brick_grey": {
+  "group": "wall",
+  "width_m": 2.28,
+  "height_m": 2.8
+ },
+ "brick_brown": {
+  "group": "wall",
+  "width_m": 2.28,
+  "height_m": 2.8
+ },
  "brick_white": {
   "group": "wall",
   "width_m": 2.28,
@@ -20,6 +30,21 @@
   "height_m": 2.8
  },
  "panel_aggregate": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 2.8
+ },
+ "pesubetoni_grey": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 2.8
+ },
+ "pesubetoni_light": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 2.8
+ },
+ "pesubetoni_brown": {
   "group": "wall",
   "width_m": 3.0,
   "height_m": 2.8
@@ -40,6 +65,26 @@
   "height_m": 3.0
  },
  "render_light_brown": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 3.0
+ },
+ "render_cream": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 3.0
+ },
+ "render_red": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 3.0
+ },
+ "render_ochre": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 3.0
+ },
+ "render_brown": {
   "group": "wall",
   "width_m": 3.0,
   "height_m": 3.0
@@ -74,6 +119,21 @@
   "width_m": 2.4,
   "height_m": 2.4
  },
+ "planks_vertical_grey": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "planks_vertical_ochre": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "planks_horizontal_green": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
  "planks_vertical_white": {
   "group": "wall",
   "width_m": 2.4,
@@ -84,6 +144,26 @@
   "width_m": 3.2,
   "height_m": 3.2
  },
+ "metal_sheet_white": {
+  "group": "wall",
+  "width_m": 3.2,
+  "height_m": 3.2
+ },
+ "fibre_cement_white": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "fibre_waves_white": {
+  "group": "wall",
+  "width_m": 1.62,
+  "height_m": 1.62
+ },
+ "grille_wood_dark": {
+  "group": "wall",
+  "width_m": 1.28,
+  "height_m": 1.28
+ },
  "metal_sheet_blue": {
   "group": "wall",
   "width_m": 3.2,
@@ -93,6 +173,16 @@
   "group": "wall",
   "width_m": 2.0,
   "height_m": 2.0
+ },
+ "concrete": {
+  "group": "wall",
+  "width_m": 2.0,
+  "height_m": 2.0
+ },
+ "railing_light": {
+  "group": "wall",
+  "width_m": 1.0,
+  "height_m": 1.0
  },
  "concrete_light": {
   "group": "wall",
@@ -108,6 +198,21 @@
   "group": "wall",
   "width_m": 4.0,
   "height_m": 4.0
+ },
+ "granite_black": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "concrete_smooth": {
+  "group": "wall",
+  "width_m": 4.8,
+  "height_m": 4.8
+ },
+ "copper_dark_blue": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.4
  },
  "glass_grid": {
   "group": "wall",
@@ -129,6 +234,71 @@
   "width_m": 3.0,
   "height_m": 3.0
  },
+ "tile_facade_grey": {
+  "group": "wall",
+  "width_m": 1.6,
+  "height_m": 1.6
+ },
+ "tile_facade_brown": {
+  "group": "wall",
+  "width_m": 1.6,
+  "height_m": 1.6
+ },
+ "tile_facade_white": {
+  "group": "wall",
+  "width_m": 1.6,
+  "height_m": 1.6
+ },
+ "panel_beige": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 2.8
+ },
+ "panel_grey": {
+  "group": "wall",
+  "width_m": 3.0,
+  "height_m": 2.8
+ },
+ "concrete_ribs": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.8
+ },
+ "concrete_ribs_white": {
+  "group": "wall",
+  "width_m": 2.4,
+  "height_m": 2.8
+ },
+ "metal_cassette_white": {
+  "group": "wall",
+  "width_m": 3.6,
+  "height_m": 2.8
+ },
+ "metal_cassette_grey": {
+  "group": "wall",
+  "width_m": 3.6,
+  "height_m": 2.8
+ },
+ "curtain_green": {
+  "group": "wall",
+  "width_m": 4.8,
+  "height_m": 3.6
+ },
+ "curtain_blue": {
+  "group": "wall",
+  "width_m": 4.8,
+  "height_m": 3.6
+ },
+ "curtain_grey": {
+  "group": "wall",
+  "width_m": 4.8,
+  "height_m": 3.6
+ },
+ "tile_facade_beige": {
+  "group": "wall",
+  "width_m": 1.6,
+  "height_m": 1.6
+ },
  "felt_black": {
   "group": "roof",
   "width_m": 2.0,
@@ -138,6 +308,36 @@
   "group": "roof",
   "width_m": 2.0,
   "height_m": 2.0
+ },
+ "felt_brown": {
+  "group": "roof",
+  "width_m": 2.0,
+  "height_m": 2.0
+ },
+ "felt_red": {
+  "group": "roof",
+  "width_m": 2.0,
+  "height_m": 2.0
+ },
+ "copper_green": {
+  "group": "roof",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "metal_brown": {
+  "group": "roof",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "metal_cream": {
+  "group": "roof",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "metal_blue_grey": {
+  "group": "roof",
+  "width_m": 2.4,
+  "height_m": 2.4
  },
  "metal_green": {
   "group": "roof",
@@ -174,6 +374,36 @@
   "width_m": 2.4,
   "height_m": 2.8
  },
+ "metal_pink_brown": {
+  "group": "roof",
+  "width_m": 2.4,
+  "height_m": 2.4
+ },
+ "gravel_brown": {
+  "group": "roof",
+  "width_m": 2.5,
+  "height_m": 2.5
+ },
+ "gravel_light": {
+  "group": "roof",
+  "width_m": 2.5,
+  "height_m": 2.5
+ },
+ "membrane_white": {
+  "group": "roof",
+  "width_m": 4.0,
+  "height_m": 4.0
+ },
+ "membrane_grey": {
+  "group": "roof",
+  "width_m": 4.0,
+  "height_m": 4.0
+ },
+ "glass_roof": {
+  "group": "roof",
+  "width_m": 4.8,
+  "height_m": 3.6
+ },
  "gravel_grey": {
   "group": "roof",
   "width_m": 2.5,
@@ -189,6 +419,61 @@
   "width_m": 1.0,
   "height_m": 1.0
  },
+ "trim_red": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_blue": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_orange": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_amber": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_lime": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_signal_red": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_esso_blue": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_neste_blue": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_neste_green": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "trim_neste_sky": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
+ "neon_blue": {
+  "group": "detail",
+  "width_m": 1.0,
+  "height_m": 1.0
+ },
  "trim_dark": {
   "group": "detail",
   "width_m": 1.0,
@@ -198,51 +483,6 @@
   "group": "detail",
   "width_m": 1.0,
   "height_m": 1.0
- },
- "window_vent_white": {
-  "group": "opening",
-  "width_m": 1.4,
-  "height_m": 1.4
- },
- "window_vent_brown": {
-  "group": "opening",
-  "width_m": 1.4,
-  "height_m": 1.4
- },
- "window_single_white": {
-  "group": "opening",
-  "width_m": 0.6,
-  "height_m": 1.2
- },
- "window_cross_white": {
-  "group": "opening",
-  "width_m": 1.2,
-  "height_m": 1.3
- },
- "window_ribbon_dark": {
-  "group": "opening",
-  "width_m": 3.0,
-  "height_m": 1.5
- },
- "window_display_dark": {
-  "group": "opening",
-  "width_m": 3.0,
-  "height_m": 2.4
- },
- "window_low_white": {
-  "group": "opening",
-  "width_m": 1.9,
-  "height_m": 0.6
- },
- "window_low_brown": {
-  "group": "opening",
-  "width_m": 1.9,
-  "height_m": 0.6
- },
- "window_low_dark": {
-  "group": "opening",
-  "width_m": 1.9,
-  "height_m": 0.6
  },
  "door_wood_white": {
   "group": "opening",
@@ -273,5 +513,270 @@
   "group": "opening",
   "width_m": 2.5,
   "height_m": 2.1
+ },
+ "door_metal_brown": {
+  "group": "opening",
+  "width_m": 1.1,
+  "height_m": 2.1
+ },
+ "door_metal_brown_double": {
+  "group": "opening",
+  "width_m": 1.8,
+  "height_m": 2.3
+ },
+ "door_oak_glass": {
+  "group": "opening",
+  "width_m": 1.1,
+  "height_m": 2.1
+ },
+ "door_oak_glass_double": {
+  "group": "opening",
+  "width_m": 1.8,
+  "height_m": 2.3
+ },
+ "door_oak_planks": {
+  "group": "opening",
+  "width_m": 1.0,
+  "height_m": 2.1
+ },
+ "door_white_planks": {
+  "group": "opening",
+  "width_m": 1.0,
+  "height_m": 2.1
+ },
+ "door_garage_dark_wood": {
+  "group": "opening",
+  "width_m": 2.5,
+  "height_m": 2.1
+ },
+ "door_garage_planks": {
+  "group": "opening",
+  "width_m": 2.5,
+  "height_m": 2.1
+ },
+ "window_vent_white": {
+  "group": "opening",
+  "width_m": 1.4,
+  "height_m": 1.4
+ },
+ "window_vent_brown": {
+  "group": "opening",
+  "width_m": 1.4,
+  "height_m": 1.4
+ },
+ "window_vent_dark": {
+  "group": "opening",
+  "width_m": 1.4,
+  "height_m": 1.4
+ },
+ "window_vent_red": {
+  "group": "opening",
+  "width_m": 1.4,
+  "height_m": 1.4
+ },
+ "window_vent_blue": {
+  "group": "opening",
+  "width_m": 1.4,
+  "height_m": 1.4
+ },
+ "window_single_white": {
+  "group": "opening",
+  "width_m": 0.6,
+  "height_m": 1.2
+ },
+ "window_single_brown": {
+  "group": "opening",
+  "width_m": 0.6,
+  "height_m": 1.2
+ },
+ "window_single_dark": {
+  "group": "opening",
+  "width_m": 0.6,
+  "height_m": 1.2
+ },
+ "window_single_red": {
+  "group": "opening",
+  "width_m": 0.6,
+  "height_m": 1.2
+ },
+ "window_single_blue": {
+  "group": "opening",
+  "width_m": 0.6,
+  "height_m": 1.2
+ },
+ "window_cross_white": {
+  "group": "opening",
+  "width_m": 1.2,
+  "height_m": 1.3
+ },
+ "window_cross_brown": {
+  "group": "opening",
+  "width_m": 1.2,
+  "height_m": 1.3
+ },
+ "window_cross_dark": {
+  "group": "opening",
+  "width_m": 1.2,
+  "height_m": 1.3
+ },
+ "window_cross_red": {
+  "group": "opening",
+  "width_m": 1.2,
+  "height_m": 1.3
+ },
+ "window_cross_blue": {
+  "group": "opening",
+  "width_m": 1.2,
+  "height_m": 1.3
+ },
+ "window_ribbon_white": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 1.5
+ },
+ "window_ribbon_brown": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 1.5
+ },
+ "window_ribbon_dark": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 1.5
+ },
+ "window_ribbon_red": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 1.5
+ },
+ "window_ribbon_blue": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 1.5
+ },
+ "window_display_white": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 2.4
+ },
+ "window_display_brown": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 2.4
+ },
+ "window_display_dark": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 2.4
+ },
+ "window_display_red": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 2.4
+ },
+ "window_display_blue": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 2.4
+ },
+ "window_low_white": {
+  "group": "opening",
+  "width_m": 1.9,
+  "height_m": 0.6
+ },
+ "window_low_brown": {
+  "group": "opening",
+  "width_m": 1.9,
+  "height_m": 0.6
+ },
+ "window_low_dark": {
+  "group": "opening",
+  "width_m": 1.9,
+  "height_m": 0.6
+ },
+ "window_low_red": {
+  "group": "opening",
+  "width_m": 1.9,
+  "height_m": 0.6
+ },
+ "window_low_blue": {
+  "group": "opening",
+  "width_m": 1.9,
+  "height_m": 0.6
+ },
+ "sign_abc_tall": {
+  "group": "opening",
+  "width_m": 1.5,
+  "height_m": 5.4
+ },
+ "sign_abc_low": {
+  "group": "opening",
+  "width_m": 1.6,
+  "height_m": 3.9
+ },
+ "sign_abc_letters": {
+  "group": "opening",
+  "width_m": 2.4,
+  "height_m": 1.2
+ },
+ "sign_abc_deli": {
+  "group": "opening",
+  "width_m": 3.0,
+  "height_m": 0.6
+ },
+ "sign_abc_automat": {
+  "group": "opening",
+  "width_m": 1.6,
+  "height_m": 0.4
+ },
+ "sign_neste_tall": {
+  "group": "opening",
+  "width_m": 1.7,
+  "height_m": 7.4
+ },
+ "sign_neste_tall_back": {
+  "group": "opening",
+  "width_m": 1.7,
+  "height_m": 7.4
+ },
+ "sign_neste_prices": {
+  "group": "opening",
+  "width_m": 1.4,
+  "height_m": 2.25
+ },
+ "sign_neste_wash": {
+  "group": "opening",
+  "width_m": 1.5,
+  "height_m": 2.7
+ },
+ "sign_neste_way": {
+  "group": "opening",
+  "width_m": 1.5,
+  "height_m": 2.0
+ },
+ "sign_neste_way_back": {
+  "group": "opening",
+  "width_m": 1.5,
+  "height_m": 2.0
+ },
+ "sign_esso_tall": {
+  "group": "opening",
+  "width_m": 1.7,
+  "height_m": 5.4
+ },
+ "sign_esso_word": {
+  "group": "opening",
+  "width_m": 1.6,
+  "height_m": 0.6
+ },
+ "sign_esso_service": {
+  "group": "opening",
+  "width_m": 8.0,
+  "height_m": 0.8
+ },
+ "sign_esso_wash": {
+  "group": "opening",
+  "width_m": 8.0,
+  "height_m": 0.8
  }
 }

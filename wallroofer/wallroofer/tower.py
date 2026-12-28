@@ -79,7 +79,7 @@ def draw(mesh, footprint, ground, below, style, front, library):
         face([(*q, low), (*p, low), (*a, deep), (*b, deep)], [(w, 0), (0, 0), (w / 2 - 1, d), (w / 2 + 1, d)], wall)
     solid(inner, 0, deep, wall)
 
-    # pillars at the corners, wider towards the tank, going on as ribs beside its walls
+    # straight pillars at the corners, going on as ribs beside its walls
     size, depth = t["pillar"]
     for p in corners:
         out = (p - c) / np.hypot(*(p - c))
@@ -87,16 +87,6 @@ def draw(mesh, footprint, ground, below, style, front, library):
         block = lambda half, a, b: [p + out * a - side * half, p + out * b - side * half, p + out * b + side * half, p + out * a + side * half]
         solid(block(size / 2, 0.25 - depth, 0.25), -below, low, wall)
         solid(block(size / 4, -0.1, 0.35), low, high + 0.7, trim, floor=True)
-        for s in (-1, 1):                                       # the arch between two pillars
-            a, b = (p + side * s * size / 2 + out * k for k in (0.1 - depth, 0.1))
-            tip = side * s * t["arch"]
-            e, f, down = a + tip - out * 0.2, b + tip - out * 0.2, low - 1.6 * t["arch"]
-            uv = [(0, 0), (depth, 0), (depth, 3), (0, 3)]
-            slope = [(*a, down), (*b, down), (*f, low), (*e, low)]
-            face(slope if s < 0 else slope[::-1], uv, wall)
-            for (x, y), flip in (((b, f), s < 0), ((a, e), s > 0)):
-                tri, uvs = [(*x, down), (*x, low), (*y, low)], [(0, down), (0, low), (t["arch"], low)]
-                face(tri if flip else tri[::-1], uvs if flip else uvs[::-1], wall)
 
     # the building under the tank
     house = [c + (p - c) * t["house_share"] for p in corners]

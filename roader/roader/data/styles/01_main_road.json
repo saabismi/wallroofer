@@ -1,0 +1,45 @@
+{
+ "title": "Main road or carriageway of a dual carriageway",
+ "kind": "car",
+ "classes": [
+  12111,
+  12112
+ ],
+ "width": 10,
+ "widest": 28,
+ "surface": "asphalt",
+ "access": false,
+ "sidewalk": {
+  "from_photo": false,
+  "surface": "asphalt"
+ },
+ "kerb": {
+  "surface": "granite_salmon",
+  "height": 0.12,
+  "width": 0.15,
+  "lowered": 0.03
+ },
+ "bridge": {
+  "slab": 0.6,
+  "surface": "concrete",
+  "parapet_height": 0.35,
+  "parapet_width": 0.25,
+  "railing": "railing_steel",
+  "railing_height": 1.1,
+  "column": 0.7,
+  "column_spacing": 8.0
+ },
+ "underpass": {
+  "shape": "U",
+  "surface": "concrete"
+ },
+ "lines": {
+  "centre": "always",
+  "edge_lines": true,
+  "open_road": true
+ },
+ "island": {
+  "kerb": true,
+  "surface": "paving_grey"
+ }
+}
