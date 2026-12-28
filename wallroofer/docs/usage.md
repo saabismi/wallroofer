@@ -139,7 +139,7 @@ Three options leave something out. In the config file they are written as `no-ya
 |---|---|
 | `--no-yards` | Driveways and yards |
 | `--no-new-paths` | Paths that only the photo shows, not the map |
-| `--no-marks` | Zebra crossings and lane markings |
+| `--no-marks` | Zebra crossings, lane markings and the lines between parking spots. The other half of a divided street that is found from a zebra crossing is left out too |
 
 A tile west or south of the origin has a minus sign and needs `=`: `--tile=-5_3`. This is the same in all three programs.
 
@@ -292,7 +292,7 @@ polygon-source = "my_area/footprints.gpkg"          # so that roofs are not take
 # leave-source = ["my_area/features.geojson"]       # the same files as features in landcoverer.toml
 # no-yards = true                                   # leave out driveways and yards
 # no-new-paths = true                               # leave out paths that only the photo shows
-# no-marks = true                                   # leave out zebra crossings and lane markings
+# no-marks = true                                   # leave out crossings, lane markings and parking spot lines
 
 # sea-source = "my_area/mtk_sea.gpkg"               # makes the ground under the sea flat
 # map-source = "my_area/mtk_terrain.gpkg"           # ditches, streams, embankments and cliffs; one file or a list
