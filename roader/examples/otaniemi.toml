@@ -4,8 +4,9 @@
 [input]
 pointcloud = "testdata/tapio-ota_2008_mml.laz"
 orthophoto = "testdata/tapio-ota-orto-2005_pieni.tif"
-road-source = "testdata/roads/tapio-ota_mtk_2009_tie_unedited.gpkg"
-parking-source = "testdata/roads/tapio-ota_mtk_2009_autoliikennealue.gpkg"   # where parking areas are; the photo gives their shape
+road-source = "testdata/mtk_2007/roads_2007.gpkg"
+parking-source = "testdata/mtk_2007/parking_2007.gpkg"                       # where parking areas are; the photo gives their shape
+map-source = "testdata/mtk_2007/mtk_2007.gpkg"                               # Maastotietokanta: ditches, streams, embankments and cliffs
 polygon-source = "testdata/tapio-ota_rakennukset_kantakartalta.gpkg"         # so that roofs are not taken for paved yards
 
 [output]

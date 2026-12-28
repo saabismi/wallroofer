@@ -7,7 +7,7 @@ import numpy as np
 import shapely
 from scipy.spatial import cKDTree
 
-from . import bays, heights, islands, marks, refine, second, shapes, stairs
+from . import bays, heights, islands, land as mapped, marks, refine, second, shapes, stairs
 from .mesh import Mesh, Surface
 
 log = logging.getLogger("roader")
@@ -130,6 +130,15 @@ class Plan:
                         split.append((k, z, g))
                 self.marks = split
         self.mark_tree = shapely.STRtree([g for _, _, g in self.marks])
+        self.shaped, self.shaped_tree = [], shapely.STRtree([])
+
+    def shape(self, lines, height, buildings, open_water):
+        """Ditches, embankments and cliffs of the map. Called when all roads and yards are known."""
+        onto = shapely.union_all([self.zone("main", "lane", "walk", "foot", "lot"), self.zone("low", "lane", "walk", "foot"), buildings])
+        flights = [f.area for f in (*self.stairs, *self.stone_walls)]
+        blocked = shapes.polygons(shapely.union_all([shapes.around(onto, shapely.box(*shapely.total_bounds([g for *_, g in lines])).buffer(20)), *flights]))
+        self.shaped = mapped.find(lines, height, blocked, open_water, shapely.union_all([self.decks.buffer(2), *(g.buffer(1) for g in flights)]))
+        self.shaped_tree = shapely.STRtree([t.area for t, _ in self.shaped])
 
     def add(self, lots):
         """Yards and driveways, which are found last because they lead to everything else."""
@@ -399,7 +408,8 @@ def build(plan, ground, box):
         dry = shapely.union_all([g for _, g in areas]) if areas else shapely.Polygon()
         bottom = shapes.opened(ground.sea.buffer(-heights.BANK, quad_segs=2).difference(dry.buffer(heights.BANK, quad_segs=2)), 1.0)
         sea = [("sea", bottom)] if not bottom.is_empty else []
-    s = Surface(areas + sea, box, rest="terrain", step={"terrain": TERRAIN, "sea": SEA_STEP})
+    changed, ditches = shaped_ground(plan, ground, wide)
+    s = Surface(areas + sea + [(name, g) for name, (g, _) in changed.items()], box, rest="terrain", step={"terrain": TERRAIN, "sea": SEA_STEP})
 
     n = len(s.xy)
     flat = lambda at: plan.lift(at) * np.clip(1 - heights.lines_distance(plan.walk_area, at) / TAPER, 0, 1) if not plan.walk_area.is_empty else np.zeros(len(at))
@@ -425,13 +435,18 @@ def build(plan, ground, box):
         if name != "terrain":
             i = s.nodes_of(name)
             z[name] = np.full(n, np.nan)
-            z[name][i] = height(name, s.xy[i]) if name != "sea" else heights.SEABED
+            if name not in changed:
+                z[name][i] = height(name, s.xy[i]) if name != "sea" else heights.SEABED
+    edge, edge_height = rim(areas, box, height) if "terrain" in s.names or changed else (np.empty((0, 2)), np.empty(0))
+    for name in changed:                      # meets the roads like the rest of the ground does
+        if name in z:
+            z[name] = terrain(s, {k: v for k, v in z.items() if k not in changed}, changed[name][1], bridges, roads, edge, edge_height, name, ground)
     if "terrain" in s.names:
-        z["terrain"] = terrain(s, z, ground, bridges, roads, *rim(areas, box, height))
+        z["terrain"] = terrain(s, z, ground, bridges, roads, edge, edge_height)
     files = {f: Mesh() for f in ("paved", "unpaved", "structures")}
     land = Mesh()
-    material = lambda name: "ground" if name in LAND or name in dug else name[2]
-    mesh = lambda name: land if name in LAND or name in dug else files[roads.library.materials[name[2]]["file"]]
+    material = lambda name: "ground" if name in LAND or name in dug or name in changed else name[2]
+    mesh = lambda name: land if name in LAND or name in dug or name in changed else files[roads.library.materials[name[2]]["file"]]
     for k, name in enumerate(s.names):
         tri = s.tri[s.owner == k]
         if len(tri):
@@ -446,7 +461,22 @@ def build(plan, ground, box):
     for f in steps + slabs:
         if f.builder == "path" and box.covers(shapely.Point(f.area.centroid)):
             (make.wall if isinstance(f, stairs.Wall) else make.staircase)(f)
+    for d in ditches:
+        mapped.pipe(files["structures"], d, box)
     return files, land, check(s, z, bridges, roads)
+
+
+def shaped_ground(plan, ground, wide):
+    """{name: (area, height)} of the ditches, embankments and cliffs near a tile, and the ditches themselves."""
+    out, ditches = {}, []
+    for i in sorted(plan.shaped_tree.query(wide, predicate="intersects")):
+        thing, off = plan.shaped[i]
+        ditches += [thing] if isinstance(thing, mapped.Ditch) else []
+        for k, (g, h) in enumerate(thing.parts(ground)):
+            g = shapes.polygons(shapes.around(g, wide).intersection(wide).difference(shapes.around(off, wide)))
+            if not g.is_empty:
+                out["land", "ground", thing.id, k] = g, h
+    return out, ditches
 
 
 def under_stairs(plan, ground, wide):
@@ -516,18 +546,20 @@ def rim(areas, box, height, reach=16):
     return at[ok], h[ok]
 
 
-def terrain(s, z, ground, bridges, roads, edge, edge_height):
-    i = s.nodes_of("terrain")
+def terrain(s, z, ground, bridges, roads, edge, edge_height, name="terrain", around=None):
+    """Heights of open ground. `around`: the ground beside it, if `ground` is a shape of its own such as a ditch."""
+    around = around or ground
+    i = s.nodes_of(name)
     at, h = s.xy[i], ground(s.xy[i])
     hard = np.full(len(s.xy), np.inf)
-    for on_stairs in (False, True):       # where a road meets stairs or a retaining wall, the ground follows the road
+    for kind in ("road", "stairs", "land"):       # where a road meets stairs, a retaining wall or a ditch, the ground follows the road
         least = np.full(len(s.xy), np.inf)
-        for name, v in z.items():
-            if (name[0] == "stairs") == on_stairs:
+        for other, v in z.items():
+            if (other[0] if other[0] in ("stairs", "land") else "road") == kind:
                 least = np.fmin(least, v)     # where several surfaces meet, the ground joins the lowest: walls close the rest
         hard = np.where(np.isfinite(hard), hard, least)
     if len(edge):
-        h += heights.toward(at, edge, edge_height - ground(edge))
+        h += heights.toward(at, edge, edge_height - around(edge))
     for b in bridges:
         if not b["slopes"]:
             under = shapely.contains_xy(b["deck"], *at.T)
@@ -605,7 +637,7 @@ def walls(s, z, mesh, material, structures):
             on = np.maximum(*rise) > 0.004
             if not on.any():
                 continue
-            kinds = [n for n in (left, right) if n not in LAND]
+            kinds = [n for n in (left, right) if n not in LAND and n[0] != "land"]
             special = next((n for n in kinds if n[1] in ("kerb", "rim")), None) or next((n for n in kinds if n[0] == "slope"), None)
             name = special or up
             low = [np.column_stack((s.xy[v[on]], z[down][v[on]])) for v in (p, q)]

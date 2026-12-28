@@ -7,13 +7,14 @@
 pointcloud = ["testdata/tapio-ota_2008_mml.laz", "previews/2026-12-25_larger_area/points_2013_part1.laz", "previews/2026-12-25_larger_area/points_2013_part2.laz", "previews/2026-12-25_larger_area/points_2013_part3.laz", "previews/2026-12-25_larger_area/points_2008.laz"]
 orthophoto = "previews/2026-12-25_larger_area/orthophoto_2005.tif"
 detail-source = "previews/2026-12-25_larger_area/orthophoto_2005_sharp"      # a folder: the same photo as sheets with 0.2 m pixels, for crossings and lane markings
-road-source = "previews/2026-12-25_larger_area/roads_2009.gpkg"
-parking-source = "previews/2026-12-25_larger_area/parking_2009.gpkg"
+road-source = "testdata/mtk_2007/roads_2007.gpkg"
+parking-source = "testdata/mtk_2007/parking_2007.gpkg"
 polygon-source = "previews/2026-12-25_larger_area/footprints_2004.gpkg"
 stairs-source = "roader/examples/larger_area_stairs.geojson"            # outdoor stairs and retaining walls; edit it in QGIS
 yard-source = "roader/examples/larger_area_yards.geojson"                    # yards drawn by hand, with an attribute surface: asphalt or gravel
 leave-source = ["landcoverer/examples/otaniemi_features.geojson", "landcoverer/examples/tapiola_keilaniemi_features.geojson"]    # sports fields, pools and gardens: landcoverer makes them
-sea-source = "previews/2026-12-25_larger_area/sea_2009.gpkg"
+sea-source = "testdata/mtk_2007/sea_2007.gpkg"
+map-source = "testdata/mtk_2007/mtk_2007.gpkg"                            # Maastotietokanta: ditches, streams, embankments and cliffs
 tree-source = "previews/2026-12-25_larger_area/points_2008.laz"
 tree-class = [3]
 

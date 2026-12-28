@@ -15,7 +15,7 @@ import pandas as pd
 import shapely
 from scipy.spatial import cKDTree
 
-from . import __version__, gltf, heights, marks, paths, qgis, roads, shapes, stairs, tiles, yards
+from . import __version__, gltf, heights, land, marks, paths, qgis, roads, shapes, stairs, tiles, yards
 from .library import Library
 from .photo import Photo
 
@@ -48,6 +48,7 @@ def parser():
     g.add_argument("--no-new-paths", action="store_true", default=None, help="only the paths of the map, none that are found in the photo")
     g.add_argument("--no-marks", action="store_true", default=None, help="leave out zebra crossings and lane markings")
     g.add_argument("--stairs-source", help="list of outdoor stairs and retaining walls; the ground is shaped to all of them, those with builder = path are drawn")
+    g.add_argument("--map-source", action="append", help="Maastotietokanta file with ditches and streams, embankments and cliffs; the ground is shaped to them; can be repeated")
     g.add_argument("--sea-source", help="sea areas; the ground under them is made flat")
     g.add_argument("--grnd-class", type=int, help="LAS class of ground points; default 2")
     g.add_argument("--bld-class", type=int, help="LAS class of building points; default 6")
@@ -92,7 +93,7 @@ def settings(argv):
     for key in (*inputs, "output_directory"):
         if not s.get(key):
             p.error(f"no {key.replace('_', ' ')} given")
-    for key in (*inputs, "parking_source", "polygon_source", "stairs_source", "sea_source", "tree_source", "detail_source", "manifest", "library"):
+    for key in (*inputs, "parking_source", "polygon_source", "stairs_source", "sea_source", "tree_source", "detail_source", "map_source", "manifest", "library"):
         for path in s[key] if isinstance(s.get(key), list) else [s.get(key)]:
             if path and not Path(path).exists():
                 p.error(f"{key.replace('_', '-')}: {path} does not exist")
@@ -343,6 +344,10 @@ def run(s):
         keys = [k for k in keys if k in seen]                     # nothing is built on the open sea
     if not keys:
         sys.exit("roader: no data in the selected area")
+    if s.get("map_source"):
+        found = land.read(s["map_source"], crs, area)
+        if found:
+            plan.shape(found, heights.nearby(points, tree), buildings, shapely.Polygon() if sea is None else sea)
     x0, y0, x1, y1 = s.get("texture_area") or photo.bounds
     over = lambda at: np.column_stack(((at[:, 0] - x0) / (x1 - x0), (y1 - at[:, 1]) / (y1 - y0)))
     folder = out / "tiles"
@@ -357,10 +362,10 @@ def run(s):
     def make(key):
         box = grid.box(key).intersection(area)
         ground = heights.Ground(points, box.bounds, tree=tree, sea=sea)
-        files, land, result = tiles.build(plan, ground, box)
+        files, terrain, result = tiles.build(plan, ground, box)
         name, middle = "t{:02d}_{:02d}".format(*key), grid.middle(key)
         entry = dict(pos=grid.position(key), files={}, bounds={})
-        for kind, mesh in {**files, "terrain": land}.items():
+        for kind, mesh in {**files, "terrain": terrain}.items():
             path = folder / f"{name}_{kind}.gltf"
             if not mesh.parts:
                 for p in (path, path.with_suffix(".bin")):
@@ -370,7 +375,7 @@ def run(s):
                 library.materials.setdefault("ground", dict(width_m=1, height_m=1))
             entry["bounds"][kind] = gltf.write(path, f"{name}_{kind}-col", mesh, library, middle, over if kind == "terrain" else None)
             entry["files"][kind] = path.name
-        return key, entry, result, ", ".join(f"{k} {m.triangles()}" for k, m in {**files, "terrain": land}.items())
+        return key, entry, result, ", ".join(f"{k} {m.triangles()}" for k, m in {**files, "terrain": terrain}.items())
 
     for key, entry, result, size in side_by_side(make, keys, s.get("jobs")):
         checks["{}_{}".format(*key)] = result
@@ -381,7 +386,7 @@ def run(s):
     where = shapely.union_all([grid.box(k) for k in keys])
     (out / "roads").mkdir(exist_ok=True)
     chosen = {names[i] for i in np.flatnonzero(shapely.intersects(lines, where))} | {f["id"] for g, f in lots if g.intersects(where)}
-    gltf.save({folder / "manifest.json": json.dumps(manifest, indent=1), out / "checks.json": json.dumps(checks, indent=1),
+    gltf.save({folder / "manifest.json": json.dumps(manifest, indent=1), folder / "land.json": json.dumps(land.as_text(plan.shaped), separators=(",", ":")), out / "checks.json": json.dumps(checks, indent=1),
                **{out / "roads" / f"{i}.json": json.dumps(specs[i], indent=1, ensure_ascii=False) for i in sorted(chosen)}})
     qgis.write(out / "roads_report.gpkg", network, lots, plan, chosen, where, crs)
     worst = sum(c["above"] for c in checks.values())

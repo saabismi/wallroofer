@@ -11,7 +11,7 @@ import rasterio
 import shapely
 from scipy.spatial import cKDTree
 
-from roader import bays, cli, gltf, islands, marks, network, paths, photo, refine, second, shapes, stairs, yards
+from roader import bays, cli, gltf, islands, land, marks, network, paths, photo, refine, second, shapes, stairs, yards
 from roader.mesh import Mesh
 
 SIZE, X0, Y0 = 300, 1000.0, 2000.0
@@ -554,3 +554,50 @@ def test_sports_fields_are_left_to_landcoverer(tmp_path):
     gpd.GeoDataFrame(dict(kind=["surface", "ground"]), geometry=[field, street], crs="EPSG:3067").to_file(tmp_path / "places.geojson", driver="GeoJSON")
     assert cli.left_alone(dict(leave_source=[str(tmp_path / "places.geojson")]), "EPSG:3067").equals_exact(field, 0.01) or \
         cli.left_alone(dict(leave_source=[str(tmp_path / "places.geojson")]), "EPSG:3067").symmetric_difference(field).area < 0.1
+
+
+def slope(at):
+    """Falls 2 cm for each metre to the east; a dip along y = 50 and a bank of 3 m along y = 80."""
+    at = np.asarray(at, float)
+    return 20 - 0.02 * at[:, 0] - 0.4 * np.exp(-((at[:, 1] - 50) / 1.5)**2) + 3 * np.clip((at[:, 1] - 78) / 4, 0, 1)
+
+
+def test_a_ditch_falls_one_way_and_goes_through_a_pipe_under_a_road():
+    lines = [("water", 36311, 0, shapely.LineString([(0, 51), (100, 51)]))]
+    road = shapely.box(45, 0, 52, 100)
+    found = land.ditches(lines, slope, road, shapely.Point())
+    assert len(found) == 2 and all(d.area.distance(road) > 0.1 for d in found)
+    assert [len(d.pipes) for d in found] == [1, 1]
+    middle = np.concatenate([d.track.xy[4:-4] for d in found])
+    assert np.abs(middle[:, 1] - 50).max() < 0.8                                             # it found the dip beside the line
+    z = np.concatenate([d.z for d in sorted(found, key=lambda d: d.track.xy[:, 0].min())])
+    assert (np.diff(z) <= 0.01).all()
+    for d in found:
+        for area, height in d.parts(slope):
+            at = shapely.get_coordinates(area)
+            assert (height(at) <= slope(at) + 0.26).all()
+    mesh = SimpleNamespace(made=[], quad=lambda m, a, b, c, d: mesh.made.append((m, a, b, c)))
+    land.pipe(mesh, found[0], shapely.box(0, 0, 100, 100))
+    lid = [np.cross(b - a, c - a)[0] for m, a, b, c in mesh.made if m == "pipe_dark"]
+    assert len(lid) == 6 and all(n @ (*found[0].pipes[0][1], 0) < 0 for n in lid)             # one looks into the pipe from the ditch
+    mesh.made.clear()
+    land.pipe(mesh, found[0], shapely.box(200, 0, 300, 100))
+    assert not mesh.made                                                                       # another tile draws it
+
+
+def test_banks_are_straight_between_a_foot_and_an_edge():
+    lines = [("cliff", 34400, 0, shapely.LineString([(10, 80), (60, 80)])), ("bank", 34800, 0, shapely.LineString([(60, 81), (10, 81)])), ("bank", 34800, 0, shapely.LineString([(10, 20), (60, 20)]))]
+    found = land.banks(lines, slope)
+    assert [b.kind for b in found] == ["cliff", "bank"]                                        # nothing where the ground is even
+    for b in found:
+        assert np.allclose(b.high - b.low, 3, atol=0.35)
+    cliff = found[0]
+    assert np.allclose(np.linalg.norm(cliff.at(cliff.face[1]) - cliff.at(cliff.face[0]), axis=1), 1.0, atol=0.05)
+    text = json.loads(json.dumps(land.as_text([(b, None) for b in found])))
+    assert len(text["cliffs"]) == 1 and text["cliffs"][0]["edge"][3][1] > text["cliffs"][0]["foot"][3][1]
+
+
+def test_lines_are_read_from_a_map_file(tmp_path):
+    g = gpd.GeoDataFrame(dict(LUOKKA=[36311, 36312, 99999], VERSUH=[0, -1, 0]), geometry=[shapely.LineString([(0, y), (50, y)]) for y in (0, 5, 9)], crs="EPSG:3067")
+    g.to_file(tmp_path / "map.gpkg", layer="virtavesikapea")
+    assert [r[:3] for r in land.read(tmp_path / "map.gpkg", g.crs, shapely.box(10, -10, 30, 20))] == [("water", 36311, 0), ("water", 36312, -1)]

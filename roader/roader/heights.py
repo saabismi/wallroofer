@@ -65,6 +65,15 @@ def solve(chains, half, level, points, fixed=()):
     return [out[i] for i in number], [used[i] for i in number]
 
 
+def nearby(points, tree):
+    """Ground height anywhere from the closest points, for measuring across a line. No area has to be known beforehand."""
+    def height(at):
+        d, i = tree.query(at, k=min(5, len(points)))
+        w = 1 / np.maximum(d.reshape(len(at), -1), 0.3)**2
+        return (w * points[i, 2].reshape(w.shape)).sum(1) / w.sum(1)
+    return height
+
+
 class Field:
     """Road height at any point: the nearest stations, each continuing with its own slope."""
 
