@@ -17,6 +17,9 @@ from .roofs import SKIRT, Cell, Roof, axes, cuts, divide, fit, fit_one, quality
 PARAPET = 0.35
 SPOT, SPOT_WALL = 2.5, 1.6      # a door on the map is this close to its wall at most, and the wall at least this long
 INNER = 6.0               # a door in a recess can be given at the edge of the building, this far from its wall
+ROAD_CLEAR, LEAST_CLEAR = 4.5, 2.5   # metres over a road inside a building; with less than the second one there is no opening
+UNDER_ROOF = 0.4         # between the ceiling of such an opening and the roof
+PILLAR = 0.35            # radius of the pillars in it
 BALCONY_APART = 7.5      # columns of balconies on one side are at least this far apart, but for the two at one stairwell
 FLATS = 8.0               # a wall this long gets its windows by stairwells
 ROW_HOUSE = 3             # styles with a door in every third bay or closer have one for each home
@@ -365,9 +368,12 @@ class SitePart(Part):
         shape = Polygon([(0, -99), (L, -99)] + top).intersection(box(-1, w["bottom"], L + 1, 999))
         for area, height in self.passages:
             gap = line.intersection(area.buffer(0.02, join_style="mitre"))
+            inner = shapely.transform(line, lambda c: c - outward(w) * 0.3).intersection(area)
+            if not inner.buffer(0.7).covers(gap):               # where the outline only runs along the wall, the wall stays
+                gap = inner
             for g in getattr(gap, "geoms", [gap]):
                 if g.geom_type == "LineString" and g.length > 0.1:
-                    a, b = sorted(float((np.array(c) - w["p"]) @ w["u"]) for c in g.coords)
+                    a, b = sorted(float((np.array(c) - w["p"]) @ w["u"]) for c in (g.coords[0], g.coords[-1]))
                     shape = shape.difference(box(a if a > 0.05 else -1, -100, b if b < L - 0.05 else L + 1, height))
         if shape.geom_type != "Polygon" or shape.area < 0.05:
             return []
@@ -1258,6 +1264,22 @@ def wall_distance(w, point):
     return LineString([w["p"], w["p"] + w["u"] * w["L"]]).distance(shapely.Point(point))
 
 
+def road_passages(items, parts, ground):
+    """Openings for the roads that run inside a building: ([(outline, height)], what the report says about them).
+
+    The ceiling is as high above the highest place of the road as asked, or as the lowest roof over it lets it be."""
+    out, notes = [], []
+    for q in items:
+        over = [p.H for p in parts if p.polygon.intersection(q["area"]).area > 1]
+        floor, top = q["floor"] - ground, q.get("top", q["floor"]) - ground
+        height = min([top + q["clear"]] + [h - UNDER_ROOF for h in over])
+        fits = height - top >= LEAST_CLEAR
+        notes.append(dict(name=q["name"], clear=round(height - top, 2) if fits else 0, wanted=q["clear"]))
+        if fits:
+            out.append((q["area"], height, floor, q["pillars"]))
+    return out, notes
+
+
 def passage(mesh, area, height, footprint, ground, below, wall):
     """Ceiling and side walls of an opening through a building."""
     for g in pieces(shapely.intersection(footprint, area, grid_size=0.001)):
@@ -1627,6 +1649,14 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
         for w in part.walls.values():
             if not w["shared"]:
                 w["stretches"] = [(q, at) for q in stretches for at in [q.place(w)] if at is not None]
+    tunnels, notes = road_passages(given.get("passages", ()), [p for p in parts if not p.porch], ground)
+    for part in parts + inside:
+        part.passages = [*part.passages, *((area, height) for area, height, _, _ in tunnels)]
+    for area, height, floor, pillars in tunnels:
+        deep = max(below, 1 - floor)
+        passage(mesh, area, height, footprint, ground, deep, "concrete_smooth")
+        for q in pillars:
+            facades.column(mesh.face, q["at"], ground + floor - 1, ground + height, dict(radius=q["radius"], material="concrete_smooth"))
     fit_doors(given.get("doors") or shown, bool(given.get("doors")), parts, inside, style, library)
     if outside:
         columns = []                                            # of balconies, over the whole building
@@ -1687,6 +1717,8 @@ def build(footprint, cells, ground, below, terrain, use_class, neighbours, roads
                     **(dict(porch=True) if p.porch else {}),
                     features=tidy_log([{k: v for k, v in o.items() if k != "texture"} for o in p.log]))
                for i, p in enumerate(parts)])
+    if notes:
+        report["passages"] = notes
     if missed:
         report["no_room"] = tidy_log(missed)
     if on_top:

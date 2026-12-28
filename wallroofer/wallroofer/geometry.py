@@ -296,6 +296,8 @@ class Part:
             s = self.s
             floor = lambda z: self.floor(self.storey_at(z))
             panels = unary_union([box(o["s0"], floor(o["z0"]), o["s1"], o["z0"]) for o in ops if o["kind"] == "window"])
+            if not shape.buffer(0.001).contains(panels):        # over an opening for a road
+                panels = shape.intersection(panels)
             layers = [(p.difference(panels), mat) for p, mat in layers] + [(panels, s["under_window"])]
         for piece, mat, left in self.painted(name, self.striped(name, layers)):
             for poly in getattr(piece, "geoms", [piece]):

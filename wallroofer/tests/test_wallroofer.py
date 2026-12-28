@@ -659,6 +659,32 @@ def test_roofs_and_passages_by_hand(area):
     assert not [f for f in inside if f["side"] in ("front", "back")]
 
 
+def test_a_road_through_a_building_gets_a_tunnel(area):
+    lane, pillar = box(4, -1, 9, 11), shapely.Point(6.5, 5)
+    rows = dict(kind=["passage", "pillar"], floor=[9.6, None], top=[9.8, None], clear=[3.0, None], name=["Road", None], radius=[None, 0.3])
+    gpd.GeoDataFrame(rows, geometry=[lane, pillar], crs=3067).to_file(area / "passages.geojson", driver="GeoJSON")
+    report = run(area, "--passage-source", str(area / "passages.geojson"))
+    a, b = report["a"], report["b"]
+    assert a["passages"] == [dict(name="Road", clear=3.0, wanted=3.0)] and "passages" not in b
+    inside = [f for kind in ("door", "window") for f in openings(a, kind) if f["z0"] < 2.7 and f["s0"] < 8.9 and f["s1"] > 4.1]
+    assert not [f for f in inside if f["side"] in ("front", "back")]
+
+
+def test_a_tunnel_stays_under_the_roof():
+    item = dict(area=box(10, -1, 18, 12), floor=0.0, clear=4.5, name="", pillars=[dict(at=[14, 5], radius=0.35)])
+    mesh, report = building(height=9.0, given=dict(passages=[item]))
+    pillar = [mesh.v[i] for f, m in zip(mesh.f, mesh.m) if m == "concrete_smooth" for i in f if math.dist(mesh.v[i][:2], (14, 5)) < 0.4]
+    assert max(q[2] for q in pillar) == pytest.approx(4.5)
+    front = [f for f, m in zip(mesh.f, mesh.m) if all(abs(mesh.v[i][1]) < 0.01 and 10.1 < mesh.v[i][0] < 17.9 for i in f)]
+    assert min(mesh.v[i][2] for f in front for i in f) >= 4.49       # nothing in the opening
+    beside = dict(item, area=item["area"].union(box(9, -3, 40, 0)))  # it goes on along the wall
+    mesh, _ = building(height=9.0, given=dict(passages=[beside]))
+    assert min(mesh.v[i][2] for f in mesh.f if all(abs(mesh.v[i][1]) < 0.01 and mesh.v[i][0] > 18.1 for i in f) for i in f) < 0
+    assert building(height=4.0, given=dict(passages=[item]))[1]["passages"][0]["clear"] == pytest.approx(3.6)
+    low = building(height=2.6, given=dict(passages=[item]), style="12_talousrakennus")[1]
+    assert low["passages"][0]["clear"] == 0
+
+
 def test_large_round_building_without_points_is_a_water_tower():
     library = geometry.Library(Path(cli.__file__).parent / "data")
     rules = json.loads((library.dir / "style_rules.json").read_text(encoding="utf-8"))["rules"]

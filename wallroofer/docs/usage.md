@@ -81,6 +81,7 @@ wallroofer -c wallroofer/examples/otaniemi_dense.toml output_dense
 | `--floors-attribute` | automatic with Espoo's footprints | Number of floors of each building, from the footprint file. Default: `KERROSLUKU`, if the file has it |
 | `--door-source` | optional | Points where a map shows a door, made with `tools/door_spots.py`, see [doors](#doors-in-the-right-places) |
 | `--road-source` | optional | Entrances face a nearby road. Highways are ignored |
+| `--passage-source` | optional | [Openings for roads](#roads-through-buildings) that run inside buildings, for example the `passages.geojson` that roader writes. Can be repeated |
 | `--stairs-source` | optional | The list of [outdoor stairs](#outdoor-stairs). wallroofer draws those that touch a building |
 | `--manifest` and `--map-origin` | for tapio-ota-viewer | The viewer's tile grid and terrain. The map origin is `crs x` and `crs y` of the Blender scene |
 | `--scans` | optional | The viewer's `tiles/models.json`. Buildings that are at least half inside a scan go into a file of their own, `swap_<scan>_buildings.gltf`, which the viewer hides while the scan shows |
@@ -472,6 +473,15 @@ More entries in the same file are for buildings that need to look like one parti
 "roofs": [{"outline": [[379620, 6674319], [379628, 6674323], [379631, 6674319], [379622, 6674315]], "type": "flat", "height": 11.9}],
 "passages": [{"outline": [[379629, 6674309], [379634, 6674311], [379637, 6674304], [379632, 6674302]], "height": 5.0}]
 ```
+
+#### Roads through buildings
+
+Where a map road runs inside a building, the building gets a tunnel and the road stays at the height of the ground. The openings come from the files of `passage-source`, not from the building's own file:
+
+- A polygon is the road with its pavements, drawn about 1 m past the walls. `floor` and `top` are the lowest and highest height of the road in it, in the heights of the point cloud, and `clear` is how high the opening is above `top` (4.5 m if it is missing). Without `top` the road is level. A polygon that ends inside the building gets an end wall. `name` is only for the log.
+- A point is a pillar from the road to the ceiling, with an optional `radius`. Pillars are only drawn where there is a point, so that none stands on a lane.
+
+The ceiling comes down where the roof is low, and the log says so. With less than 2.5 m left there is no opening. For one opening of your own in one building, `passages` above is enough.
 
 `extras` is a list of things to add. Chimneys are never made from the point cloud, so add them here:
 

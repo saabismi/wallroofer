@@ -58,6 +58,8 @@ def parser():
     g.add_argument("--purpose-attribute",
                    help=f"footprint attribute with the purpose code (building classification 2018); default {PURPOSE}, if there is one")
     g.add_argument("--stairs-source", help="list of outdoor stairs and retaining walls, the same file as in roader; those with builder = building are drawn")
+    g.add_argument("--passage-source", action="append",
+                   help="openings through buildings where a road runs inside them, for example passages.geojson from roader; can be repeated")
     g.add_argument("--floors-attribute", help=f"footprint attribute with the number of floors; default {FLOORS}, if there is one")
     g.add_argument("--door-source", help="points where a map shows a door, made with tools/door_spots.py")
     g.add_argument("--road-source", help="road lines; entrances face a nearby road; highways are ignored")
@@ -116,6 +118,11 @@ def settings(argv):
     for key in ("polygon_source", "use_source", "road_source", "stairs_source", "door_source", "scans", "manifest", "library"):
         if s.get(key) and not Path(s[key]).exists():
             p.error(f"{key.replace('_', '-')}: {s[key]} does not exist")
+    if isinstance(s.get("passage_source"), str):
+        s["passage_source"] = [s["passage_source"]]
+    for file in s.get("passage_source") or ():
+        if not Path(file).exists():
+            p.error(f"passage-source: {file} does not exist")
     if s.get("manifest") and not s.get("map_origin"):
         p.error("--manifest also needs --map-origin: the scene's crs x and crs y in Blender")
     return s
@@ -338,6 +345,32 @@ def read_doors(s, crs):
     return out
 
 
+def read_passages(files, crs):
+    """Openings through buildings: (polygons with the height of their floor and the clear height over it, pillars)."""
+    areas, pillars = [], []
+    for file in files or ():
+        for row in read_layer(file, crs).to_dict("records"):
+            g, value = row["geometry"], lambda key, usual: row[key] if row.get(key) is not None and row[key] == row[key] else usual
+            if g.geom_type == "Point":
+                pillars.append(dict(at=list(g.coords[0][:2]), radius=float(value("radius", site.PILLAR))))
+            elif value("floor", None) is None:
+                sys.exit(f"wallroofer: {file}: a passage needs the attribute floor, the height of the road")
+            else:
+                areas += [dict(area=shapely.force_2d(q), floor=float(row["floor"]), top=float(value("top", row["floor"])), clear=float(value("clear", site.ROAD_CLEAR)), name=str(value("name", "")))
+                          for q in shapely.get_parts(shapely.make_valid(g)) if q.geom_type == "Polygon"]
+    return areas, pillars
+
+
+def through(shape, areas, pillars):
+    """The openings of the list that go through one building, each with the pillars inside it."""
+    out = []
+    for q in areas:
+        if q["area"].intersects(shape) and q["area"].intersection(shape).area > 1:
+            both = shape.intersection(q["area"])
+            out.append(dict(q, pillars=[p for p in pillars if both.contains(shapely.Point(p["at"]))]))
+    return out
+
+
 def nearby(lines, tree, shape):
     """The lines close enough to affect the entrance, as one geometry, or None."""
     found = tree.query(shape, predicate="dwithin", distance=site.ROAD_REACH + 5)
@@ -513,6 +546,7 @@ def build_job(job):
                 item["columns"] = dict(item["columns"], at=[at(q) for q in item["columns"]["at"]])
             item["facades"] = [place(k) for k in item.get("facades", [])]
         given["door_spots"], given["stair_doors"] = ([place(d) for d in job[k]] for k in ("doors", "stair_doors"))
+        given["passages"] = [dict(q, area=local(q["area"]), pillars=[dict(p, at=at(p["at"])) for p in q["pillars"]]) for q in job["passages"]]
         mesh, facts = site.build(local(shape), cells, job["level"], job["below"], surface(job["ground"], middle), job["use"],
                                  [local(g) for g in job["near"]], *(local(g) if g else None for g in (job["road"], job["highway"])),
                                  spec, LIBRARY, RULES, passages, job["wall"], areas, job["known"], on_top, job["outside"], job["floors"], given)
@@ -704,6 +738,7 @@ def run(s):
     # a canopy on columns doesn't hide the wall beside it
     open_air = {i for i, spec in zip(chosen, specs) if spec.get("style") and "petrol" in library.styles[spec["style"]]["parts"][0]}
     spots = read_doors(s, source.crs) if s.get("door_source") else {}
+    openings = read_passages(s.get("passage_source"), source.crs)
     absent = {i for i, spec in zip(chosen, specs) if spec.get("leave_out")}
     tiles, covered, report, pieces = {}, {}, [], []
     (out / "buildings").mkdir(parents=True, exist_ok=True)
@@ -722,7 +757,8 @@ def run(s):
             points=points if specs[n].get("roofs") else None, level=levels[n][0], below=levels[n][1],
             ground=around(shape, ground, ground_tree), use=classes[n], near=near + ([halls[n]] if halls[n] is not None else []),
             road=nearby(roads, road_tree, shape), highway=nearby(highways, highway_tree, shape), wall=walls.get(n, (None,))[0],
-            known=known[chosen[n]], outside=outside[n], floors=floors[chosen[n]], doors=spots.get(ids[n], []), stair_doors=at_stairs.get(ids[n], []))))
+            known=known[chosen[n]], outside=outside[n], floors=floors[chosen[n]], doors=spots.get(ids[n], []), stair_doors=at_stairs.get(ids[n], []),
+            passages=through(shape, *openings))))
     if s["jobs"] > 1 and len(work) > 8:
         with ProcessPoolExecutor(s["jobs"], initializer=start_worker, initargs=(library.dir,)) as pool:
             made = list(pool.map(build_job, [job for _, job in work], chunksize=4))
@@ -738,6 +774,10 @@ def run(s):
             report.append(dict(id=ids[n], failed=f"{type(e).__name__}: {e}", tile="{}_{}".format(*key)))
             continue
         mesh, facts, spec = result
+        for q in facts.get("passages", ()):
+            if q["clear"] < q["wanted"]:
+                log.warning("building %s: %s", ids[n], f"its roof is too low for the passage {q['name']}, which is left out".replace("  ", " ") if not q["clear"]
+                            else f"the passage {q['name']} is only {q['clear']} m high, because the roof is low".replace("  ", " "))
         if far[n]:
             facts["ground_from"] = "the nearest ground points, which are far away"
         save({file: json.dumps(spec, indent=1, ensure_ascii=False)})
