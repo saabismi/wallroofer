@@ -121,13 +121,25 @@ roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>
 | `orthophoto` | yes | Widths, sidewalks, parking areas, asphalt or gravel |
 | `road-source` (MTK tieviiva) | yes | Where the roads are, their class (`LUOKKA`) and level (`VERSUH`). A bridge is made where `VERSUH` is 1; the road under it has 0 or -1 |
 | `parking-source` (MTK autoliikennealue) | recommended | Where a parking area is. The photo gives its shape |
-| `polygon-source` (footprints) | recommended | Roofs are not taken for paved yards |
+| `polygon-source` (footprints) | recommended | Roofs are not taken for paved yards, houses get driveways and yards, and roads that run inside a building get an opening |
+| `detail-source` | recommended | A sharp photo, with pixels of 0.3 m or less, for zebra crossings, lane markings and the lines between parking spots. A file, a folder with the map sheets (.tif) of one photo, or a list of these, best first. Default: the orthophoto, if it is sharp enough. Without a sharp photo only traffic islands are made |
+| `shade-source` | optional | A list of orthophotos of other years, whose shadows fall elsewhere. They are used only to see what lies in the shade of the main photo, beside parking areas and yards |
+| `yard-source` | optional | [Yards drawn by hand](#yards-drawn-by-hand). They win over the photo |
+| `leave-source` | optional | A list of landcoverer's features files. Their surfaces, playgrounds, pools, allotments and flower beds are not taken for parking areas or yards |
 | `sea-source` (MTK meri) | optional | The ground under the sea is flat, 1.5 m below zero, with a 4 m bank along the shore. Tiles on open sea are made too |
 | `map-source` (MTK virtavesikapea, luiska, jyrkanne) | optional | Ditches, streams, embankments and cliffs. The ground is shaped to them, and a ditch goes into a pipe under roads, yards and buildings. One file or a list |
 | `stairs-source` | optional | The list of [outdoor stairs](#outdoor-stairs) and retaining walls. The ground is shaped to all of them, and those on paths are drawn |
 | `tree-source` and `tree-class` | optional | A treetop over a road is not taken for a grass island |
 
-The whole photo is studied on every run, so that a road looks the same in every tile. That takes about half a minute for Otaniemi. Each tile then takes a few seconds.
+The whole photo is studied on every run, so that a road looks the same in every tile. How long that takes depends on the area and the photos: with a sharp photo of Otaniemi, Tapiola and Keilaniemi, several minutes. Each tile then takes a few seconds. With `--tile`, the lines between parking spots are searched only near the chosen tiles.
+
+Three options leave something out. In the config file they are written as `no-yards = true`:
+
+| Option | What is left out |
+|---|---|
+| `--no-yards` | Driveways and yards |
+| `--no-new-paths` | Paths that only the photo shows, not the map |
+| `--no-marks` | Zebra crossings and lane markings |
 
 A tile west or south of the origin has a minus sign and needs `=`: `--tile=-5_3`. This is the same in all three programs.
 
@@ -189,6 +201,8 @@ The finished examples for Otaniemi are [wallroofer/examples/otaniemi.toml](../ex
 |---|---|---|---|
 | Point cloud (.las, .laz or a folder) | **`[[input.pointclouds]]`** | **`pointcloud`** | **`pointcloud`** |
 | Orthophoto in summer (GeoTIFF) | | **`orthophoto`** | **`orthophoto`** |
+| Sharp orthophoto, pixels of 0.3 m or less | | `detail-source` | |
+| Orthophotos of other years | | `shade-source` | |
 | Building footprints | **`polygon-source`** | `polygon-source` | `building-source` |
 | Road lines (MTK tieviiva) | `road-source` | **`road-source`** | |
 | Places of doors (from `tools/door_spots.py`) | `door-source` | | |
@@ -197,6 +211,9 @@ The finished examples for Otaniemi are [wallroofer/examples/otaniemi.toml](../ex
 | Sea areas (MTK meri) | | `sea-source` | `sea-source` |
 | Outdoor stairs and retaining walls (GeoJSON) | `stairs-source` | `stairs-source` | `stairs-source` |
 | Ditches, embankments, cliffs (MTK) | | `map-source` | |
+| Yards drawn by hand (GeoJSON) | | `yard-source` | |
+| Sports fields, flower beds and other drawn things (GeoJSON) | | `leave-source` | `features` |
+| Openings through buildings (`passages.geojson` from roader) | `passage-source` | | |
 | Parks, marsh, rock, lakes, fences, pools, power lines (MTK) | | | `map-source` |
 | False colour photo without leaves | | | `infrared` |
 | Colour photo from late autumn, as a map | | | `autumn` |
@@ -229,6 +246,7 @@ use-source = "my_area/mtk_buildings.gpkg"           # recommended: what each bui
 road-source = "my_area/mtk_roads.gpkg"              # entrances face a nearby road
 # stairs-source = "my_area/stairs.geojson"          # stairs that touch a building; the same file as in roader.toml
 # door-source = "my_area/doors.gpkg"                # where a map shows doors, from tools/door_spots.py
+# passage-source = "my_output_roads/passages.geojson" # openings where a road runs through a building; run roader first
 # scans = "../viewer/tiles/models.json"             # the viewer hides the buildings under these scans
 
 # use-attribute = "LUOKKA"                          # the attribute with the use class
@@ -266,7 +284,15 @@ pointcloud = "my_area/points.laz"                   # required: needs ground poi
 orthophoto = "my_area/orthophoto.tif"               # required: its area is the area that is built
 road-source = "my_area/mtk_roads.gpkg"              # required: road lines
 parking-source = "my_area/mtk_parking.gpkg"         # where parking areas are; the photo gives their shape
-polygon-source = "my_area/footprints.gpkg"          # so that roofs are not taken for paved yards
+polygon-source = "my_area/footprints.gpkg"          # so that roofs are not taken for yards, and houses get driveways
+
+# detail-source = "my_area/orthophoto_sharp"        # crossings, lane markings, parking spots; a file, a folder of map sheets, or a list
+# shade-source = ["my_area/orthophoto_2009.tif"]    # photos of other years, to see what lies in the shade
+# yard-source = "my_area/yards.geojson"             # yards drawn by hand; see "Yards drawn by hand"
+# leave-source = ["my_area/features.geojson"]       # the same files as features in landcoverer.toml
+# no-yards = true                                   # leave out driveways and yards
+# no-new-paths = true                               # leave out paths that only the photo shows
+# no-marks = true                                   # leave out zebra crossings and lane markings
 
 # sea-source = "my_area/mtk_sea.gpkg"               # makes the ground under the sea flat
 # map-source = "my_area/mtk_terrain.gpkg"           # ditches, streams, embankments and cliffs; one file or a list
@@ -390,14 +416,19 @@ Green says nothing about windows, doors and colours. They are always assumed unl
 
 | In roader's output folder | Contents |
 |---|---|
-| `tiles/t04_05_paved`, `_unpaved`, `_structures` and `_terrain`, as `.gltf` and `.bin` | One tile. `structures` has the kerbs and bridges |
+| `tiles/t04_05_paved`, `_unpaved`, `_structures` and `_terrain`, as `.gltf` and `.bin` | One tile. `structures` has the kerbs, the bridges and the painted markings |
 | `tiles/roader_textures/` | Textures shared by all tiles |
 | `tiles/manifest.json` | The list of the tiles |
-| `roads/*.json` | One small file for each road and parking area, which you can edit |
-| `roads_report.gpkg` | The report for QGIS, with the layers `roads`, `parking`, `bridges` and `surfaces` |
+| `roads/*.json` | One small file for each road, parking area and yard, which you can edit |
+| `passages.geojson` | Only with `polygon-source`: the openings where [roads run through buildings](#roads-through-buildings), for wallroofer's `passage-source`. It covers the tiles of that run. `kind` is `passage` (an area with `clear`, `floor`, `top`, `name` and `source`) or `pillar` (a point with `radius`, `name` and `source`) |
+| `roads_report.gpkg` | The report for QGIS, with the layers `roads`, `parking`, `bridges`, `surfaces`, `islands` and `markings` |
 | `checks.json` | The check that terrain never stands above a road, and the clearances under bridges |
 
 In the report, `status` is "check first", "assumed", "ok" or "set by hand". Each fact also has its source and a confidence from 0 to 1. The limits for "check first" are guesses.
+
+In the layer `roads`, `line_source` says whether the line comes from the `map` or the `photo`. The lines between parking spots are in `markings` as the kind `parking spots`. Ids that start with P are parking areas, and those that start with Y are yards.
+
+If wallroofer uses `passage-source`, run roader for the whole area before wallroofer, and check that the path names the output folder of that run.
 
 For tapio-ota-viewer, copy the contents of `tiles` into the viewer's `tiles_roader` folder:
 
@@ -663,6 +694,16 @@ Find its `id` in `roads_report.gpkg`, open `roads/<id>.json` in roader's output 
 
 Any other key of a style works too, for example `kerb.surface` or `bridge.column`. `style` can name another style.
 
+### Yards drawn by hand
+
+Where the photo shows something newer or older than what you want, draw the yard yourself. [larger_area_yards.geojson](../../roader/examples/larger_area_yards.geojson) is an example that you can open in QGIS. Name your file as `yard-source` in the config file. A yard may overlap roads and buildings, because roader cuts those out.
+
+| Attribute | Meaning |
+|---|---|
+| `surface` | `asphalt` or `gravel` |
+| `under` | Optional: height in metres of an opening in a building. The surface then continues through the building |
+| `name` | Optional |
+
 ### All roads
 
 Everything is in [roader/roader/data](../../roader/roader/data):
@@ -672,6 +713,15 @@ Everything is in [roader/roader/data](../../roader/roader/data):
 | `styles/*.json` | One file for each kind of road. `classes` lists the MTK classes that use it. Copy a file to add a style |
 | `textures/materials.json` | The size of each texture in metres, and the file (paved, unpaved or structures) it goes to |
 | `textures/human/` | Your textures. A PNG with the same name as one in `textures/generated/` replaces it, for example `granite_salmon.png` |
+
+These keys in a style decide what is made on and beside the road:
+
+| Key | Meaning |
+|---|---|
+| `lines` | Painted lines: `centre` is `"always"` or `"if seen"`; also `edge_lines` and `open_road` |
+| `crossings` | `true`: assume a zebra crossing where a footpath crosses a street that is hidden in the photo |
+| `island` | `kerb` and `surface` of traffic islands |
+| `access` | `false`: no driveway or yard joins this road. The main road style has it |
 
 ### Outdoor stairs
 
