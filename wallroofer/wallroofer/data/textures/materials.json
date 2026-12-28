@@ -734,15 +734,30 @@
   "width_m": 1.7,
   "height_m": 7.4
  },
+ "sign_neste_tall_back": {
+  "group": "opening",
+  "width_m": 1.7,
+  "height_m": 7.4
+ },
  "sign_neste_prices": {
   "group": "opening",
+  "width_m": 1.4,
+  "height_m": 2.25
+ },
+ "sign_neste_wash": {
+  "group": "opening",
   "width_m": 1.5,
-  "height_m": 1.7
+  "height_m": 2.7
  },
  "sign_neste_way": {
   "group": "opening",
-  "width_m": 1.7,
-  "height_m": 0.62
+  "width_m": 1.5,
+  "height_m": 2.0
+ },
+ "sign_neste_way_back": {
+  "group": "opening",
+  "width_m": 1.5,
+  "height_m": 2.0
  },
  "sign_esso_tall": {
   "group": "opening",

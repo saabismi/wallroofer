@@ -386,7 +386,8 @@ def price_sign(face, item, local, library):
 
 def sign(face, item, local, library):
     """A sign with a picture on both sides, such as a price pylon (see petrol.board)."""
-    petrol.board(face, dict(item, material=known(item["material"], library)), local, library)
+    pictures = {k: known(item[k], library) for k in ("material", "back", "round_top") if k in item}
+    petrol.board(face, dict(item, **pictures), local, library)
 
 
 def letters(face, item, local, _):

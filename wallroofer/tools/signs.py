@@ -1,15 +1,19 @@
-"""The signs of the petrol stations, drawn as flat shapes in the chains' own colours of the early 2000s.
+"""The signs of the petrol stations: logos and flat shapes in the chains' own colours of the early 2000s.
 
 Used by make_textures.py. Lengths are metres from the top left corner of a sign. The marks belong to their owners;
-they are here only to show the stations as they were.
+they are here only to show the stations as they were. The logos of ABC, Esso and Neste Oil come from the files in tools/logos.
 """
+from pathlib import Path
+
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+LOGOS = Path(__file__).parent / "logos"
 
 SHARP = 3                                   # drawn this many times larger and then scaled down
-AMBER, ORANGE, YELLOW, OLIVE = (238, 160, 24), (228, 116, 36), (246, 222, 40), (236, 206, 24)
-GREEN, DARK, WHITE, PAPER = (74, 176, 44), (28, 28, 30), (240, 240, 236), (214, 216, 226)
-NAVY, NESTE_GREEN, NESTE_SKY = (24, 36, 128), (92, 200, 40), (60, 152, 204)
+AMBER, ORANGE, YELLOW, OLIVE = (238, 160, 24), (228, 116, 36), (252, 232, 24), (236, 206, 24)
+GREEN, DARK, WHITE = (74, 176, 44), (28, 28, 30), (240, 240, 236)
+NAVY, NESTE_GREEN, NESTE_SKY = (24, 32, 124), (106, 178, 32), (92, 160, 212)
 ESSO_BLUE, ESSO_RED = (22, 62, 140), (206, 30, 46)
 LED, LED_OFF = (255, 60, 56), (52, 22, 24)
 FONT = "DejaVuSans-Bold.ttf"
@@ -19,7 +23,7 @@ SEGMENTS = dict(zip("0123456789", ("abcdef", "bc", "abged", "abgcd", "fgbc", "af
 class Sheet:
     """A sign being drawn: w and h in metres, px pixels a metre."""
 
-    def __init__(self, w, h, back, px=160):
+    def __init__(self, w, h, back, px=256):
         self.k = px * SHARP
         self.size = round(w * px), round(h * px)
         self.im = Image.new("RGB", (self.size[0] * SHARP, self.size[1] * SHARP), back)
@@ -63,6 +67,13 @@ class Sheet:
         X, Y = x * self.k - (im.width / 2 if anchor == "mm" else 30 * w / im.width), y * self.k - im.height / 2
         self.im.paste(Image.new("RGB", im.size, fill), (round(X), round(Y)), im)
 
+    def logo(self, name, x, y, width, colour=None):
+        """A logo with its left top corner at x, y, as it is or in one colour."""
+        im = name if isinstance(name, Image.Image) else Image.open(LOGOS / f"{name}.png").convert("RGBA")
+        w = round(width * self.k)
+        im = im.resize((w, round(w * im.height / im.width)), Image.LANCZOS)
+        self.im.paste(Image.new("RGB", im.size, colour) if colour else im.convert("RGB"), (round(x * self.k), round(y * self.k)), im.getchannel("A"))
+
     def price(self, x, y, digits, size, lit=LED, off=LED_OFF, back=(16, 12, 14)):
         """A price in seven segments, its left top corner at x, y; the last digit is smaller."""
         w, gap = 0.52 * size, 0.2 * size
@@ -91,46 +102,23 @@ class Sheet:
         return np.asarray(self.im.resize(self.size, Image.LANCZOS))
 
 
-def curve(points, closed=False, n=8):
-    """A smooth line through the points."""
-    p = np.asarray(points, float)
-    q = np.vstack([p[-1:], p, p[:2]]) if closed else np.vstack([2 * p[0] - p[1], p, 2 * p[-1] - p[-2]])
-    t = np.arange(n)[:, None] / n
-    out = [0.5 * (2 * b + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t ** 2 + (3 * b - a - 3 * c + d) * t ** 3) for a, b, c, d in zip(q, q[1:], q[2:], q[3:])]
-    return np.vstack([*out, p[:1] if closed else p[-1:]])
-
-
-# The ABC mark in the units of a sketch 300 wide: thumb, the lines between the fingers, and the letters as strokes of a brush.
-HAND = [(178, 12), (196, 17), (203, 40), (200, 66), (208, 88), (230, 116), (237, 146), (234, 172), (254, 184), (250, 212), (234, 238), (208, 252),
-        (188, 257), (172, 246), (156, 253), (132, 254), (108, 246), (90, 231), (85, 214), (92, 200), (80, 188), (77, 166), (89, 150), (84, 134), (92, 115),
-        (96, 96), (108, 83), (130, 80), (147, 88), (153, 72), (148, 50), (153, 26), (164, 14)]
-FINGERS = [[(97, 104), (114, 126), (144, 131), (168, 115), (166, 97), (147, 88)], [(89, 150), (114, 158), (148, 152), (168, 140)],
-           [(92, 200), (120, 208), (150, 200), (165, 184)], [(95, 228), (125, 236), (155, 232)], [(172, 246), (166, 236)],
-           [(187, 148), (190, 170), (208, 184), (234, 172)], [(128, 96), (118, 104)]]
-LETTERS = [[(10, 96), (28, 56), (46, 12)], [(46, 12), (52, 50), (56, 92)], [(22, 64), (56, 58)],
-           [(88, 14), (81, 52), (75, 90)], [(76, 18), (98, 8), (114, 16), (110, 34), (86, 48)], [(86, 48), (108, 50), (116, 66), (102, 84), (75, 90)],
-           [(178, 30), (170, 12), (152, 16), (138, 44), (138, 74), (152, 90), (172, 80)], [(208, 8), (199, 62)], [(194, 90), (195, 90.5)]]
-
-
-def abc_letters(s, x, y, width, edge=True):
-    k = width / 220
-    lines = [curve(np.asarray(q, float) * k + (x, y)) if len(q) > 2 else np.asarray(q, float) * k + (x, y) for q in LETTERS]
-    for colour, w in (((DARK, 25),) if edge else ()) + ((YELLOW, 13),):
-        for q in lines:
-            s.stroke(q, colour, w * k)
-
-
-def abc_mark(s, x, y, width):
-    """The thumb in its circle over the letters. x, y: left top corner; the height is 1.24 times the width."""
-    k = width / 300
-    at = lambda q: np.asarray(q, float) * k + (x, y)
-    s.shape(at([(4, 240), (36, 236), (264, 236), (298, 240), (299, 371), (1, 371)]), GREEN, DARK, 5 * k)
-    s.disc(x + 160 * k, y + 150 * k, 133 * k, 133 * k, ORANGE, DARK, 5 * k)
-    s.shape(at([(30, 371), (30, 290), (90, 262), (240, 262), (270, 290), (270, 371)]), GREEN)
-    s.shape(curve(at(HAND), True), PAPER, DARK, 5 * k)
-    for q in FINGERS:
-        s.stroke(curve(at(q)) if len(q) > 2 else at(q), DARK, 4 * k)
-    abc_letters(s, x + 38 * k, y + 266 * k, 225 * k)
+def abc_word():
+    """Only the letters of the ABC logo: what is yellow in its lower part, without the mark of a registered name."""
+    im = Image.open(LOGOS / "abc.png").convert("RGB").crop((50, 398, 456, 572))
+    r, g, b = np.moveaxis(np.asarray(im, float), 2, 0)
+    amount = np.clip((r - 70) / 170, 0, 1) * np.clip((g - 60) / 150, 0, 1)
+    yellow = (r > 200) & (g > 205) & (b < 110)
+    yellow[105:, 386:] = False
+    near = yellow.copy()
+    for _ in range(2):                                          # the soft edge of the letters
+        near[1:] |= near[:-1].copy()
+        near[:-1] |= near[1:].copy()
+        near[:, 1:] |= near[:, :-1].copy()
+        near[:, :-1] |= near[:, 1:].copy()
+    near[105:, 386:] = False
+    out = Image.new("RGBA", im.size, YELLOW)
+    out.putalpha(Image.fromarray((255 * amount * near).astype(np.uint8)))
+    return out.crop(out.getchannel("A").getbbox())
 
 
 def fuel(s, x, y, w, rows, colour, size):
@@ -140,7 +128,7 @@ def fuel(s, x, y, w, rows, colour, size):
         s.price(x + 0.36 * w, y + size * 1.75 * i, price, size)
 
 
-PRICES = [("95E", "1.159"), ("98E", "1.189"), ("D", "0.829")]
+PRICES = [("95", "1.159"), ("98", "1.189"), ("D", "0.829")]
 
 
 def abc_tall():
@@ -148,7 +136,7 @@ def abc_tall():
     for x in (0.2, 1.3):
         s.stroke([(x, 0), (x, 5.4)], (176, 112, 16), 0.012)
     s.box(0.22, 0.1, 1.28, 1.7, OLIVE)
-    abc_mark(s, 0.24, 0.24, 1.02)
+    s.logo("abc", 0.24, 0.22, 1.02)
     s.text(0.75, 1.92, "Deli", 0.26, GREEN, slant=0.2)
     s.box(0.2, 2.2, 1.3, 3.42, (32, 140, 62))
     fuel(s, 0.2, 2.3, 1.1, PRICES, WHITE, 0.22)
@@ -165,7 +153,7 @@ def abc_low():
     for y in (1.5, 2.9, 3.52):
         s.stroke([(0, y), (1.6, y)], (176, 112, 16), 0.012)
     s.box(0.26, 0.1, 1.34, 1.46, OLIVE)
-    abc_mark(s, 0.28, 0.13, 1.05)
+    s.logo("abc", 0.275, 0.13, 1.05)
     s.box(0.24, 1.98, 1.36, 2.86, (70, 186, 84))
     fuel(s, 0.24, 2.08, 1.12, [("95", "1.149"), ("D", "0.819")], WHITE, 0.22)
     s.box(0.24, 2.97, 1.36, 3.46, WHITE)
@@ -177,14 +165,14 @@ def abc_low():
 
 def abc_letters_sign():
     s = Sheet(2.4, 1.2, DARK)
-    abc_letters(s, 0.12, 0.1, 2.24, False)
+    s.logo(abc_word(), 0.1, 0.13, 2.2)
     return s.done()
 
 
 def abc_deli():
     s = Sheet(3.0, 0.6, YELLOW)
     s.box(0.0, 0.0, 1.35, 0.6, DARK)
-    abc_letters(s, 0.16, 0.05, 1.05, False)
+    s.logo(abc_word(), 0.1, 0.05, 1.15)
     s.text(2.15, 0.3, "Deli", 0.4, GREEN, slant=0.2)
     return s.done()
 
@@ -195,28 +183,30 @@ def abc_automat():
     return s.done()
 
 
-# The letters of Neste as strokes on a grid 1 wide and 1.2 high.
-NESTE = {"N": [[(0, 1.2), (0, 0), (0.75, 0), (1, 0.25), (1, 1.2)]], "E": [[(1, 0), (0, 0), (0, 1.2), (1, 1.2)], [(0, 0.6), (0.9, 0.6)]],
-         "S": [[(1, 0), (0, 0), (0, 0.6), (1, 0.6), (1, 1.2), (0, 1.2)]], "T": [[(0, 0), (1, 0)], [(0.5, 0), (0.5, 1.2)]],
-         "O": [[(0, 0), (1, 0), (1, 1.2), (0, 1.2), (0, 0), (0.1, 0)]], "I": [[(0.15, 0), (0.15, 1.2)]], "L": [[(0, 0), (0, 1.2), (0.85, 1.2)]]}
-
-
-def neste_words(s, x, y, width, colour, words="NESTE OIL"):
-    step = [0.7 if c == " " else 0.75 if c == "I" else 1.45 for c in words]
-    k, at = width / (sum(step) - 0.45), 0.0
-    for c, w in zip(words, step):
-        for q in NESTE.get(c, ()):
-            s.stroke([(x + (at + a) * k, y + b * k) for a, b in q], colour, 0.24 * k)
-        at += w
-
-
-def neste_tall():
-    s = Sheet(1.7, 7.4, NAVY)
-    for x in (0.03, 1.67):
-        s.stroke([(x, 0), (x, 7.4)], WHITE, 0.035)
-    neste_words(s, 0.24, 1.72, 1.22, WHITE)
-    s.box(0.3, 2.3, 1.4, 2.52, YELLOW)
-    s.text(0.85, 2.41, "24 h", 0.1, NAVY)
+def neste_tall(mirrored=False):
+    """The tall pylon. Its outline is the shape "neste_pylon" in petrol.py; seen from behind, the drop is the other way round."""
+    s, white = Sheet(1.7, 7.4, NAVY), (214, 218, 222)
+    arc = lambda x, y, r, a, b: [(x + r * np.cos(t), y + r * np.sin(t)) for t in np.radians(np.linspace(a, b, 40))]
+    s.shape([(0.04, 7.4), *arc(0.73, 0.73, 0.69, 180, 270), (1.42, 0.04), (1.42, 0.31), (1.66, 0.31), (1.66, 7.4)], white)
+    s.box(0.1, 0.95, 1.6, 7.4, NAVY)
+    big = [*arc(0.751, 0.74, 0.65, 0, 270), (1.373, 0.09)]      # both drops are circles with one square corner
+    small = [*arc(1.234, 0.72, 0.366, 0, 270), (1.6, 0.354)]
+    for q in (big, small):
+        s.shape(q, white, white, 0.12)
+    s.shape(small, NESTE_SKY)
+    s.shape(big, NESTE_GREEN)
+    lens = Image.new("L", s.im.size, 0), Image.new("L", s.im.size, 0)
+    for im, q in zip(lens, (big, small)):
+        ImageDraw.Draw(im).polygon(s.p(q), 255)
+    s.im.paste(white, (0, 0), Image.fromarray(np.minimum(*map(np.asarray, lens))))
+    if mirrored:
+        s.im = ImageOps.mirror(s.im)
+        s.d = ImageDraw.Draw(s.im)
+    s.stroke([(0.1, 1.44), (1.6, 1.44)], (12, 16, 70), 0.012)
+    s.logo("neste_oil", 0.17, 1.64, 1.36, WHITE)
+    s.stroke([(0.1, 2.0), (1.6, 2.0)], (12, 16, 70), 0.012)
+    s.box(0.3, 2.3, 1.4, 2.54, YELLOW)
+    s.text(0.85, 2.42, "24 h", 0.11, NAVY)
     s.box(0.6, 3.02, 1.1, 3.55, None, 0.08, WHITE, 0.07)
     s.box(0.68, 3.3, 1.02, 3.42, WHITE)
     for x in (0.66, 1.04):
@@ -227,29 +217,36 @@ def neste_tall():
 
 
 def neste_prices():
-    s = Sheet(1.5, 1.7, NAVY)
-    fuel(s, 0.12, 0.2, 1.3, [("95", "1.159"), ("98", "1.189"), ("D", "0.829")], WHITE, 0.26)
+    s = Sheet(1.4, 2.25, NAVY)
+    for i, (name, price) in enumerate((("95", "1.159"), ("98", "1.189"), ("D", "0.829"))):
+        s.text(0.16, 0.36 + 0.33 * i, name, 0.12, WHITE, anchor="lm")
+        s.price(0.55, 0.22 + 0.33 * i, price, 0.22, back=None, off=None)
+    s.stroke([(0, 1.4), (1.4, 1.4)], (14, 20, 90), 0.012)
     return s.done()
 
 
-def neste_way():
-    s = Sheet(1.7, 0.62, NAVY)
-    s.shape([(0.12, 0.31), (0.36, 0.12), (0.36, 0.5)], NESTE_GREEN)
-    neste_words(s, 0.48, 0.24, 1.05, WHITE)
+def neste_way(mirrored=False):
+    """The low sign at the driveway; its arrow points the same way on both sides."""
+    s = Sheet(1.5, 2.0, NAVY)
+    s.shape([(1.5 - x if mirrored else x, y) for x, y in ((0.09, 0.4), (0.31, 0.22), (0.31, 0.58))], NESTE_GREEN)
+    s.logo("neste_oil", 0.11 if mirrored else 0.39, 0.34, 1.0, WHITE)
     return s.done()
 
 
-def esso_oval(s, x, y, w):
-    s.disc(x, y, 0.5 * w, 0.39 * w, WHITE, ESSO_BLUE, 0.055 * w)
-    s.text(x - 0.21 * w, y - 0.015 * w, "E", 0.34 * w, ESSO_RED, 0.2 * w)
-    for i, c in enumerate("sso"):
-        s.text(x + (-0.045 + 0.135 * i) * w, y + 0.03 * w, c, 0.24 * w, ESSO_RED, 0.145 * w)
+def neste_wash():
+    s = Sheet(1.5, 2.7, (28, 66, 168))
+    s.text(0.12, 0.24, "QUICK", 0.13, NESTE_GREEN, 0.66, anchor="lm")
+    s.text(1.1, 0.24, "wash", 0.15, (244, 150, 40), 0.5, slant=0.2)
+    s.stroke([(0.14 + 0.06 * i, 0.4 - 0.05 * np.sin(np.pi * i / 20)) for i in range(21)], (244, 150, 40), 0.022)
+    for y in (0.62, 1.3, 1.95):
+        s.stroke([(0, y), (1.5, y)], (20, 48, 130), 0.01)
+    return s.done()
 
 
 def esso_tall():
     s = Sheet(1.7, 5.4, (150, 154, 158))
     s.box(0.04, 0.04, 1.66, 1.84, WHITE)
-    esso_oval(s, 0.85, 0.94, 1.42)
+    s.logo("esso", 0.11, 0.42, 1.48)
     s.box(0.04, 1.94, 1.66, 2.5, (244, 172, 40))
     s.text(0.85, 2.22, "Kahvio", 0.24, ESSO_RED, 1.1)
     s.box(0.04, 2.6, 1.66, 3.1, ESSO_RED, 0, WHITE, 0.03)
@@ -271,7 +268,7 @@ def esso_word():
 
 
 def esso_strip(left, right):
-    s = Sheet(8.0, 0.8, ESSO_BLUE)
+    s = Sheet(8.0, 0.8, ESSO_BLUE, 128)
     for word, x in ((left, 1.4), (right, 5.6)) if right == "TigerWash" else ((left, 2.4), (right, 6.4)):
         s.text(x, 0.4, word, 0.3 if word != "TigerWash" else 0.44, WHITE)
     rng = np.random.default_rng(4)
@@ -283,7 +280,9 @@ def esso_strip(left, right):
 SIGNS = {                                                   # width and height in metres
     "sign_abc_tall": (1.5, 5.4, abc_tall), "sign_abc_low": (1.6, 3.9, abc_low), "sign_abc_letters": (2.4, 1.2, abc_letters_sign),
     "sign_abc_deli": (3.0, 0.6, abc_deli), "sign_abc_automat": (1.6, 0.4, abc_automat),
-    "sign_neste_tall": (1.7, 7.4, neste_tall), "sign_neste_prices": (1.5, 1.7, neste_prices), "sign_neste_way": (1.7, 0.62, neste_way),
+    "sign_neste_tall": (1.7, 7.4, neste_tall), "sign_neste_tall_back": (1.7, 7.4, lambda: neste_tall(True)),
+    "sign_neste_prices": (1.4, 2.25, neste_prices), "sign_neste_wash": (1.5, 2.7, neste_wash),
+    "sign_neste_way": (1.5, 2.0, neste_way), "sign_neste_way_back": (1.5, 2.0, lambda: neste_way(True)),
     "sign_esso_tall": (1.7, 5.4, esso_tall), "sign_esso_word": (1.6, 0.6, esso_word),
     "sign_esso_service": (8.0, 0.8, lambda: esso_strip("Pikahuolto", "TigerWash")),
     "sign_esso_wash": (8.0, 0.8, lambda: esso_strip("TigerWash", "Huolto")),

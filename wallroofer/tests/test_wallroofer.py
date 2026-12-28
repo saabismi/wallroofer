@@ -1450,6 +1450,22 @@ def test_a_sign_shows_its_picture_the_right_way_round_on_both_sides():
     assert ways == {-1, 1}
 
 
+def test_a_sign_cut_to_an_outline():
+    mesh = extras_mesh([dict(kind="sign", at=[0, 0], bearing=180, material="sign_neste_tall", back="sign_neste_tall_back", shape="neste_pylon", depth=0.6),
+                        dict(kind="sign", at=[9, 0], bearing=180, material="sign_neste_way", shape="portal", round_top="trim_neste_blue", depth=0.2)])
+    faces = [(np.array([mesh.v[i] for i in f]), np.array(uv), m) for f, uv, m in zip(mesh.f, mesh.uv, mesh.m)]
+    area = lambda name: sum(0.5 * np.linalg.norm(np.cross(v[1] - v[0], v[2] - v[0])) for v, _, m in faces if m == name)
+    assert [area("sign_neste_tall"), area("sign_neste_tall_back")] == pytest.approx([1.7 * 7.4 - 0.24 * 0.27 - 0.73 ** 2 * (1 - np.pi / 4)] * 2, abs=0.01)
+    for v, uv, m in faces:                                      # the step is on the right in front, so the back's picture has it on the left
+        if m.startswith("sign_neste_tall"):
+            front = m == "sign_neste_tall"
+            assert np.allclose(uv[:, 0], 0.5 + (1 if front else -1) * v[:, 0] / 1.7) and np.allclose(v[:, 1], -0.3 if front else 0.3)
+            assert np.cross(v[1] - v[0], v[2] - v[0])[1] * (1 if front else -1) < 0
+    way = np.concatenate([v for v, _, _ in faces if v[0][0] > 5])
+    low = way[way[:, 2] < 0.01]
+    assert way[:, 2].max() == pytest.approx(2.0) and (abs(low[:, 0] - 9) > 0.6).all()      # it stands on two legs
+
+
 def test_concrete_canopy_steps_down_to_its_columns():
     item = dict(kind="concrete_canopy", outline=[[30, 0], [54, 0], [54, 14], [30, 14]], bearing=90, top=5.0, edge=0.2, roof="gravel_brown",
                 steps=[[2, 4.0], [4, 3.2]], ends=4, light="neon_blue", columns=dict(along=[-6, 0, 6], across=[-1.7, 1.7], radius=0.27))

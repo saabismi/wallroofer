@@ -191,7 +191,8 @@ def board(face, item, local, library, bottom=None, ground=0.0, outline=None):
 
     at, bearing (the way its front looks), material; width and height if not those of the material; bottom, the height of its
     lower edge; depth, sides (material of its edges), base ([how far it reaches out, height] of a concrete foot),
-    legs (how high it stands on two legs, and their material), one_sided. On the edge of a canopy: side (compass bearing) and along
+    legs (how high it stands on two legs, and their material), one_sided, back (material of the other side, if its picture differs),
+    shape (one of SHAPES: the sign is cut to that outline) and round_top (material of a round top edge, with a shape). On the edge of a canopy: side (compass bearing) and along
     (metres from the middle of that side) instead of at and bearing.
     """
     info = library.materials[item["material"]]
@@ -218,28 +219,61 @@ def board(face, item, local, library, bottom=None, ground=0.0, outline=None):
         out, high = item["base"]
         g.box(-W / 2 - out, W / 2 + out, -D / 2 - out, D / 2 + out, z - 0.6, z + high, "plinth_concrete")
         z += high
+    front = 1 if item.get("at") is None else -1
+    pictures = {front: item["material"], -front: item.get("back", item["material"])}
+    if item.get("shape"):
+        if front < 0:                                           # so that the outline runs from left to right in front
+            g, pictures = Block(face, at, -u), {1: pictures[-1], -1: pictures[1]}
+        shaped(face, g, SHAPES[item["shape"]](W, H), W, H, D, z, sides, pictures, item.get("round_top"))
+        return
     g.box(-W / 2, W / 2, -D / 2, D / 2, z, z + H, sides)
-    for s in (1 if item.get("at") is None else -1,) if item.get("one_sided") else (1, -1):
+    for s in (front,) if item.get("one_sided") else (1, -1):
         p, q = g.at(-s * W / 2, -s * (D / 2 + 0.012)), g.at(s * W / 2, -s * (D / 2 + 0.012))
-        face([(*p, z), (*q, z), (*q, z + H), (*p, z + H)], [(0, 0), (1, 0), (1, 1), (0, 1)], item["material"])
-    if item.get("ball"):                                        # the green ball of Neste Oil with its light blue shade
-        r, x, h = item["ball"]
+        face([(*p, z), (*q, z), (*q, z + H), (*p, z + H)], [(0, 0), (1, 0), (1, 1), (0, 1)], pictures[s])
+
+
+def arc(x, z, r, a, b, n=9):
+    return [(x + r * math.cos(t), z + r * math.sin(t)) for t in np.radians(np.linspace(a, b, n))]
+
+
+def neste_pylon(W, H):
+    """The outline of Neste Oil's tall pylon: round on the left, with a step down on the right."""
+    k = W / 1.7
+    r = 0.73 * k
+    return [(0, 0), (W, 0), (W, H - 0.27 * k), (1.46 * k, H - 0.27 * k), (1.46 * k, H), *arc(r, H - r, r, 90, 180, 17)]
+
+
+def portal(W, H, leg=0.06, board=0.42):
+    """A low board on two narrow legs that are one with it. The board takes this share of the height."""
+    x, top, r = leg * W, H * (1 - board), 0.09 * W
+    return [(0, 0), (x, 0), *arc(x + r, top - r, r, 180, 90), *arc(W - x - r, top - r, r, 90, 0), (W - x, 0), (W, 0), (W, H), (0, H)]
+
+
+# The outlines a sign can have besides a plain box: points from its left lower corner, counter-clockwise, for a width and height.
+SHAPES = {"neste_pylon": neste_pylon, "portal": portal, "low_portal": lambda W, H: portal(W, H, 0.09, 0.82)}
+
+
+def shaped(face, g, ring, W, H, D, z, sides, pictures, round_top=None):
+    """A sign cut to an outline, with its pictures on both sides. round_top: material of a top edge that is round from front to back."""
+    r = D / 2 if round_top else 0.0
+    ring = [(x - W / 2, min(h, H - r)) for x, h in ring]
+    for t in triangles(orient(shapely.Polygon(ring))):
         for s in (1, -1):
-            for R, X, out, mat in ((r, x, 0.1, "trim_neste_green"), (0.55 * r, x - 0.62 * r, 0.14, "trim_neste_sky"), (0.42 * r, x - 0.48 * r, 0.17, "trim_white")):
-                disc(face, g, s * X if s > 0 else -X, -s, D / 2 + out, z + h, R, mat, W / 2 if mat != "trim_neste_green" else None)
-
-
-def disc(face, g, x, way, out, z, r, mat, half=None):
-    """A thin round plate on one side of a sign, cut off at its edges if half its width is given."""
-    ring = [(x + r * math.cos(a), z + r * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 25)[:-1]]
-    if half is not None:
-        ring = [(min(max(q, -half), half), h) for q, h in ring]
-    if way > 0:                                                 # the other side is seen from the other way
-        ring = ring[::-1]
-    face([(*g.at(q, way * out), h) for q, h in ring], [(q, h) for q, h in ring], mat)
-    for (a, h), (b, k) in zip(ring, ring[1:] + ring[:1]):
-        face([(*g.at(a, way * (out - 0.1)), h), (*g.at(b, way * (out - 0.1)), k), (*g.at(b, way * out), k), (*g.at(a, way * out), h)][::-1],
-             [(0, 0), (0.2, 0), (0.2, 0.1), (0, 0.1)], mat)
+            q = t if s > 0 else t[::-1]                         # the other side is seen from the other way
+            face([(*g.at(x, -s * D / 2), z + h) for x, h in q], [(0.5 + s * x / W, h / H) for x, h in q], pictures[s])
+    for (x0, h0), (x1, h1) in zip(ring, ring[1:] + ring[:1]):
+        if round_top and min(h0, h1) >= H - r:
+            continue
+        L = math.dist((x0, h0), (x1, h1))
+        face([(*g.at(x0, -D / 2), z + h0), (*g.at(x0, D / 2), z + h0), (*g.at(x1, D / 2), z + h1), (*g.at(x1, -D / 2), z + h1)],
+             [(0, 0), (D, 0), (D, L), (0, L)], sides)
+    if round_top:
+        bow = arc(0, H - r, r, 180, 0, 9)
+        for (v0, h0), (v1, h1) in zip(bow, bow[1:]):
+            face([(*g.at(-W / 2, v0), z + h0), (*g.at(W / 2, v0), z + h0), (*g.at(W / 2, v1), z + h1), (*g.at(-W / 2, v1), z + h1)],
+                 [(0, 0), (W, 0), (W, 0.1), (0, 0.1)], round_top)
+        for x, q in ((W / 2, bow[::-1]), (-W / 2, bow)):
+            face([(*g.at(x, v), z + h) for v, h in q], q, sides)
 
 
 # Letters as strokes on a grid 1 wide and 1.2 high from their left lower corner, in the way of Neste's old and new names.
