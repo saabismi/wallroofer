@@ -7,7 +7,7 @@ import numpy as np
 import shapely
 from scipy.spatial import cKDTree
 
-from . import clean, heights, islands, land as mapped, marks, refine, second, shapes, spots, stairs
+from . import clean, edges, heights, islands, land as mapped, marks, refine, second, shapes, spots, stairs
 from .mesh import Mesh, Surface
 
 log = logging.getLogger("roader")
@@ -20,6 +20,7 @@ LIFT = 0.012            # metres that paint lies above the road, so that it neve
 WALL_SIDE = 0.6         # metres from the middle of a retaining wall, where the height of the ground is measured
 WIDER = 25.0            # metres around a bridge where it can reach over a lower road under a junction's corner
 BEARING = 1.5           # metres of such a deck beside the lower road
+MOUTH = 8.0             # metres from where a path meets a road, beyond the width of the path, within which the edge of the road is put in order
 TAPER = 2.0             # metres over which ground beside a raised sidewalk comes down again
 LOOSE = 150             # square metres of the largest piece of lane without a road in it
 
@@ -74,6 +75,7 @@ class Plan:
             self.fill(zone, kind, g)
         for k in [k for k in self.parts if k[:2] == ("main", "lane")]:      # rounded corners may have grown over an island
             self.parts[k] = shapes.polygons(self.parts[k].difference(self.islands))
+        self.mouths()
         self.soft_paths()
         self.lots = {}
         for g, facts in lots:
@@ -136,6 +138,52 @@ class Plan:
                 extra.setdefault(max(keys, key=lambda k: touch.get(k, -1)), []).append(p.buffer(0.001))
         for k, more in extra.items():
             self.parts[k] = shapes.polygons(shapely.union_all([self.parts[k], *more]))
+
+    def mouths(self):
+        """A path ends at the edge of the road. Where it crosses, the road goes on under it, also between two islands, and an island keeps its tip."""
+        cars, foot = {}, [k for k in self.parts if k[:2] == ("main", "foot")]
+        for c in self.roads.chains:
+            if c.kind == "car":
+                for k, n in c.knots:
+                    if c.zone[k] == 0:
+                        cars.setdefault(n, []).append(c.side[k])
+        lanes = shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[:2] == ("main", "lane")]))
+        road, across = shapely.union_all([lanes, self.islands]), []
+        shapely.prepare(road)
+        for c in self.roads.chains:
+            if c.kind != "foot":
+                continue
+            for k, n in c.knots:
+                if n not in cars or c.zone[k] != 0:
+                    continue
+                far = np.hypot(*(c.xy - c.xy[k]).T) > float(c.edges.outer[:, k].max()) + MOUTH
+                far |= (np.abs(c.side @ np.array(cars[n]).T) > 0.8).any(1) | (c.zone != 0)
+                far[k] = False
+                a, b = (np.flatnonzero(far[:k]).max(initial=-1) + 1, k + np.flatnonzero(far[k:]).min(initial=len(c) - k))
+                if b - a > 1:
+                    across += self.mouth(c, a, b, road)
+        across = shapes.polygons(shapely.union_all(across).difference(road))
+        if not across.is_empty:
+            self.fill("main", "lane", across)
+        tips, paths = [], shapely.union_all([self.parts[k] for k in foot])
+        for g in shapely.get_parts(self.islands):                  # a path through the middle of an island stays
+            left = [p for p in shapely.get_parts(shapes.polygons(g.difference(shapes.around(paths, g)))) if p.area > 1]
+            if len(left) < 2:
+                tips.append(g)
+        away = shapely.union_all([across, *tips])
+        for k in foot:
+            self.parts[k] = shapes.polygons(self.parts[k].difference(away))
+
+    @staticmethod
+    def mouth(c, a, b, road):
+        """The parts of a path between stations a and b that have the road on both sides. Their ends are straight lines from side to side."""
+        at = np.arange(a, b - 1 + 1e-6, 0.2)
+        every = lambda v: np.interp(at, np.arange(len(c)), v)
+        xy, side = np.column_stack([every(v) for v in c.xy.T]), np.column_stack([every(v) for v in c.side.T])
+        rim = [xy + side * (every(c.edges.shift) + sign * every(c.edges.outer[s]))[:, None] for s, sign in ((0, 1), (1, -1))]
+        left, right = (edges.runs(shapely.contains_xy(road, *(rim[s] + sign * 0.3 * side).T)) for s, sign in ((0, 1), (1, -1)))
+        out = [np.vstack((rim[0][i:j], rim[1][m:n][::-1])) for i, j in left for m, n in right if j - i > 2 and n - m > 2 and i < n and m < j]
+        return [shapely.make_valid(shapely.Polygon(p)) for p in out]
 
     def soft_paths(self):
         """A small curve where paths meet each other. A path meets a road at a sharp corner."""

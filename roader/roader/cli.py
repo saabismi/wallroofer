@@ -38,7 +38,7 @@ def parser():
     g.add_argument("--level", help="attribute for the level at crossings: -1 below, 0 ground, 1 above; default VERSUH")
     g.add_argument("--parking-source", help="map areas for parking; they say where to look, the photo gives the shape")
     g.add_argument("--polygon-source", help="building footprints, so that roofs are not taken for paved yards, and every house gets its driveway")
-    g.add_argument("--yard-source", help="yards drawn by hand, where the photo shows something newer or older; attribute surface: asphalt or gravel")
+    g.add_argument("--yard-source", help="yards drawn by hand, where the photo shows something newer or older; attribute surface: asphalt, gravel or none (nothing is paved there); a road that lies mostly inside gets the surface too")
     g.add_argument("--leave-source", action="append", help="sports fields, playgrounds, pools and gardens that landcoverer makes, so that they are not taken for parking or yards; can be repeated")
     g.add_argument("--no-yards", action="store_true", default=None, help="leave out driveways and yards")
     g.add_argument("--tree-source", help="point cloud with trees, so that a treetop over a road is not taken for grass")
@@ -227,7 +227,7 @@ def find_lots(s, photo, network, library, built, specs, crs, drawn=None, leave=N
     walls = shapes.polygons(shapely.union_all([paved, *([] if photo.roofs is None else [photo.roofs])]))
     kept = shapely.union_all([*([] if photo.strips is None else [photo.strips]), *([] if fast.is_empty else [beside])])
     lots = [(q, dict(facts)) for g, facts in lots for q in shapely.get_parts(shapes.calm(g, walls, kept)) if q.area > 8]
-    lots, network.bays = clean.everything(photo, lots, lanes, shapely.union_all([walls, *([] if fast.is_empty else [beside])]), only)
+    lots, network.bays = clean.everything(photo, lots, lanes, shapely.union_all([walls, *([] if fast.is_empty else [beside])]), only, network.dead_ends())
     if drawn is not None:                                         # a yard drawn by hand replaces what the photo shows there
         by_hand = shapely.union_all(shapely.force_2d(drawn.geometry.values))
         lots = [(g if g.disjoint(by_hand) else shapes.opened(shapes.polygons(g.difference(by_hand)), 1.5), facts) for g, facts in lots]
@@ -345,6 +345,9 @@ def run(s):
     network.fields()
     through = network.passages(buildings)
     drawn = gpd.read_file(s["yard_source"]).to_crs(crs) if s.get("yard_source") and not s.get("no_yards") else None
+    if drawn is not None:
+        network.drawn_surfaces(drawn)
+        photo.hard[photo.paint(shapely.union_all(shapely.force_2d(drawn.geometry.values[drawn["surface"] == "none"])))] = -1       # no asphalt, whatever the photo shows
     leave = left_alone(s, crs)
     grid = Grid(s, photo.bounds)
     try:

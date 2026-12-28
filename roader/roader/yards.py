@@ -167,7 +167,7 @@ def apart(g):
 def find(photo, houses, plan, built, drawn=None, leave=None, highways=None):
     """Yards as (polygon, facts): paved ground beside houses that a street or a driveway reaches, and the driveways themselves.
 
-    `drawn`: yards drawn by hand, a table with an attribute `surface`; they win over what the photo shows.
+    `drawn`: yards drawn by hand, a table with an attribute `surface`; they win over what the photo shows. With the surface none, nothing is paved there.
     The drawn ones may have an attribute `under`: the height in metres of an opening in a building, through which the ground goes on.
     `leave`: places that stay free, such as sports fields and pools.
     `highways`: roads that no driveway joins or crosses.
@@ -202,9 +202,9 @@ def find(photo, houses, plan, built, drawn=None, leave=None, highways=None):
     thin = whole.difference(shapes.opened(whole, 1.2).buffer(0.05)).intersection(shapely.union_all([streets, foot]).buffer(2.5))
     whole = shapes.opened(shapes.polygons(whole.difference(thin)), 0.8)                     # no strips along streets and paths
     shapely.prepare(drives)
-    ways = shapely.union_all([streets, foot, *(g for g, _ in by_hand)]).buffer(0.3)
+    ways = shapely.union_all([streets, foot, *(g for g, surface in by_hand if surface != "none")]).buffer(0.3)
     shapely.prepare(ways)
-    out = [(g, dict(mapped=0.0, visible=1.0, yard="drawn", drawn=surface)) for g, surface in by_hand if not g.is_empty]
+    out = [(g, dict(mapped=0.0, visible=1.0, yard="drawn", drawn=surface)) for g, surface in by_hand if not g.is_empty and surface != "none"]
     passage = drives.buffer(0.6).difference(shapely.union_all(houses)).intersection(shapely.union_all([taken, roofs.buffer(0.7)]))      # a tight place between two houses
     whole = shapes.polygons(shapely.union_all([whole, shapes.polygons(passage.difference(taken))]))
     walls = shapes.polygons(shapely.union_all([taken, roofs]))

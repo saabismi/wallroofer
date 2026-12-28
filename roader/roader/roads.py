@@ -300,6 +300,18 @@ class Roads:
                     for i in same:
                         self.surface[i] = ("asphalt" if paved > 0 else "gravel", 0.5, "the paths it joins", None)
 
+    def drawn_surfaces(self, drawn):
+        """A road that lies mostly inside a yard drawn by hand has the surface of the yard, unless its own file says otherwise."""
+        tree = shapely.STRtree(self.lines)
+        for g, surface in zip(shapely.force_2d(drawn.geometry.values), drawn["surface"]):
+            for i in tree.query(g, predicate="intersects") if surface in ("asphalt", "gravel") else ():
+                if self.lines[i].intersection(g).length > 0.6 * self.lines[i].length and "surface" not in self.styles[i]["changed"]:
+                    self.surface[i] = (surface, 0.95, "drawn by hand", None)
+
+    def dead_ends(self):
+        """Points where a car road ends without meeting another one."""
+        return [shapely.Point(c.xy[k]) for c in self.chains if c.kind == "car" for k, n in ((0, c.ends[0]), (-1, c.ends[1])) if self.ends[n] == 1]
+
     def one_piece(self):
         """Numbers of the lines that were cut out of one map line, and of the found paths that hang together."""
         groups = {}
