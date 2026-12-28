@@ -124,7 +124,7 @@ roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>
 | `polygon-source` (footprints) | recommended | Roofs are not taken for paved yards, houses get driveways and yards, and roads that run inside a building get an opening |
 | `detail-source` | recommended | A sharp photo, with pixels of 0.3 m or less, for zebra crossings, lane markings and the lines between parking spots. A file, a folder with the map sheets (.tif) of one photo, or a list of these, best first. Default: the orthophoto, if it is sharp enough. Without a sharp photo only traffic islands are made |
 | `shade-source` | optional | A list of orthophotos of other years, whose shadows fall elsewhere. They are used only to see what lies in the shade of the main photo, beside parking areas and yards |
-| `yard-source` | optional | [Yards drawn by hand](#yards-drawn-by-hand), each with the surface asphalt, gravel or none. They win over the photo |
+| `yard-source` | optional | [Yards drawn by hand](#yards-drawn-by-hand), each with the surface asphalt, gravel or none. They win over the photo. Asphalt and gravel yards also need `polygon-source` |
 | `leave-source` | optional | A list of landcoverer's features files. Their surfaces, playgrounds, pools, allotments and flower beds are not taken for parking areas or yards |
 | `sea-source` (MTK meri) | optional | The ground under the sea is flat, 1.5 m below zero, with a 4 m bank along the shore. Tiles on open sea are made too |
 | `map-source` (MTK virtavesikapea, luiska, jyrkanne) | optional | Ditches, streams, embankments and cliffs. The ground is shaped to them, and a ditch goes into a pipe under roads, yards and buildings. One file or a list |
@@ -696,7 +696,7 @@ Any other key of a style works too, for example `kerb.surface` or `bridge.column
 
 ### Yards drawn by hand
 
-Where the photo shows something newer or older than what you want, draw the yard yourself. [tapiola_otaniemi_keilaniemi_yards.geojson](../roader/examples/tapiola_otaniemi_keilaniemi_yards.geojson) is an example that you can open in QGIS. Name your file as `yard-source` in the config file. A yard may overlap roads and buildings, because roader cuts those out. A road or path with more than 60 % of its length inside the yard gets the yard's surface too, unless [its own file](#one-road-or-parking-area) sets another.
+Where the photo shows something newer or older than what you want, draw the yard yourself. [tapiola_otaniemi_keilaniemi_yards.geojson](../roader/examples/tapiola_otaniemi_keilaniemi_yards.geojson) is an example that you can open in QGIS. Name your file as `yard-source` in the config file. Asphalt and gravel yards are made only when `polygon-source` is given too. Without it, their places are left unpaved. Yards with the surface `none` work without it. A yard may overlap roads and buildings, because roader cuts those out. A road or path with more than 60 % of its length inside the yard gets the yard's surface too, unless [its own file](#one-road-or-parking-area) sets another.
 
 | Attribute | Meaning |
 |---|---|
