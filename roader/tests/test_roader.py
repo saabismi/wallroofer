@@ -11,7 +11,7 @@ import rasterio
 import shapely
 from scipy.spatial import cKDTree
 
-from roader import clean, cli, gltf, islands, land, marks, network, paths, photo, refine, roads, second, shapes, spots, stairs, yards
+from roader import clean, cli, gltf, islands, land, marks, network, paths, photo, refine, roads, second, shapes, spots, stairs, tiles, yards
 from roader.mesh import Mesh
 
 SIZE, X0, Y0 = 300, 1000.0, 2000.0
@@ -290,6 +290,13 @@ def test_parking_spots_leave_room_to_drive():
     assert taken.area == pytest.approx(sum(s[2].area for row in found.rows for s in row), rel=0.01)     # no spot on another
 
 
+def test_lines_of_parking_spots_stay_off_the_islands():
+    strip = shapely.Polygon([(12, 16), (48, 17.2), (48, 18.4), (12, 17.4)])                # a little aslant, as in the photo
+    lot = shapely.box(0, 0, 60, 34).difference(strip)
+    rows = tiles.Plan.spots(lot, shapely.Polygon(), shapely.box(-6, 14, 0, 20), None)
+    assert sum(map(len, rows)) > 40 and not shapely.union_all([p for row in rows for p in row]).intersects(strip)
+
+
 def test_no_parking_spots_in_a_passage():
     lot = shapely.union_all([shapely.box(0, 0, 40, 18), shapely.box(40, 4, 60, 13), shapely.box(60, 0, 100, 18)])
     assert not spots_of(lot, (0, 9))[1].intersects(shapely.box(42, 0, 58, 18))
@@ -304,6 +311,19 @@ def test_a_lot_gets_a_clean_shape(tmp_path):
     assert new.symmetric_difference(real).area < 0.05 * real.area
     assert len(shapely.get_coordinates(shapely.Polygon(shapely.get_parts(new)[0].exterior).simplify(0.3))) < 20
     assert not new.contains(shapely.Point(40, 40))                                        # the strip of grass is still there
+
+
+def test_a_bus_stop_belongs_to_the_road():
+    street, lot = shapely.box(0, 0, 100, 8), shapely.union_all([shapely.box(10, 11, 90, 40), shapely.box(30, 8, 45, 11)])
+    found = clean.bay(lot, street)
+    assert found.intersection(shapely.box(30, 8, 45, 11)).area > 0.95 * 45 and found.area < 60
+    assert clean.bay(shapely.union_all([shapely.box(10, 11, 90, 40), shapely.box(30, 8, 36, 11)]), street).is_empty      # a way in stays
+
+
+def test_a_strip_open_at_one_end_is_no_notch():
+    lot = shapely.box(0, 0, 60, 34).difference(shapely.box(-1, 16, 45, 18.5))
+    assert clean.closed(lot, shapely.Polygon()).area > 0.98 * 60 * 34
+    assert clean.closed(shapely.box(0, 0, 60, 34).difference(shapely.box(-1, 10, 20, 24)), shapely.Polygon()).area < 60 * 34 - 200
 
 
 def test_yards_have_no_spikes_but_keep_their_driveway():

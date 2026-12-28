@@ -227,7 +227,7 @@ def find_lots(s, photo, network, library, built, specs, crs, drawn=None, leave=N
     walls = shapes.polygons(shapely.union_all([paved, *([] if photo.roofs is None else [photo.roofs])]))
     kept = shapely.union_all([*([] if photo.strips is None else [photo.strips]), *([] if fast.is_empty else [beside])])
     lots = [(q, dict(facts)) for g, facts in lots for q in shapely.get_parts(shapes.calm(g, walls, kept)) if q.area > 8]
-    lots = clean.everything(photo, lots, lanes, shapely.union_all([walls, *([] if fast.is_empty else [beside])]), only)
+    lots, network.bays = clean.everything(photo, lots, lanes, shapely.union_all([walls, *([] if fast.is_empty else [beside])]), only)
     if drawn is not None:                                         # a yard drawn by hand replaces what the photo shows there
         by_hand = shapely.union_all(shapely.force_2d(drawn.geometry.values))
         lots = [(g if g.disjoint(by_hand) else shapes.opened(shapes.polygons(g.difference(by_hand)), 1.5), facts) for g, facts in lots]

@@ -154,7 +154,8 @@ class Plan:
             if g.area > spots.LEAST:
                 touch = shapes.polygons(g.buffer(0.6).intersection(shapes.around(lanes, g.buffer(2)).buffer(0.6)))
                 found = spots.lay_out(g, [p.representative_point().coords[0] for p in shapely.get_parts(touch) if p.area > 3], look)
-                out += found.lines() if found else []
+                room = g.buffer(-0.1)                              # paint never reaches a kerb or the grass
+                out += [[p for p in shapely.get_parts(shapes.polygons(shapely.union_all(row).intersection(room))) if p.area > 0.1] for row in found.lines()] if found else []
         return out
 
     def widen(self):
@@ -250,6 +251,9 @@ class Plan:
         for k, more in joined.items():
             if more:
                 self.parts[k] = shapes.polygons(shapely.union_all([self.parts[k], *more]).difference(self.islands))
+        for p in shapely.get_parts(roads.bays):                    # bus stops and lay-bys that looked like a part of a lot
+            k = min(mains, key=lambda k: self.parts[k].distance(p))
+            self.parts[k] = shapes.polygons(self.parts[k].union(p.buffer(0.02)).difference(self.islands))
         # what no road runs through any more is not a lane: it belongs to the lot beside it
         cars = shapely.STRtree([shapely.LineString(c.xy) for c in roads.chains if c.kind == "car" and len(c.xy) > 1])
         for k in mains:
