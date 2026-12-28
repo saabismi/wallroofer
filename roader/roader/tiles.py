@@ -90,7 +90,7 @@ class Plan:
         self.lots = {}
         for g, facts in lots:
             self.lots.setdefault(facts["surface"][0], []).append(g)
-        self.lots = {k: union(v) for k, v in self.lots.items()}
+        self.lots = {k: clean.without_crumbs(union(v)) for k, v in self.lots.items()}
         self.zone = lambda z, *kinds: shapes.polygons(shapely.union_all([g for k, g in self.parts.items() if k[0] == z and k[1] in kinds] + list(
             self.lots.values() if "lot" in kinds else ())))
         self.bridges = [self.bridge(b) for b in roads.bridges]
@@ -144,7 +144,7 @@ class Plan:
         """Yards and driveways, which are found last because they lead to everything else."""
         for surface in {facts["surface"][0] for _, facts in lots}:
             more = [g for g, facts in lots if facts["surface"][0] == surface]
-            self.lots[surface] = shapes.polygons(shapely.union_all([self.lots.get(surface, shapely.Polygon()), *more]))
+            self.lots[surface] = clean.without_crumbs(shapes.polygons(shapely.union_all([self.lots.get(surface, shapely.Polygon()), *more])))
 
     @staticmethod
     def spots(lot, taken, lanes, look):

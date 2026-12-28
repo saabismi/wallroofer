@@ -24,6 +24,7 @@ STRIP = (1.2, 4.5)      # metres; width of a strip of grass or a hedge
 LONG = 9.0              # metres of the shortest strip
 ISLE = 12.0             # square metres of the smallest island that is no strip
 LEAD = 22.0             # metres of the longest way to a road that is looked for
+CRUMB = 5.0             # square metres of a hole that is no island
 REACH = 15.0            # metres that a strip goes on up to an island in its line
 PALE = 0.15             # what the ground of a lot must be worth on average; gravel is worth less and keeps the shape that was found
 GAP = 9.0               # metres of a gap in a strip
@@ -402,6 +403,11 @@ def lot(photo, g, apart):
     return shapes.polygons(shapely.union_all([clean, *shapely.buffer(arms, 0.4)]).difference(apart))
 
 
+def without_crumbs(g):
+    """Without holes too small for an island."""
+    return shapely.union_all([shapely.Polygon(p.exterior, [r for r in p.interiors if shapely.Polygon(r).area > CRUMB]) for p in shapely.get_parts(g)])
+
+
 def everything(photo, found, lanes, apart, only=None):
     """Clean shapes for all detected lots, (area, facts), and their missing ways to a road. `only`: where they are needed."""
     before = [g for g, _ in found]
@@ -413,7 +419,7 @@ def everything(photo, found, lanes, apart, only=None):
         near = shapes.around(apart, g.buffer(LEAD + MARGIN))
         others = [before[m] for m in tree.query(g, predicate="dwithin", distance=LEAD + MARGIN) if m != n]
         beside = shapely.union_all([near, *others])
-        new = lot(photo, g, beside)
+        new = without_crumbs(lot(photo, g, beside))
         if g.area < LEAST or new.is_empty:
             return new
         more = ways(photo, new, lanes, beside)
