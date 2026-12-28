@@ -124,7 +124,7 @@ roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>
 | `polygon-source` (footprints) | recommended | Roofs are not taken for paved yards, houses get driveways and yards, and roads that run inside a building get an opening |
 | `detail-source` | recommended | A sharp photo, with pixels of 0.3 m or less, for zebra crossings, lane markings and the lines between parking spots. A file, a folder with the map sheets (.tif) of one photo, or a list of these, best first. Default: the orthophoto, if it is sharp enough. Without a sharp photo only traffic islands are made |
 | `shade-source` | optional | A list of orthophotos of other years, whose shadows fall elsewhere. They are used only to see what lies in the shade of the main photo, beside parking areas and yards |
-| `yard-source` | optional | [Yards drawn by hand](#yards-drawn-by-hand). They win over the photo |
+| `yard-source` | optional | [Yards drawn by hand](#yards-drawn-by-hand), each with the surface asphalt, gravel or none. They win over the photo |
 | `leave-source` | optional | A list of landcoverer's features files. Their surfaces, playgrounds, pools, allotments and flower beds are not taken for parking areas or yards |
 | `sea-source` (MTK meri) | optional | The ground under the sea is flat, 1.5 m below zero, with a 4 m bank along the shore. Tiles on open sea are made too |
 | `map-source` (MTK virtavesikapea, luiska, jyrkanne) | optional | Ditches, streams, embankments and cliffs. The ground is shaped to them, and a ditch goes into a pipe under roads, yards and buildings. One file or a list |
@@ -288,7 +288,7 @@ polygon-source = "my_area/footprints.gpkg"          # so that roofs are not take
 
 # detail-source = "my_area/orthophoto_sharp"        # crossings, lane markings, parking spots; a file, a folder of map sheets, or a list
 # shade-source = ["my_area/orthophoto_2009.tif"]    # photos of other years, to see what lies in the shade
-# yard-source = "my_area/yards.geojson"             # yards drawn by hand; see "Yards drawn by hand"
+# yard-source = "my_area/yards.geojson"             # yards drawn by hand: asphalt, gravel or none; see "Yards drawn by hand"
 # leave-source = ["my_area/features.geojson"]       # the same files as features in landcoverer.toml
 # no-yards = true                                   # leave out driveways and yards
 # no-new-paths = true                               # leave out paths that only the photo shows
@@ -696,11 +696,11 @@ Any other key of a style works too, for example `kerb.surface` or `bridge.column
 
 ### Yards drawn by hand
 
-Where the photo shows something newer or older than what you want, draw the yard yourself. [tapiola_otaniemi_keilaniemi_yards.geojson](../roader/examples/tapiola_otaniemi_keilaniemi_yards.geojson) is an example that you can open in QGIS. Name your file as `yard-source` in the config file. A yard may overlap roads and buildings, because roader cuts those out.
+Where the photo shows something newer or older than what you want, draw the yard yourself. [tapiola_otaniemi_keilaniemi_yards.geojson](../roader/examples/tapiola_otaniemi_keilaniemi_yards.geojson) is an example that you can open in QGIS. Name your file as `yard-source` in the config file. A yard may overlap roads and buildings, because roader cuts those out. A road or path with more than 60 % of its length inside the yard gets the yard's surface too, unless [its own file](#one-road-or-parking-area) sets another.
 
 | Attribute | Meaning |
 |---|---|
-| `surface` | `asphalt` or `gravel` |
+| `surface` | Required for every yard: `asphalt`, `gravel` or `none`. With `none`, no parking area, yard or driveway is made there, whatever the photo shows. Roads and paths stay |
 | `under` | Optional: height in metres of an opening in a building. The surface then continues through the building |
 | `name` | Optional |
 
