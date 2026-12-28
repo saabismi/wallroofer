@@ -125,7 +125,14 @@ class Tiles:
             ground = self.from_base(box)
         made = Mesh(self.library, self.grid.origin)
         self.features.build(made, box, ground, height, self.set["water_level"])
+        inside = lambda p: box.contains(shapely.Point(p[:2]))
         water = Mesh(self.library, self.grid.origin)
+        for c in self.features.cliffs:
+            if c.area.intersects(box):
+                c.build(made, inside)
+        for d in self.features.ditches:
+            if d.area.intersects(box):
+                d.water(water, inside, self.set["water_level"], height)
         for area, level in self.waters:
             t, _ = triangles_of(np.array([area.intersection(box)]))
             if len(t):

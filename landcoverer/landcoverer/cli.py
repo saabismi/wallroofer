@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import shapely
 
-from . import __version__, qgis, sources
+from . import __version__, mapped, qgis, sources
 from .features import Features
 from .grid import Grid, Raster
 from .library import Library
@@ -22,7 +22,7 @@ log = logging.getLogger("landcoverer")
 USAGE = "landcoverer [options] -c <config-file> <output-directory>"
 FILES = ("pointcloud", "orthophoto", "infrared", "autumn", "building_source", "sea_source", "stairs_source", "terrain_tiles", "scans", "viewer_species", "manifest", "library")
 DEFAULTS = dict(grnd_class=2, veg_class=[3, 4, 5], low_class=[1], plants="instanced", format="gltf", water_level=0.5, forest_density=1.0, undergrowth=1.0, reeds=1.0, meadow=1.0,
-                viewer_path="res://tiles/species/", autumn_sun=[164, 12.5])
+                viewer_path="res://tiles/species/", autumn_sun=[164, 12.5], leave_out=[])
 NEEDED = ("pointcloud", "orthophoto", "terrain_tiles", "manifest", "map_origin", "output_directory")
 
 
@@ -38,7 +38,8 @@ def parser():
     g.add_argument("--autumn", help="colour photo map from late autumn, without leaves; tells evergreens, reeds and uncut grass apart")
     g.add_argument("--autumn-sun", nargs=2, type=float, metavar=("AZIMUTH", "HEIGHT"), help="where the sun was in the autumn photo, degrees; default 164 12.5")
     g.add_argument("--building-source", help="building footprints")
-    g.add_argument("--map-source", nargs="+", help="MTK files: parks, meadows, rock, fields")
+    g.add_argument("--map-source", nargs="+", help="Maastotietokanta files: rock, marsh, meadows, forest types, fences, pools, barriers on paths, power lines")
+    g.add_argument("--leave-out", nargs="+", metavar="THING", help=f"things that are not taken from the map: {', '.join(mapped.THINGS)}")
     g.add_argument("--sea-source", help="the sea as areas")
     g.add_argument("--stairs-source", help="list of outdoor stairs and retaining walls, the same file as in roader; nothing grows on them")
     g.add_argument("--terrain-tiles", help="roader's tiles folder; plants stand on its ground")
@@ -79,6 +80,9 @@ def settings(argv, check=None):
             p.error(f"no {key.replace('_', '-')} given")
     s["map_source"] = [s["map_source"]] if isinstance(s.get("map_source"), str) else s.get("map_source") or []
     s["features"] = [s["features"]] if isinstance(s.get("features"), str) else s.get("features") or []
+    s["leave_out"] = [s["leave_out"]] if isinstance(s["leave_out"], str) else s["leave_out"]
+    if set(s["leave_out"]) - set(mapped.THINGS):
+        p.error(f"leave-out must be some of {', '.join(mapped.THINGS)}")
     for key, path in [(k, s[k]) for k in FILES if s.get(k)] + [(k, v) for k in ("map_source", "features") for v in s[k]]:
         if (check is None or key in check) and not Path(path).exists():
             p.error(f"{key.replace('_', '-')}: {path} does not exist")
@@ -112,7 +116,6 @@ def run(s):
     if not len(soil):
         sys.exit("landcoverer: the point cloud has no ground points in the photo's area; check --grnd-class")
     base = sources.Ground(soil, raster)
-    features.level(base)
     log.info("%d points read %s", len(points), clock())
     photo = sources.photo(s["orthophoto"], raster)
     infrared = sources.photo(s["infrared"], raster) if s.get("infrared") else (np.zeros((3, *raster.shape), "f4"), np.zeros(raster.shape, bool))
@@ -121,13 +124,17 @@ def run(s):
     autumn = sources.photo(s["autumn"], raster) if s.get("autumn") else None
     terrain = sources.Terrain(s["terrain_tiles"], grid)
     buildings = sources.shapes(s.get("building_source"), raster.bounds)
-    maps = sources.terrain_map(s["map_source"], raster.bounds)
+    maps = sources.terrain_map(s["map_source"], raster.bounds) | sources.map_things(s["map_source"], raster.bounds)
+    features.ditches, features.cliffs = mapped.read_land(s["terrain_tiles"])
+    maps["ditch"] = [d.bed for d in features.ditches]
     sea = sources.shapes(s.get("sea_source"), raster.bounds)
     log.info("photos and maps read %s", clock())
 
     paved = terrain.paved(raster) | raster.paint(sources.stairs(s.get("stairs_source"), raster.bounds))
     survey = Survey(raster.bounds, points, photo, infrared, buildings, paved, maps, sea, base, s["veg_class"], s["low_class"], autumn, s["autumn_sun"])
     del points
+    features.all += mapped.Finder(maps, survey, features.all).all(s["leave_out"])
+    features.level(base)
     areas = Areas(survey, out / "areas")
     planter = Planter(survey, areas, features, s["water_level"], s)
     plants = planter.all()

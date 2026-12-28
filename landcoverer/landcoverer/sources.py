@@ -6,6 +6,7 @@ from pathlib import Path
 import geopandas as gpd
 import laspy
 import numpy as np
+import pandas as pd
 import pyogrio
 import rasterio
 import shapely
@@ -18,6 +19,10 @@ log = logging.getLogger("landcoverer")
 # MTK's class numbers. Older files have them in LUOKKA, newer ones in kohdeluokka.
 MTK = dict(field=(32611, 32612), meadow=(32800,), park=(32900,), sports=(33100,), rock=(34100,), sand=(34300,), mire=(35300, 35400, 35411, 35412, 35421, 35422),
            lake=(36200,), wide_stream=(36313,))
+# lines, points and small areas: {kind: (class numbers, type of shape)}
+MTK_THINGS = dict(fence=((44211,), "LineString"), pool=((44300,), "Polygon"), path_barrier=((12200,), "Point"), power_line=((22312,), "LineString"),
+                  high_voltage=((22311,), "LineString"), pylon=((22392,), "Point"), conifers=((32710,), "Point"), deciduous=((32713,), "Point"),
+                  main_road=((12111, 12112), "LineString"), regional_road=((12121, 12122), "LineString"), path=((12141, 12312, 12313, 12314, 12316), "LineString"))
 MTK_LAYERS = dict(field="maatalousmaa", meadow="niitty", park="puisto", sports="urheilujavirkistysalue", rock="kallioalue", sand="hietikko", mire="suo",
                   lake="jarvi", wide_stream="virtavesialue")
 
@@ -112,6 +117,27 @@ def terrain_map(paths, bounds):
                 here = np.isin(classes, numbers) if attribute else np.full(len(g), k == named)
                 out[k] += [p for p in shapely.make_valid(shapely.force_2d(g.geometry.values[here])) if p.geom_type in ("Polygon", "MultiPolygon")]
     log.info("map: %s", ", ".join(f"{len(v)} {k}" for k, v in out.items() if v) or "nothing")
+    return out
+
+
+def map_things(paths, bounds):
+    """{kind: shapes} of what Maastotietokanta draws as lines, points and small areas. Nothing that is underground."""
+    out = {k: [] for k in MTK_THINGS}
+    wanted = ",".join(str(c) for numbers, _ in MTK_THINGS.values() for c in numbers)
+    for path in paths:
+        for layer, kind in pyogrio.list_layers(path):
+            fields = {str(f).lower(): str(f) for f in pyogrio.read_info(path, layer=layer)["fields"]} if kind and layer != "layer_styles" else {}
+            attribute = fields.get("luokka") or fields.get("kohdeluokka")
+            if attribute is None:
+                continue
+            g = gpd.read_file(path, layer=layer, bbox=tuple(bounds), where=f'"{attribute}" IN ({wanted})')
+            level = fields.get("versuh") or fields.get("vertikaalisuhde")
+            if level and len(g):
+                g = g[~(pd.to_numeric(g[level], errors="coerce") < 0)]
+            for shape, c in zip(shapely.force_2d(g.geometry.values), g[attribute].astype(int) if len(g) else ()):
+                for k, (numbers, form) in MTK_THINGS.items():
+                    if c in numbers:
+                        out[k] += [p for p in shapely.get_parts(shape) if p.geom_type == form]
     return out
 
 

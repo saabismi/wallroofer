@@ -83,6 +83,11 @@ def main():
     im = blend((74, 70, 48), (98, 92, 62), 0.5 + 0.3 * noise(16, 1, 12)) + grain(17, 5)
     im = strokes(im, 650, [(160, 146, 100), (134, 122, 80), (112, 104, 66)], 16, 1, 18)
     save("reed_bed", strokes(im, 420, [(90, 108, 48), (112, 124, 60)], 6, 1, 19))
+    # marsh: wet moss in olive and rust, tufts of sedge, and dark water between them
+    im = blend((74, 78, 40), (116, 104, 56), 0.5 + 0.32 * noise(41, 1, 9)) + grain(42, 6)
+    im = blend(im, (112, 66, 44), 0.35 * np.clip(noise(43, 5, 24) - 0.6, 0, 1))
+    im = strokes(im, 900, [(146, 138, 84), (104, 112, 54), (84, 90, 44), (164, 150, 98)], 8, 1, 44, 0.3)
+    save("marsh", blend(im, (58, 56, 40), np.clip(0.8 * (noise(45, 6, 24, 0.6) - 1.0), 0, 0.6)))
     # bare garden soil
     save("soil", dots(blend((78, 62, 46), (106, 86, 64), 0.5 + 0.3 * noise(20, 2, 40, 0.7)) + grain(21, 7), 60, [(128, 112, 92), (60, 48, 36)], 22))
     # water of a shallow bay, 8 m: olive grey with soft ripples
@@ -101,6 +106,15 @@ def main():
     rng = np.random.default_rng(36)
     im = np.array((138, 124, 104)) * rng.uniform(0.85, 1.12, 16)[row][:, None, None] + noise(37, 1, 60, 0.6, (0.12, 1))[..., None] * 8
     save("planks", np.where((np.arange(N) % 8 == 0)[:, None, None], 52, im))
+    # grey, weathered pine, 2 m, grain upwards, with knots; for boards, posts and poles
+    big = 256
+    v = 0.5 + 0.17 * noise(46, 1, 120, 0.7, (1, 12), big) + 0.12 * noise(47, 1, 60, 0.8, (1, 40), big)
+    rng, (y, x) = np.random.default_rng(48), np.mgrid[:big, :big]
+    for _ in range(40):
+        r = np.hypot(((x - rng.integers(big) + big // 2) % big - big // 2) / 1.3, ((y - rng.integers(big) + big // 2) % big - big // 2) / 2.0)
+        v -= 0.4 * np.exp(-r**2)
+    save("wood_weathered", blend((76, 69, 58), (152, 142, 124), v))
+    save("galvanised", blend((158, 163, 166), (196, 200, 202), 0.5 + 0.3 * noise(49, 1, 40)))
     # wire fence, 1 m, see-through
     a = np.zeros((N, N))
     y, x = np.mgrid[:N, :N]

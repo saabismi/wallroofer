@@ -4,7 +4,7 @@
 [input]
 polygon-source = "previews/2026-12-25_larger_area/footprints_2004.gpkg"
 use-source = "previews/2026-12-25_larger_area/use_2004.gpkg"        # MTK 2009 in Otaniemi, MTK 2005 elsewhere
-road-source = "previews/2026-12-25_larger_area/mtk_roads.gpkg"
+road-source = "testdata/mtk_2007/roads_2007.gpkg"
 stairs-source = "roader/examples/larger_area_stairs.geojson"        # the same file as in roader; stairs that touch a building
 door-source = "previews/2026-12-25_larger_area/doors.gpkg"          # from wallroofer/tools/door_spots.py
 scans = "../Godot_projects/tapio-ota-viewer/tiles/models.json" # buildings inside these scans go into files the viewer can hide

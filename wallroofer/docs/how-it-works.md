@@ -113,13 +113,15 @@ roader makes roads, sidewalks, kerbs, parking areas, bridges and the terrain. Th
 
 9. **Stairs.** The list of outdoor stairs gives the position, the width and the heights of the bottom and the top. roader makes the steps, landings, retaining walls and handrails of the stairs on paths. Where the top would end in the air, there is a platform to the nearest wall or level ground, wallroofer puts a door where stairs or a platform meet a wall, and missing steps are added at the foot. The ground is shaped to all stairs of the list, also to those that wallroofer draws beside buildings, and a footpath that runs up stairs follows them. At a retaining wall the ground steps inside the wall.
 
-10. **Write the tiles.** The photo is studied for the whole area on every run, so a road looks the same on both sides of a tile border.
+10. **Ditches, embankments and cliffs.** The map says where they are, the point cloud how high and exactly where. A ditch is moved to the lowest ground within 3 m of its line and falls in one direction. Where a road, a yard or a building covers it, it is in a concrete pipe with open ends. An embankment gets a sharp foot and a sharp edge, and a cliff an almost upright face.
+
+11. **Write the tiles.** The photo is studied for the whole area on every run, so a road looks the same on both sides of a tile border.
 
 ### What roader measures and guesses
 
 | Comes from data | Assumed |
 |---|---|
-| Where roads run, visible edges, heights where there are ground points, visible sidewalks and grass islands, asphalt or gravel | Hidden edges, height and width of kerbs, the structure of bridges |
+| Where roads run, visible edges, heights where there are ground points, visible sidewalks and grass islands, asphalt or gravel, places of ditches, embankments and cliffs | Widths and pipes of ditches, hidden edges, height and width of kerbs, the structure of bridges |
 
 `roads_report.gpkg` gives the source and a confidence from 0 to 1 for each fact.
 
@@ -143,25 +145,27 @@ landcoverer makes everything on the ground that is not a building or a road: tre
 
 3. **Find the canopy.** Vegetation points 3 to 38 m above the ground are trees. Where the photo shows bright, colourless ground, the photo wins and there is no tree.
 
-4. **Tell forests from single trees.** A closed canopy of at least 1,500 m² that is wider than about 14 m is a forest. Everything else is single trees, each at its own top with its own height and crown. Forests are cut into areas where the species or the undergrowth change.
+4. **Tell forests from single trees.** A closed canopy of at least 1,500 m² that is wider than about 14 m is a forest. Everything else is single trees, each at its own top with its own height and crown. Forests are cut into areas where the species or the undergrowth change, so that you can change one area at a time.
 
-5. **Fill the forests.** Each area has a density, a height and shares of species, and the trees are spread inside it. The point cloud shows only some of the tree tops, so the number of tops is multiplied by 2.9.
+5. **Fill the forests.** Each area has a density and a height, and the trees are spread inside it. The point cloud shows only some of the tree tops, so the number of tops is multiplied by 2.9.
 
-6. **Choose species.** A crown that is bright in the infrared photo before the leaves come out is evergreen. A colour photo from late autumn makes this more certain, if there is one. The rest is a guess from the size, the crown and the place: alders by the shore, pines on rock, fruit trees near houses.
+6. **Choose species.** A crown that is bright in the infrared photo before the leaves come out is evergreen. A colour photo from late autumn makes this more certain, if there is one. The rest is a guess from the size, the crown and the place: alders by the shore, pines on rock, fruit trees near houses. In a forest every tree is chosen from what is measured right there, so one kind of forest turns into another little by little, without a border. The map's symbols for coniferous and deciduous forest make the choice a little more likely within some 50 to 100 m of them, but the photos win where they are clear.
 
-7. **Add low plants.** Saplings and bushes go in wild forests: the more closed the trees and the less is built or paved nearby, the more there are. Parks and yards get bushes where the point cloud has something low that is green in the photo. Reeds grow where the sea areas of the map look green, or where the late autumn photo shows dead reeds instead of open water, and tall grass and flowers in meadows.
+7. **Add low plants.** Saplings and bushes go in wild forests: the more closed the trees and the less is built or paved nearby, the more there are. Parks and yards get bushes where the point cloud has something low that is green in the photo. Reeds grow where the sea areas of the map look green, or where the late autumn photo shows dead reeds instead of open water, and tall grass and flowers in meadows. Marshes and the sides of ditches get tall grass, and marshes a few willow bushes.
 
-8. **Choose the ground.** Each place gets one of ten kinds of ground, such as lawn, worn grass, forest floor, meadow, rock or sand, from the map, the photo and the trees.
+8. **Choose the ground.** Each place gets one of eleven kinds of ground, such as lawn, worn grass, forest floor, meadow, marsh, rock or sand, from the map, the photo and the trees.
 
 9. **Add what is drawn by hand** in the features file: sports fields, piers, hedges, flower beds and so on.
 
-10. **Write the tiles.** Plants stand on roader's terrain. Where roader has no tile, the ground points give the height.
+10. **Add what the map knows:** fences, pools, barriers on paths and power lines. A fence within 40 m of a main road (MTK classes 12111 and 12112) is a wooden noise barrier. By a regional road (12121 and 12122) it is one only if the point cloud shows something solid there. All others are wire mesh. A fence is moved to where the point cloud shows it, off the roads, and has an opening where a path goes through. A barrier stands across the nearest path, where the path is narrow. Heights of poles and pylons come from the point cloud. Water runs in the ditches that roader has made, and cliffs get a rough rock face.
+
+11. **Write the tiles.** Plants stand on roader's terrain. Where roader has no tile, the ground points give the height.
 
 ### What landcoverer measures and guesses
 
 | Comes from data | Assumed |
 |---|---|
-| Places and heights of single trees, density and height of forests, evergreen or not, kinds of ground, water | Species apart from evergreen or not, places of trees inside a forest, undergrowth |
+| Places and heights of single trees, density and height of forests, evergreen or not, kinds of ground, water, places of fences and power lines, heights of pylons | Looks of fences, barriers and poles, distances between wooden poles, species apart from evergreen or not, places of trees inside a forest, undergrowth |
 
 `species_confidence` in the report says how sure the species of a single tree is.
 
@@ -171,7 +175,8 @@ landcoverer makes everything on the ground that is not a building or a road: tre
 - With about one vegetation point on 4 square metres, small trees can be missing and crowns are rough.
 - Without an infrared or late autumn photo every tree becomes deciduous.
 - For Otaniemi, Tapiola and Keilaniemi the late autumn photo is a map made from oblique aerial photos of 6 November 2008 (© Lentokuva Vallas Oy). They were fitted to the map with a typical error of about 4 m, so small details can be in the wrong place. They are only read and never used as a texture. Birch can't be told from other deciduous trees in them, nor pine from spruce.
-- The features file covers only what has been drawn into it.
+- The features file covers only what has been drawn into it, and the map only the most visible fences.
+- Wooden poles stand about 45 m apart along the map's line; their real places are not known.
 - In roader tiles made without `sea-source`, spots of ground can show through the water.
 
 ## How the code is organised
@@ -215,6 +220,7 @@ roader is in the [roader](../../roader) folder.
 | `roads.py` | Widths, surfaces, sidewalks, heights and crossings of all roads |
 | `shapes.py` | Areas of lanes, sidewalks, kerbs and parking |
 | `heights.py` | Heights of roads and ground |
+| `land.py` | Ditches, streams, embankments and cliffs of the map |
 | `stairs.py` | Outdoor stairs, retaining walls and handrails. wallroofer has the same file, and a test checks that the two are equal |
 | `tiles.py`, `mesh.py`, `gltf.py` | Building and writing a tile |
 | `qgis.py` | The report |
@@ -233,6 +239,8 @@ landcoverer is in the [landcoverer](../../landcoverer) folder.
 | `survey.py` | What grows and lies where |
 | `plants.py` | The place of every plant |
 | `features.py` | Things drawn on the map |
+| `mapped.py` | Things that the map knows: fences, pools, barriers, power lines; and roader's ditches and cliffs |
+| `street.py` | Models of noise barriers, path barriers, poles and pylons |
 | `library.py` | Plant models and textures |
 | `tiles.py`, `mesh.py`, `gltf.py`, `grid.py` | Building and writing a tile |
 | `qgis.py` | The report |

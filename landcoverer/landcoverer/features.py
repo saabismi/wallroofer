@@ -11,11 +11,14 @@ import numpy as np
 import shapely
 from shapely import affinity
 
+from . import street
+
 log = logging.getLogger("landcoverer")
 
 KINDS = dict(track="lanes radius straight lane_width angle material", court="sport length width angle material margin goals net", surface="material radius lift angle",
              fence="height", terrace="steps depth rise", pier="width height", hedge="height width species", bed="plants height ground width", ground="ground",
-             stones="density size", tree="species height", no_trees="", playground="angle", allotment="", pool="rim", cleared="ground")
+             stones="density size", tree="species height", no_trees="", playground="angle", allotment="", pool="rim", cleared="ground",
+             noise_barrier="height", path_barrier="width angle", power_line="high height stands")
 LINE = 0.05             # metres, half the width of a painted line is half of this
 
 
@@ -60,7 +63,7 @@ class Feature:
         extra = set(settings) - set(KINDS[kind].split()) - {"note"}
         if extra:
             raise SystemExit(f"landcoverer: features: {name} ({kind}) has no setting {', '.join(sorted(extra))}")
-        need = dict(track=(0,), court=(0,), tree=(0,), surface=(0, 3), fence=(1,), terrace=(1,), pier=(1,), hedge=(1,), bed=(1, 3)).get(kind, (3,))
+        need = dict(track=(0,), court=(0,), tree=(0,), surface=(0, 3), fence=(1,), terrace=(1,), pier=(1,), hedge=(1,), bed=(1, 3), noise_barrier=(1,), path_barrier=(0,), power_line=(1,)).get(kind, (3,))
         if shapely.get_type_id(shape) not in need:
             raise SystemExit(f"landcoverer: features: {name} ({kind}) must be a {' or a '.join({0: 'point', 1: 'line', 3: 'polygon'}[i] for i in need)}")
         self.kind, self.shape, self.set, self.name = kind, shape, settings, name
@@ -105,6 +108,8 @@ class Feature:
             return self.shape.buffer(self.get("width", 1.0) / 2, cap_style="flat")
         if k == "pool":
             return self.shape.buffer(self.get("rim", 0.6), join_style="mitre")
+        if k == "noise_barrier":
+            return self.shape.buffer(0.6, cap_style="flat")
         if k == "terrace":
             return self.shape.buffer(self.get("steps", 5) * self.get("depth", 0.8), single_sided=True)
         return self.shape if self.shape.area else shapely.Polygon()
@@ -144,6 +149,7 @@ class Level:
 class Features:
     def __init__(self, paths=None):
         self.all, self.flats = [], []
+        self.ditches, self.cliffs, self.base = [], [], None                   # what roader has shaped the ground for
         for path in [paths] if isinstance(paths, (str, Path)) else paths or ():
             d = json.loads(Path(path).read_text(encoding="utf-8"))
             for i, f in enumerate(d["features"]):
@@ -156,6 +162,7 @@ class Features:
 
     def level(self, base):
         """Finds the even areas: tracks and courts together with the surfaces that touch them. `base` answers ground heights."""
+        self.base = base
         parts = self.of("track", "court", "surface")
         for area in shapely.get_parts(shapely.union_all([f.area.buffer(0.5) for f in parts])) if parts else ():
             mine = [f for f in parts if area.contains(f.area.representative_point())]
@@ -171,7 +178,7 @@ class Features:
 
     @property
     def no_plants(self):
-        return [f.area for f in self.of("track", "court", "surface", "terrace", "pier", "hedge", "bed", "playground", "allotment", "stones", "pool", "cleared")]
+        return [f.area for f in self.of("track", "court", "surface", "terrace", "pier", "hedge", "bed", "playground", "allotment", "stones", "pool", "cleared", "noise_barrier")] + [d.bed for d in self.ditches] + [c.area for c in self.cliffs]
 
     @property
     def no_trees(self):
@@ -183,7 +190,8 @@ class Features:
 
     def ground(self):
         """[(area, kind of ground)] that replaces what was read from the photos."""
-        out = [(f.shape, f.get("ground", "lawn")) for f in self.of("ground")]
+        out = [(d.area, "meadow") for d in self.ditches] + [(d.bed, "marsh") for d in self.ditches] + [(c.area, "moss") for c in self.cliffs]
+        out += [(f.shape, f.get("ground", "lawn")) for f in self.of("ground")]
         out += [(f.area, f.get("ground", "soil")) for f in self.of("bed")] + [(f.area, "soil") for f in self.of("allotment", "hedge")]
         out += [(f.shape, f.get("ground", "worn")) for f in self.of("cleared")]
         return out + [(f.area, "sand") for f in self.of("playground", "pool")]
@@ -337,6 +345,44 @@ class Features:
                     mesh.quad("wire", (*p[i], z[i]), (*p[i + 1], z[i + 1]), (*p[i + 1], z[i + 1] + tall), (*p[i], z[i] + tall))
                     if i == n - 1:
                         mesh.tube("metal", (*p[n], z[n] - 0.1), (*p[n], z[n] + tall), 0.03)
+
+    def _noise_barrier(self, f, mesh, box, ground, height, inside, _):
+        """Panels between posts. On a slope it goes down in steps, one at each post."""
+        tall = float(f.get("height", 2.5))
+        p = street.posts(f.shape)
+        z = height(p)
+        level = (z[:-1] + z[1:]) / 2 + 0.05
+        for i in range(len(p)):
+            sides = level[max(i - 1, 0):i + 1]
+            if inside(p[i]):
+                way = p[min(i + 1, len(p) - 1)] - p[max(i - 1, 0)]
+                street.post(mesh, p[i], way, z[i] - street.FOOT, sides.max() + tall + street.OVER, i)
+            if i < len(p) - 1 and inside((p[i] + p[i + 1]) / 2):
+                street.put(mesh, street.bay(tall, i % 4), p[i], p[i + 1] - p[i], level[i], np.linalg.norm(p[i + 1] - p[i]) / street.BAY)
+
+    def _path_barrier(self, f, mesh, box, ground, height, inside, _):
+        at = np.array(f.shape.coords[0])
+        if inside(at):
+            street.put(mesh, street.path_barrier(float(f.get("width", 3.6))), at, (np.cos(f.turn), np.sin(f.turn)), float(height(at[None])[0]))
+
+    def _power_line(self, f, mesh, box, ground, height, inside, _):
+        """Poles or pylons at the corners of the line and wires between them. The heights come from the point cloud's ground
+        everywhere, so that a wire meets itself at the border of two tiles."""
+        p = shapely.get_coordinates(f.shape)
+        high = bool(f.get("high", False))
+        tall = np.broadcast_to(np.asarray(f.get("height", 25.0 if high else 9.0), float), len(p))
+        stands = np.broadcast_to(f.get("stands", True), len(p))
+        z = (self.base or height)(p)
+        ways = np.gradient(p, axis=0)
+        ways /= np.maximum(np.linalg.norm(ways, axis=1, keepdims=True), 1e-9)
+        left = np.column_stack((-ways[:, 1], ways[:, 0]))
+        make, ends = (street.pylon, street.pylon_wires) if high else (street.pole, street.pole_wires)
+        hang = np.array([[(*(p[i] + left[i] * side), z[i] + up) for side, up in ends(float(tall[i]))] for i in range(len(p))])
+        for i in range(len(p)):
+            if stands[i] and inside(p[i]):
+                street.put(mesh, make(float(tall[i])), p[i], ways[i], z[i])
+            for a, b in zip(hang[i], hang[i + 1]) if i < len(p) - 1 else ():
+                street.wire(mesh, a, b, inside)
 
     def _terrace(self, f, mesh, box, ground, height, inside, _):
         """Concrete steps to sit on. They rise to the left of the line, which is the front edge of the lowest step."""

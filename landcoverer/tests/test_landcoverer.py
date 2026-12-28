@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import shapely
 
-from landcoverer import gltf, sources, tiles
+from landcoverer import gltf, mapped, sources, street, tiles
 from landcoverer.features import Features, Flat, markings
 from landcoverer.grid import Grid, Raster
 from landcoverer.library import Library
@@ -289,3 +289,121 @@ def test_nothing_grows_on_stairs(tmp_path):
     on = r.paint(sources.stairs(f, r.bounds))
     assert r.at(on, np.array([(X + 12, Y + 13), (X + 12, Y + 43), (X + 12, Y + 60), (X + 30, Y + 13)]), False).tolist() == [True, False, True, False]
     assert not len(sources.stairs(None, r.bounds))
+
+
+def nothing():
+    return {k: [] for k in sources.MTK_THINGS}
+
+
+def seen_by(survey, **changes):
+    s = copy.copy(survey)
+    s.__dict__.update(changes)
+    return s
+
+
+def test_a_fence_by_a_main_road_is_a_noise_barrier_where_the_cloud_shows_it(survey):
+    line = lambda y: shapely.LineString([(X + 60, Y + y), (X + 100, Y + y)])
+    rng = np.random.default_rng(4)
+    wall = np.column_stack((rng.uniform(X + 60, X + 100, 60), rng.normal(Y + 41.5, 0.1, 60), rng.uniform(1, 2.6, 60)))
+    path = survey.raster.paint([shapely.box(X + 78, Y, X + 81, Y + 70)])                      # a path goes through both fences
+    s = seen_by(survey, standing=wall, hard=path)
+    found = mapped.Finder(nothing() | dict(fence=[line(40), line(8)], main_road=[line(60)]), s, []).all()
+    kinds = {f.kind for f in found}
+    assert kinds == {"noise_barrier", "fence"} and len(found) == 4
+    barriers = shapely.union_all([f.shape for f in found if f.kind == "noise_barrier"])
+    assert abs(barriers.centroid.y - (Y + 41.5)) < 0.5 and not barriers.intersects(shapely.box(X + 78, Y, X + 81, Y + 70))
+    assert all(f.get("height", 0) == 2.5 for f in found if f.kind == "noise_barrier")
+    drawn = Features()
+    drawn.all = [f for f in found if f.kind == "fence"]
+    again = mapped.Finder(nothing() | dict(fence=[line(8)]), s, drawn.all).all()
+    assert not again                                                                              # what is drawn by hand wins
+    assert not mapped.Finder(nothing() | dict(fence=[line(8)]), s, []).all(["fences"])
+
+
+def test_a_barrier_stands_across_its_path(survey):
+    path = survey.raster.paint([shapely.box(X + 60, Y + 20, X + 120, Y + 23)])
+    maps = nothing() | dict(path=[shapely.LineString([(X + 60, Y + 21), (X + 120, Y + 21)])], path_barrier=[shapely.Point(X + 90, Y + 26), shapely.Point(X + 90, Y + 70)])
+    (f,) = mapped.Finder(maps, seen_by(survey, hard=path), []).all()                            # the other one is too far from any path
+    assert abs(f.shape.y - (Y + 21.5)) < 0.3 and 3 <= f.get("width", 0) <= 4 and abs(np.cos(f.turn)) < 0.01
+
+
+def test_power_lines_have_wooden_poles_or_pylons_as_high_as_in_the_cloud(survey, library):
+    line = shapely.LineString([(X + 10, Y + 10), (X + 140, Y + 10)])
+    top = np.array([(X + 60.5, Y + 10.5, 23.4)] * 3)
+    s = seen_by(survey, standing=top)
+    (low,) = mapped.Finder(nothing() | dict(power_line=[line]), s, []).all()
+    assert len(low.shape.coords) == 4 and not low.get("high", True)
+    (high,) = mapped.Finder(nothing() | dict(high_voltage=[line], pylon=[shapely.Point(X + 60, Y + 10)]), s, []).all()
+    assert high.get("height", 0)[1] == 23.4 and high.get("stands", 0) == [False, True, False]
+    features = Features()
+    features.all = [low, high]
+    features.level(lambda at: np.zeros(len(at)))
+    parts = {}
+    for box in (shapely.box(X, Y, X + 75, Y + 150), shapely.box(X + 75, Y, X + 150, Y + 150)):
+        mesh = Mesh(library, (X, Y))
+        features.build(mesh, box, np.empty((0, 3, 3)), lambda at: np.zeros(len(at)), 0.5)
+        parts[box] = {k: np.concatenate(v[1]) for k, v in mesh.rows.items()}
+    one, two = parts.values()
+    assert one["lattice_steel"][:, 2].max() == pytest.approx(23.4, abs=0.2) and "lattice_steel" not in two
+    assert "wire_dark" in one and "wire_dark" in two and "pole_wood" in two
+    assert one["wire_dark"][:, 2].min() > 5
+
+
+def test_noise_barrier_goes_down_a_slope_in_steps(tmp_path, library):
+    f = Features(feature_file(tmp_path, (shapely.LineString([(X + 10, Y + 10), (X + 40, Y + 10), (X + 40, Y + 30)]), dict(kind="noise_barrier"))))
+    slope = lambda at: (np.asarray(at)[:, 0] - X) * 0.1
+    f.level(slope)
+    mesh = Mesh(library, (X, Y))
+    f.build(mesh, shapely.box(X, Y, X + 150, Y + 150), np.empty((0, 3, 3)), slope, 0.5)
+    p = np.concatenate(mesh.rows["wood_weathered"][1])
+    over = p[:, 2] - slope(p)
+    assert 2.4 < over.max() < 3.1 and over.min() < -0.2
+    assert p[:, 0].min() > X + 9 and p[:, 1].max() < Y + 31
+    corners = street.posts(f.all[0].shape)
+    assert np.abs(corners - (X + 40, Y + 10)).max(1).min() < 0.01 and np.linalg.norm(np.diff(corners, axis=0), axis=1).max() < 6.5
+
+
+def test_kits_face_outwards():
+    for kit in (street.path_barrier(3.6), street.pole(9.0), street.pylon(24.0), street.bay(2.5, 0)):
+        for p, n, _ in kit.values():
+            assert np.isfinite(p).all() and np.allclose(np.linalg.norm(n, axis=1), 1)
+    board = street.Kit()
+    board.plank("x", (-1, -0.1, 0), (1, 0.1, 1))
+    p, n, _ = board.done()["x"]
+    assert len(p) == 6 and (np.einsum("ij,ij->i", p.mean(1) - (0, 0, 0.5), n) > 0).all()
+    post = street.Kit()
+    post.tube("x", [(0, 0, 0), (0, 0, 1)], 0.1)
+    p, n, _ = post.done()["x"]
+    assert (np.einsum("ij,ij->i", p.mean(1) - (0, 0, 0.5), n) > 0).all()
+
+
+def test_ditches_and_cliffs_from_roader(survey, library, tmp_path):
+    line = [[X + 60 + 2 * i, Y + 30, 1.0 - 0.01 * i] for i in range(20)]
+    foot, edge = ([[X + 60 + 2 * i, y, z] for i in range(10)] for y, z in ((Y + 60, 0.0), (Y + 61, 3.0)))
+    (tmp_path / "land.json").write_text(json.dumps(dict(ditches=[dict(id="D", line=line, deep=[0.6] * 20, bottom=0.25, bank=1.1, stream=False)], cliffs=[dict(id="B", foot=foot, edge=edge)])))
+    f = Features()
+    f.ditches, f.cliffs = mapped.read_land(tmp_path)
+    _, _, plants = plant(survey, tmp_path / "areas", f)
+    assert not shapely.contains_xy(shapely.union_all([f.ditches[0].bed.buffer(-0.2), f.cliffs[0].area.buffer(-1)]), *plants.xy.T).any()
+    assert {k for _, k in f.ground()} == {"meadow", "marsh", "moss"}
+    mesh = Mesh(library, (X, Y))
+    f.ditches[0].water(mesh, lambda p: True, 0.5, lambda at: 1 - 0.01 * (at[:, 0] - X - 60) / 2 + np.maximum(np.abs(at[:, 1] - Y - 30) - 0.25, 0) * 0.55)
+    p = np.concatenate(mesh.rows["water"][1])
+    assert 0.8 < p[:, 2].min() and p[:, 2].max() < 1.2 and 0.7 < np.ptp(p[:, 1]) < 1.3
+    f.cliffs[0].build(mesh, lambda p: True)
+    n = np.concatenate(mesh.rows["rock"][2])
+    assert n[:, 1].mean() < -0.5                                                                  # it looks away from the high side
+    assert mapped.read_land(tmp_path / "none") == ([], [])
+
+
+def test_forest_types_have_no_border(survey, tmp_path):
+    s = seen_by(survey, evergreen=np.full(survey.raster.shape, 0.2, "f4"), maps=survey.maps | dict(conifers=[shapely.Point(X + 28, Y + 10)], deciduous=[shapely.Point(X + 28, Y + 140)]))
+    s.hint = s.read_hint()
+    _, planter, _ = plant(s, tmp_path)
+    rng = np.random.default_rng(0)
+    share = [np.isin(planter.forest_species(rng.uniform((X, Y + n), (X + 55, Y + n + 30), (800, 2)), rng), ("pine", "spruce")).mean() for n in (0, 30, 60, 90, 120)]
+    assert share[0] > 0.7 > 0.3 > share[-1] and all(0.02 < a - b < 0.35 for a, b in zip(share, share[1:]))
+
+
+def test_marsh_is_its_own_ground():
+    assert GROUND["marsh"] == 11 == json.loads((DATA / "ground.json").read_text(encoding="utf-8"))["marsh"]["slot"]

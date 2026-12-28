@@ -13,7 +13,7 @@ from .survey import regions
 log = logging.getLogger("landcoverer")
 CHECK = "check first"
 STATUS = {CHECK: ("#d7301f", "Check first"), "assumed": ("#fdae61", "Partly or mostly assumed"), "ok": ("#74c476", "Measured"), "set by hand": ("#6baed6", "Changed by hand")}
-GROUND = dict(deciduous="#3f7f3f", conifer="#7a6248", worn="#a89a62", lawn="#7cbf4b", meadow="#c3cf56", rock="#bdbdbd", moss="#7f9474", sand="#ecd9a0", reeds="#cfa040", soil="#6b4a2f")
+GROUND = dict(deciduous="#3f7f3f", conifer="#7a6248", worn="#a89a62", lawn="#7cbf4b", meadow="#c3cf56", rock="#bdbdbd", moss="#7f9474", sand="#ecd9a0", reeds="#cfa040", soil="#6b4a2f", marsh="#5d8a7d")
 TREES = dict(birch="#a6d96a", maple="#fdae61", linden="#d9ef8b", ash="#66bd63", oak="#1a9850", alder="#4d9221", willow="#b8e186", apple="#f1b6da", pine="#8c510a", spruce="#003c30", low_conifer="#35978f")
 
 

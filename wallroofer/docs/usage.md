@@ -122,6 +122,7 @@ roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>
 | `parking-source` (MTK autoliikennealue) | recommended | Where a parking area is. The photo gives its shape |
 | `polygon-source` (footprints) | recommended | Roofs are not taken for paved yards |
 | `sea-source` (MTK meri) | optional | The ground under the sea is flat, 1.5 m below zero, with a 4 m bank along the shore. Tiles on open sea are made too |
+| `map-source` (MTK virtavesikapea, luiska, jyrkanne) | optional | Ditches, streams, embankments and cliffs. The ground is shaped to them, and a ditch goes into a pipe under roads, yards and buildings. One file or a list |
 | `stairs-source` | optional | The list of [outdoor stairs](#outdoor-stairs) and retaining walls. The ground is shaped to all of them, and those on paths are drawn |
 | `tree-source` and `tree-class` | optional | A treetop over a road is not taken for a grass island |
 
@@ -144,7 +145,8 @@ landcoverer [options] -c <config-file> <output-directory>
 | `building-source` | recommended | Footprints. Only they decide what is a building. Where the point cloud has a roof without a footprint, the cloud is ignored and the photo decides what grows there |
 | `infrared` | recommended | A false colour photo from before the leaves came out: what is bright then is evergreen |
 | `autumn` | optional | A colour map made from photos taken after the leaves fell. It tells dead reeds from open water, and evergreen trees better than `infrared` alone. `autumn-sun` is the direction and height of the sun in those photos, in degrees; it is used to find shadows |
-| `map-source` | recommended | MTK files: parks, meadows, fields, bare rock, sand, lakes. The class numbers decide, so any year works |
+| `map-source` | recommended | MTK files: parks, meadows, fields, marsh, bare rock, sand, lakes, forest types, and the things in the next row. The class numbers decide, so any year works, but the oldest ones lack some layers: 2005 has no fences |
+| `leave-out` | optional | A list of things that are not taken from `map-source`: `fences`, `pools`, `path-barriers`, `power-lines` |
 | `sea-source` | optional | The sea as areas. Use the same file as in roader |
 | `stairs-source` | optional | The same list as in roader. Nothing grows on the stairs |
 | `features` | optional | Sports fields, flower beds and other things [drawn on the map](#draw-things-on-the-map) |
@@ -193,7 +195,8 @@ The finished examples for Otaniemi are [wallroofer/examples/otaniemi.toml](../ex
 | Parking areas (MTK autoliikennealue) | | `parking-source` | |
 | Sea areas (MTK meri) | | `sea-source` | `sea-source` |
 | Outdoor stairs and retaining walls (GeoJSON) | `stairs-source` | `stairs-source` | `stairs-source` |
-| Parks, meadows, rock, lakes (MTK) | | | `map-source` |
+| Ditches, embankments, cliffs (MTK) | | `map-source` | |
+| Parks, marsh, rock, lakes, fences, pools, power lines (MTK) | | | `map-source` |
 | False colour photo without leaves | | | `infrared` |
 | Colour photo from late autumn, as a map | | | `autumn` |
 | roader's finished tiles | | | **`terrain-tiles`** |
@@ -265,6 +268,7 @@ parking-source = "my_area/mtk_parking.gpkg"         # where parking areas are; t
 polygon-source = "my_area/footprints.gpkg"          # so that roofs are not taken for paved yards
 
 # sea-source = "my_area/mtk_sea.gpkg"               # makes the ground under the sea flat
+# map-source = "my_area/mtk_terrain.gpkg"           # ditches, streams, embankments and cliffs; one file or a list
 # stairs-source = "my_area/stairs.geojson"          # outdoor stairs and retaining walls; see "Outdoor stairs"
 # tree-source = "my_area/points.laz"                # so that a treetop over a road is not taken for a grass island
 # tree-class = [3, 4, 5]                            # point classes of trees
@@ -296,7 +300,8 @@ building-source = "my_area/footprints.gpkg"         # nothing grows inside these
 # infrared = "my_area/infrared.tif"                 # false colour, before the leaves come out; without it or autumn every tree is deciduous
 # autumn = "my_area/leafless.tif"                   # colour, after the leaves fell; helps with reeds and evergreens
 # autumn-sun = [164, 12.5]                          # direction and height of the sun in the autumn photo, degrees
-# map-source = ["my_area/mtk_terrain.gpkg", "my_area/mtk_water.gpkg"]   # parks, meadows, fields, rock, sand, lakes
+# map-source = ["my_area/mtk_terrain.gpkg", "my_area/mtk_water.gpkg"]   # parks, marsh, rock, lakes, forest types, fences, pools, power lines
+# leave-out = ["fences"]                            # not taken from the map: fences, pools, path-barriers, power-lines
 # sea-source = "my_area/mtk_sea.gpkg"               # the same file as in roader.toml
 # stairs-source = "my_area/stairs.geojson"          # nothing grows on these; the same file as in roader.toml
 # features = "my_area/features.geojson"             # sports fields, flower beds, piers; one file or a list; see "Draw things on the map"
@@ -404,12 +409,12 @@ robocopy roader_output_v1\tiles ..\Godot_projects\tapio-ota-viewer\tiles_roader 
 | In landcoverer's output folder | Contents |
 |---|---|
 | `tiles/t04_05_trees`, `_forest` and `_undergrowth` | Plants: single trees; trees of forest areas; bushes, saplings, reeds, meadow plants and flower beds |
-| `tiles/t04_05_landcover` | Models: tracks, courts, piers, fences and so on |
-| `tiles/t04_05_water` | The sea at `water-level`, and lakes and wide streams on their own ground |
-| `tiles/ground.png` | One map of the ground for the whole area. Each pixel is the number of a texture slot, 1 to 10 |
+| `tiles/t04_05_landcover` | Models: tracks, courts, piers, fences, noise barriers, power lines, cliffs and so on |
+| `tiles/t04_05_water` | The sea at `water-level`, and lakes, streams and ditches on their own ground |
+| `tiles/ground.png` | One map of the ground for the whole area. Each pixel is the number of a texture slot, 1 to 11 |
 | `tiles/manifest.json` | The list of the tiles |
 | `areas/*.json` | One small file for each forest area, which you can edit |
-| `landcover_report.gpkg` | The report for QGIS: forest areas (what to check first, and why), trees by species, kinds of ground, and the drawn features |
+| `landcover_report.gpkg` | The report for QGIS: forest areas (what to check first, and why), trees by species, kinds of ground, and the features from the files and the map |
 
 For tapio-ota-viewer, copy the contents of `tiles` into the viewer's `tiles_landcoverer` folder. In the viewer, **V** changes between the old trees and landcoverer's.
 
@@ -700,7 +705,10 @@ landcoverer models sports fields, piers, flower beds and other things from GeoJS
 | `track` | point in the middle | `lanes` (6), `radius` (36.5), `straight` (84.39), `lane_width` (1.22), `angle` (0), `material` |
 | `court` | point in the middle | `sport`: football, tennis or basketball; `length`, `width`, `angle`, `margin` (1), `material`, `goals`, `net` |
 | `surface` | area, or point with `radius` | `material` (concrete), `lift` (0.03) |
-| `fence` | line | `height` (3) |
+| `fence` | line | `height` (3): wire mesh between steel posts |
+| `noise_barrier` | line | `height` (2.5): a wooden barrier beside a road, in bays of about 4.8 m |
+| `path_barrier` | point | `width` (3.6) between the posts, `angle`: the direction from the post without the gate to the one with it |
+| `power_line` | line with a corner at each pole | `high` (false): `true` makes steel lattice pylons instead of wooden poles; `height` (9, or 25 with `high`): one number, or a list with one for each corner; `stands`: a list of `true` and `false` where some corners have no pole |
 | `terrace` | line, the front edge of the lowest step | `steps` (5), `depth` (0.8), `rise` (0.4); it rises to the left of the line |
 | `pier` | line from the shore | `width` (2), `height` above water (0.8) |
 | `hedge` | line | `height` (1.2), `width` (1), `species` |
@@ -716,6 +724,8 @@ landcoverer models sports fields, piers, flower beds and other things from GeoJS
 
 Tracks, courts and the surfaces that touch them get an even ground, because the bumps of the point cloud would show in the painted lines.
 
+Fences, noise barriers, pools, barriers on paths and power lines also come from `map-source` by themselves. What you draw wins: a fence from the map is left out within 8 m of one you have drawn, a pool within 5 m, and a barrier on a path within 8 m. To take none of one kind from the map, name it in `leave-out`. In the report, the names of the map's features begin with `map`.
+
 ### Your own plants and ground textures
 
 The first plant model that is found wins:
@@ -726,6 +736,6 @@ The first plant model that is found wins:
 
 A model stands at 0, 0, 0 with y up, in metres. It is scaled to each plant's height, so its own height does not matter. Textures must be separate files beside a `.gltf`. Only the first mesh of the file is used.
 
-Textures work the same way: `data/textures/human/<name>.png` wins over `generated`. The names are in `ground.json` and `materials.json`. Ground textures cover 3 x 3 metres and must be seamless. In Godot you can also drop a texture straight into a slot (`tex_5` to `tex_10`) of `shaders/terrain_landcover_material.tres`; slots 1 to 4 are the viewer's existing textures.
+Textures work the same way: `data/textures/human/<name>.png` wins over `generated`. The names are in `ground.json` and `materials.json`. Ground textures cover 3 x 3 metres and must be seamless. In Godot you can also drop a texture straight into a slot (`tex_5` to `tex_11`) of `shaders/terrain_landcover_material.tres`; slots 1 to 4 are the viewer's existing textures.
 
 `landcoverer/tools/make_models.py` and `landcoverer/tools/make_textures.py` draw the generated ones again.

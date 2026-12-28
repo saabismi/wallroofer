@@ -21,11 +21,12 @@ FOREST = 1500.0         # square metres; smaller groups are single trees
 NARROW = 7.0            # metres; half the width of the narrowest forest, so that tree rows stay single trees
 EVERGREEN = 0.20        # infrared index of a crown in the leafless photo
 WATER = -0.06           # infrared index below which something in the sea is open water
+HINT = 45.0             # metres; how far the map's forest symbols reach
 SITE = 40              # metres; so far around a newer building trees may have been felled for it
 DRY = 0.08              # warmth of dead reeds and uncut grass in the autumn photo
 SMALL_BED = 30          # square metres; smaller patches in the sea are boats and buoys
 NOT_ROOF = (2, 7, 9, 10)     # classes that are never a roof: ground, noise, water, bridge
-GROUND = dict(deciduous=1, conifer=2, worn=3, lawn=4, meadow=5, rock=6, moss=7, sand=8, reeds=9, soil=10)
+GROUND = dict(deciduous=1, conifer=2, worn=3, lawn=4, meadow=5, rock=6, moss=7, sand=8, reeds=9, soil=10, marsh=11)
 
 disk = lambda r: np.hypot(*np.mgrid[-r:r + 1, -r:r + 1]) <= r + 0.3
 mean = lambda a, r: ndimage.uniform_filter(np.asarray(a, "f4"), 2 * r + 1, mode="nearest")
@@ -109,6 +110,7 @@ class Survey:
         self.warm = (self.photo[0] - self.photo[2]) / total
         n, red = self.infrared[:2]
         self.index = np.where(self.infrared_seen, (n - red) / (n + red + 1), 0)
+        self.hint = self.read_hint()
         self.measure(points, veg_classes, low_classes)
         self.autumn(autumn, sun)
         self.coast = ndimage.distance_transform_edt(~self.sea) < 35 if self.sea.any() else np.zeros(r.shape, bool)
@@ -116,11 +118,29 @@ class Survey:
         self.forests()
         self.kinds()
 
+    def read_hint(self):
+        """What the map says about the trees near a place: from -1, deciduous, to 1, coniferous. It fades out away from the map's
+        symbols, because they only stand somewhere in a forest and don't show where it ends."""
+        r = self.raster
+        total, weight = np.zeros(r.shape, "f4"), np.zeros(r.shape, "f4")
+        for name, value in (("conifers", 1), ("deciduous", -1)):
+            for p in self.maps.get(name, ()):
+                i, j, _ = r.cells(np.array([(p.x, p.y)]))
+                reach = int(3 * HINT / r.cell)
+                a, b, c, d = max(i[0] - reach, 0), max(i[0] + reach, 0), max(j[0] - reach, 0), max(j[0] + reach, 0)
+                y, x = np.ogrid[a:min(b, r.shape[0]), c:min(d, r.shape[1])]
+                w = np.exp(-((y - i[0])**2 + (x - j[0])**2) * r.cell**2 / HINT**2)
+                total[a:b, c:d] += value * w
+                weight[a:b, c:d] += w
+        return total / (weight + 0.25)
+
     # ---- the cloud
     def measure(self, points, veg_classes, low_classes):
         r = self.raster
         height = points[:, 2] - self.ground(points[:, :2])
         kind = points[:, 3]
+        stands = ~np.isin(kind, (2, 7, 9)) & (height > 0.7) & (height < 60)
+        self.standing = np.column_stack((points[stands, :2], height[stands]))         # everything above the ground, for fences and pylons
         # only the footprints say what is a building. Other roofs in the cloud, which may be newer than the model's year, are
         # neither buildings nor trees: the cloud is not used there, and the photo shows what the place was like
         up = ~np.isin(kind, NOT_ROOF) & (height > 2.5) & (height < 90) & ~r.at(self.built, points[:, :2], False)
@@ -284,7 +304,7 @@ class Survey:
         rough = np.sqrt(np.maximum(mean(self.light**2, 4) - mean(self.light, 4)**2, 0))
         open_ground = (self.canopy < TREE) & ~self.hard & ~self.built
         shade = light < 58
-        meadow = r.paint(self.maps["meadow"] + self.maps["field"] + self.maps["mire"])
+        meadow = r.paint(self.maps["meadow"] + self.maps["field"])
         far = ndimage.distance_transform_edt(~self.built) > 18
         tall_grass = open_ground & ~shade & far & (rough > 9) & (green > 0.13) & (mean(open_ground, 9) > 0.55) & ~self.park
         cut = self.clear & (self.leafy > 0.035) & (self.dry < DRY)                 # lawn is still green in November
@@ -299,12 +319,19 @@ class Survey:
         out[rock] = g["moss"]
         out[rock & open_ground & colourless & self.seen] = g["rock"]
         under = self.forest & (self.wild > 0.2)
-        needles = ndimage.gaussian_filter(self.share, 4) > 0.5
+        uneven = ndimage.gaussian_filter(np.random.default_rng(11).normal(size=r.shape), 4) * 14 * 0.12
+        needles = ndimage.gaussian_filter(self.share, 4) + 0.2 * self.hint + uneven > 0.5
         out[under & ~rock] = np.where(needles, g["conifer"], g["deciduous"])[under & ~rock]
+        self.marsh = r.paint(self.maps["mire"]) & ~self.built & ~self.hard & ~self.sea
+        out[self.marsh] = g["marsh"]
         out[r.paint(self.maps["sand"])] = g["sand"]
         out[grown(self.reeds, 1.5) | (self.sea & ~self.open_water)] = g["reeds"]
         out[self.open_water] = g["sand"]
         self.kind = out
+        # what the species of a tree depend on: how rocky it is around it, and how far it is to water or a marsh
+        self.stony = ndimage.gaussian_filter((rock | np.isin(out, (g["rock"], g["moss"]))).astype("f4"), 7)
+        water = self.sea | self.marsh | r.paint(self.maps["lake"] + self.maps["wide_stream"] + self.maps.get("ditch", []))
+        self.to_water = ndimage.distance_transform_edt(~water) * r.cell if water.any() else np.full(r.shape, 1e3)
 
 
 class Areas:

@@ -10,7 +10,6 @@ from scipy.spatial import cKDTree
 from .survey import EVERGREEN, GROUND, TREE, grown, mean
 
 BOATS = 150             # m2, smaller patches of reeds beside a pier are moored boats
-CONIFERS = {"pine", "spruce"}
 FILL = 2.9              # trees that stand between the tops one can tell apart
 UNDER = dict(deciduous_sapling=(1.5, 5.0), conifer_sapling=(1.0, 3.8), bush=(0.8, 1.9))     # lowest and highest, metres
 
@@ -69,6 +68,12 @@ def spread(cells, raster, density, rng, closest=0.72):
     return np.array(out)
 
 
+def choose_each(names, shares, u):
+    """Like `choose`, with own shares for each plant: (plants, names)."""
+    v = np.cumsum(shares, 1)
+    return np.array(names, object)[np.minimum((u[:, None] * v[:, -1:] > v).sum(1), len(names) - 1)]
+
+
 def choose(shares, u):
     """Names picked by shares, with `u` between 0 and 1 for each plant."""
     names, v = list(shares), np.cumsum(list(shares.values()), dtype=float)
@@ -87,7 +92,14 @@ class Planter:
         drawn = Plants.join(self.features.plants(self.s.raster, spread))
         # drawn by hand, but a path through a flower bed or a stone shore stays free; hedges may stand in a car park
         drawn = drawn[~self.s.raster.at(self.s.hard | self.s.built, drawn.xy, False) | np.isin(drawn.species, ("hedge",))]
-        return Plants.join([self.single(), *self.forests(), self.bushes(), self.reeds(), self.meadow(), drawn])
+        wild = [self.single(), *self.forests(), self.bushes(), self.reeds(), self.meadow()]
+        if self.features.ditches:                                                       # narrower than a cell, so the raster misses them
+            beds = shapely.union_all([d.bed for d in self.features.ditches])
+            shapely.prepare(beds)
+            keep = [~shapely.contains_xy(beds, *p.xy.T) for p in wild]
+            self.confidence = self.confidence[keep[0]]
+            wild = [p[k] for p, k in zip(wild, keep)]
+        return Plants.join([*wild, drawn])
 
     # ---- trees one by one
     def single(self):
@@ -164,6 +176,19 @@ class Planter:
         return out, sure
 
     # ---- forest areas
+    def forest_species(self, xy, rng):
+        """The species of each tree from what is measured right there, so that kinds of forest change little by little and not at
+        the border of an area. The photos taken without leaves count most, the map's forest symbols less."""
+        s, r, n = self.s, self.s.raster, len(xy)
+        green = (r.at(s.evergreen, xy, 0) - EVERGREEN) / 0.035 + 1.5 * r.at(s.hint, xy, 0)
+        conifer = rng.random(n) < 1 / (1 + np.exp(-np.clip(green, -30, 30)))
+        pine = np.clip(0.4 + 0.75 * r.at(s.stony, xy, 0) - 0.25 * np.exp(-r.at(s.to_water, xy, 1e3) / 25), 0.1, 0.92)
+        out = np.where(rng.random(n) < pine, "pine", "spruce").astype(object)
+        alder = 0.62 * np.exp(-r.at(s.to_water, xy, 1e3) / 22)
+        rest = 1 - alder
+        leafy = choose_each(("birch", "alder", "maple", "ash"), np.column_stack((0.78 * rest, alder, 0.1 * rest, 0.12 * rest)), rng.random(n))
+        return np.where(conifer, out, leafy)
+
     def forests(self):
         s, r = self.s, self.s.raster
         no = self.features.paint(r, self.features.no_trees)
@@ -178,14 +203,11 @@ class Planter:
             row["planted_density"] = round(density, 2)
             xy = spread(cells, r, density / 100, rng)
             if len(xy):
-                species = choose(row["species"], rng.random(len(xy)))
-                if "species" not in hand:
-                    # conifers go where the infrared photo shows them
-                    dark = r.at(s.evergreen, xy, 0) > EVERGREEN
-                    for wanted, mask in ((True, dark), (False, ~dark)):
-                        some = {k: v for k, v in row["species"].items() if (k in CONIFERS) == wanted}
-                        if some:
-                            species[mask] = choose(some, rng.random(len(xy)))[mask]
+                if "species" in hand:
+                    species = choose(row["species"], rng.random(len(xy)))
+                else:
+                    species = self.forest_species(xy, rng)
+                    row["species"] = {k: round(float((species == k).mean()), 2) for k in dict.fromkeys(species.tolist())}
                 here = r.at(ndimage.maximum_filter(s.smooth, 3), xy, 0) * row["height"] / max(row["measured_height"], 1)
                 tall = np.clip(here * rng.uniform(0.86, 1.03, len(xy)), 0.45 * row["height"], 1.15 * row["height"])
                 yield Plants.make(xy, species, tall, "forest", row["id"], seed=seed_of(row["id"]) + 1)
@@ -196,6 +218,9 @@ class Planter:
             xy = spread(cells, r, amount / 100 * wild, rng)
             if len(xy):
                 kinds = choose(row["undergrowth_species"], rng.random(len(xy)))
+                if "undergrowth_species" not in hand:
+                    c = np.clip(r.at(s.share, xy, 0) + 0.2 * r.at(s.hint, xy, 0), 0, 1)
+                    kinds = choose_each(("deciduous_sapling", "conifer_sapling", "bush"), np.column_stack((0.55 * (1 - c) + 0.15, 0.6 * c + 0.05, 0.3 * (1 - c) + 0.05)), rng.random(len(xy)))
                 lo, hi = np.array([UNDER.get(k, (0.8, 2.0)) for k in kinds]).T
                 tall = lo + (hi - lo) * rng.beta(1.3, 2.2, len(xy))
                 yield Plants.make(xy, np.where(kinds == "bush", "shrub_green", kinds), tall, "undergrowth", row["id"], seed=seed_of(row["id"]) + 2)
@@ -232,7 +257,12 @@ class Planter:
     def meadow(self):
         s, r = self.s, self.s.raster
         rng = np.random.default_rng(7)
-        cells = np.argwhere((s.kind == GROUND["meadow"]) & self.free & (s.canopy < TREE))
+        ditch = self.features.paint(r, [d.area for d in self.features.ditches])
+        marsh = s.kind == GROUND["marsh"]
+        grass = ((s.kind == GROUND["meadow"]) | ditch | marsh) & self.free & (s.canopy < TREE)
+        cells = np.argwhere(grass)
         patchy = np.clip(ndimage.gaussian_filter(rng.normal(size=r.shape), 5) * 18 + 1, 0.1, 3)[tuple(cells.T)] if len(cells) else 1.0
         xy = spread(cells, r, 0.05 * self.amount["meadow"] * patchy, rng, 0.5)
-        return Plants.make(xy, np.where(rng.random(len(xy)) < 0.8, "tall_grass", "flowers_meadow"), rng.uniform(0.4, 0.8, len(xy)), "undergrowth", "meadow", seed=8)
+        kinds = np.where(rng.random(len(xy)) < np.where(r.at(marsh, xy, False), 0.97, 0.8), "tall_grass", "flowers_meadow")
+        kinds = np.where(r.at(marsh, xy, False) & (rng.random(len(xy)) < 0.05), "shrub_green", kinds)                   # willow bushes
+        return Plants.make(xy, kinds, np.where(kinds == "shrub_green", 1.5, 1.0) * rng.uniform(0.4, 0.8, len(xy)), "undergrowth", "meadow", seed=8)
