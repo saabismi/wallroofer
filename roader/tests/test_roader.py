@@ -379,3 +379,39 @@ def test_sports_fields_are_left_to_landcoverer(tmp_path):
     gpd.GeoDataFrame(dict(kind=["surface", "ground"]), geometry=[field, street], crs="EPSG:3067").to_file(tmp_path / "places.geojson", driver="GeoJSON")
     assert cli.left_alone(dict(leave_source=[str(tmp_path / "places.geojson")]), "EPSG:3067").equals_exact(field, 0.01) or \
         cli.left_alone(dict(leave_source=[str(tmp_path / "places.geojson")]), "EPSG:3067").symmetric_difference(field).area < 0.1
+
+
+def test_another_year_shows_what_lies_in_the_shade(tmp_path):
+    asphalt, grass, dark = (125, 122, 112), (85, 115, 60), (30, 38, 44)
+    lot, shades = np.s_[:, 100:300], (np.s_[150:260, 60:340], np.s_[290:340, 60:340])       # the shadows of the two photos fall apart
+    for name, shade in zip(("now", "then"), shades):
+        rgb = np.empty((400, 400, 3), "u1")
+        rgb[:], rgb[lot], rgb[shade] = grass, asphalt, dark
+        with rasterio.open(tmp_path / f"{name}.tif", "w", driver="GTiff", width=400, height=400, count=3, dtype="uint8", crs="EPSG:3067",
+                           transform=rasterio.transform.from_origin(0, 80, 0.2, 0.2)) as f:
+            f.write(rgb.transpose(2, 0, 1))
+    p = photo.Photo(tmp_path / "now.tif")
+    at = np.random.default_rng(0).uniform(2, 78, (4000, 2))
+    on = (at[:, 0] > 21) & (at[:, 0] < 59)
+    p.learn(at[on], at[(at[:, 0] < 19) | (at[:, 0] > 61)])
+    asphalt_there, grass_there = np.array([[40.0, 40.0]]), np.array([[15.0, 40.0]])
+    assert p.dark.any() and abs(p.sample(p.hard, asphalt_there)[0]) < 0.1
+    p.see_through([tmp_path / "then.tif"])
+    assert p.sample(p.hard, asphalt_there)[0] > 0.4 and p.sample(p.hard, grass_there)[0] < -0.3 and not p.dark[110:120, 60:140].any()
+
+
+def test_no_driveway_joins_a_highway(tmp_path):
+    highway, street = shapely.box(0, 0, 80, 10), shapely.box(0, 72, 80, 80)
+    house = shapely.box(35, 20, 47, 30)
+    p = lawn(tmp_path, highway, street, shapely.box(30, 10, 52, 34), shapely.box(39, 30, 42, 72))      # paved right up to the highway
+    streets = shapely.union_all([highway, street])
+    found = shapely.union_all([g for g, _ in yards.find(p, [house], plan_with(streets), p.paint(house), highways=highway)])
+    assert not found.dwithin(highway, 2.5) and found.dwithin(street, 0.3)
+
+
+def test_calm_outlines_reach_the_wall_and_keep_the_grass():
+    lot, wall, strip = shapely.box(0, 2, 30, 20), shapely.box(0, -10, 30, 0), shapely.box(10, 18, 20, 25)
+    teeth = shapely.union_all([shapely.box(x, 20, x + 0.8, 21.2) for x in range(0, 30, 3)])
+    calm = shapes.calm(lot.union(teeth), wall, strip)
+    assert calm.dwithin(wall, 0.05) and calm.intersection(wall).area < 0.01 and calm.intersection(strip).area < 0.01
+    assert len(calm.exterior.coords) < 25

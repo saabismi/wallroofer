@@ -8,6 +8,7 @@
  "width": 10,
  "widest": 28,
  "surface": "asphalt",
+ "access": false,
  "sidewalk": {
   "from_photo": false,
   "surface": "asphalt"

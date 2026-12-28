@@ -45,6 +45,7 @@ def parser():
     g.add_argument("--tree-class", type=int, action="append", help="LAS class of trees; default 3, 4 and 5")
     g.add_argument("--detail-source", action="append", help="sharp photo (pixels of 0.3 m or less) for crossings and lane markings, a file or a folder with its map sheets; can be repeated, the best first; "
                    "default: the orthophoto, if it is sharp enough")
+    g.add_argument("--shade-source", action="append", help="photo of another year, whose shadows fall elsewhere: it tells what lies in the shade beside parking areas and yards; can be repeated")
     g.add_argument("--no-new-paths", action="store_true", default=None, help="only the paths of the map, none that are found in the photo")
     g.add_argument("--no-marks", action="store_true", default=None, help="leave out zebra crossings and lane markings")
     g.add_argument("--sea-source", help="sea areas; the ground under them is made flat")
@@ -91,7 +92,7 @@ def settings(argv):
     for key in (*inputs, "output_directory"):
         if not s.get(key):
             p.error(f"no {key.replace('_', ' ')} given")
-    for key in (*inputs, "parking_source", "polygon_source", "sea_source", "tree_source", "detail_source", "manifest", "library"):
+    for key in (*inputs, "parking_source", "polygon_source", "sea_source", "tree_source", "detail_source", "shade_source", "manifest", "library"):
         for path in s[key] if isinstance(s.get(key), list) else [s.get(key)]:
             if path and not Path(path).exists():
                 p.error(f"{key.replace('_', '-')}: {path} does not exist")
@@ -198,7 +199,17 @@ def find_lots(s, photo, network, library, built, specs, crs, drawn=None, leave=N
     everything = [network.pieces(c) for c in network.chains]
     paved = shapes.polygons(shapely.union_all([network.outline(c, m) for c, m in zip(network.chains, everything)]))
     lanes = shapes.polygons(shapely.union_all([network.outline(c, m) for c, m in zip(network.chains, everything) if c.kind == "car"]))
+    fast = network.highways()
+    if not fast.is_empty:
+        paved, lanes = (shapes.polygons(g.difference(fast)) for g in (paved, lanes))
+        beside = shapes.polygons(fast.buffer(shapes.APART))
+        built = built | photo.paint(beside)
     lots = shapes.parking(photo, paved, lanes, built, known)
+    if not fast.is_empty:
+        lots = [(shapes.opened(shapes.polygons(g.difference(beside)), 1.0) if g.intersects(beside) else g, facts) for g, facts in lots]
+    walls = shapes.polygons(shapely.union_all([paved, *([] if photo.roofs is None else [photo.roofs])]))
+    kept = shapely.union_all([*([] if photo.strips is None else [photo.strips]), *([] if fast.is_empty else [beside])])
+    lots = [(q, dict(facts)) for g, facts in lots for q in shapely.get_parts(shapes.calm(g, walls, kept)) if q.area > 8]
     if drawn is not None:                                         # a yard drawn by hand replaces what the photo shows there
         by_hand = shapely.union_all(shapely.force_2d(drawn.geometry.values))
         lots = [(g if g.disjoint(by_hand) else shapes.opened(shapes.polygons(g.difference(by_hand)), 1.5), facts) for g, facts in lots]
@@ -300,6 +311,10 @@ def run(s):
             lines, classes, levels, names = more
             network = roads.Roads(lines, classes, levels, names, library, photo, points, specs)
     network.measure()
+    photo.doubt()                                                 # only for lots and yards; the edges of the roads are measured by now
+    if s.get("shade_source"):
+        photo.see_through(np.atleast_1d(s["shade_source"]).tolist())
+        photo.rule_out(built, ~shapes.grown(ground, NO_GROUND))
     network.surfaces()
     log.info("road edges measured (%.0f s)", time.time() - started)
     network.crossings()
@@ -323,7 +338,7 @@ def run(s):
     only = shapely.union_all([grid.box(k) for k in chosen]).buffer(grid.size / 4) if chosen else None       # where the lines of parking spots are needed
     plan = tiles.Plan(network, lots, detail, only)
     if s.get("polygon_source") and not s.get("no_yards"):
-        found = described(yards.find(photo, shapely.get_parts(shapes.polygons(shapely.union_all(shapely.make_valid(prints)))), plan, built, drawn, leave), photo, library, specs)
+        found = described(yards.find(photo, shapely.get_parts(shapes.polygons(shapely.union_all(shapely.make_valid(prints)))), plan, built, drawn, leave, network.highways()), photo, library, specs)
         plan.add(found)
         lots += found
         log.info("%d yards and driveways (%.0f s)", len(found), time.time() - started)

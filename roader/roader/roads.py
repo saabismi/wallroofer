@@ -64,6 +64,16 @@ class Roads:
             ok &= ~mask[r, c]
         self.photo.learn(np.vstack([c.xy for c in self.chains if c.kind == "car"]), other[ok])
 
+    def highways(self):
+        """Roads that no driveway, yard or parking area may join: those whose style says so, and the ramps between them."""
+        shut = [any(self.styles[i].get("access") is False for i in np.unique(c.line)) for c in self.chains]
+        ends = [c.xy[[0, -1]] for c in self.chains]
+        if not any(shut):
+            return shapely.Polygon()
+        tree = cKDTree(np.vstack([c.xy for c, s in zip(self.chains, shut) if s]))
+        shut = [s or c.kind == "car" and (tree.query(e)[0] < 1.0).all() for c, s, e in zip(self.chains, shut, ends)]
+        return shapely.union_all([self.outline(c, self.pieces(c)) for c, s in zip(self.chains, shut) if s])
+
     def measure(self):
         """Edges of all roads, then their sidewalks."""
         for c, level in zip(self.chains, self.level):

@@ -27,10 +27,11 @@ def paved(photo, houses, built, taken):
     """Paved ground beside buildings that the photo shows clearly, as calm polygons."""
     near = shapes.grown(photo.paint(houses), NEAR)
     room = near & ~built & ~taken
-    hard = (photo.hard > np.where(photo.dark, 0.35, PAVED)) & ~photo.covered & room
-    hard = ndimage.binary_opening(hard, shapes.disc(1.0))
+    hard = (photo.hard > np.where(photo.shade > 0.5, 0.35, PAVED)) & ~photo.covered & room
+    hard = ndimage.binary_opening(hard | taken, shapes.disc(1.0)) & hard
     hard = shapes.shrunk(shapes.grown(hard, 1.8), 1.8) & room                       # cars, their shadows and single trees
-    hard = shapes.grown(shapes.shrunk(hard, 1.3), 1.3) & hard
+    whole = hard | taken                                                            # a driveway goes on right up to its street or lot
+    hard = shapes.grown(shapes.shrunk(whole, 1.3), 1.3) & hard
     label, count = ndimage.label(hard)
     keep = np.bincount(label.ravel(), minlength=count + 1) * photo.pixel.prod() > AREA
     keep[0] = False
@@ -116,7 +117,7 @@ def driveways(photo, houses, pieces, streets, foot, built):
     shapely.prepare(foot)
     far = [g for g in houses if g.area > HOUSE and not streets.dwithin(g, REACHED) and not foot.dwithin(g, DOOR)]
     far = [shapely.Polygon(g.exterior).buffer(2.5, join_style="mitre") for g in far]
-    far += [g for g in pieces if g.area > 2 * AREA and not streets.dwithin(g, 1.5) and not foot.dwithin(g, 1.5)]
+    far += [g for g in pieces if g.area > 2 * AREA and not streets.dwithin(g, 0.3) and not foot.dwithin(g, 0.3)]
     ways = Ways(photo, streets, foot, built)
     far = [g for h in far for g in shapely.get_parts(shapes.polygons(h)) if g.area > 1]
     waiting = {n: ways.to(g)[1] for n, g in enumerate(far)}                   # the nearest first; the next houses go on from its driveway
@@ -139,17 +140,22 @@ def driveways(photo, houses, pieces, streets, foot, built):
     return out
 
 
-def find(photo, houses, plan, built, drawn=None, leave=None):
+def find(photo, houses, plan, built, drawn=None, leave=None, highways=None):
     """Yards as (polygon, facts): paved ground beside houses that a street or a driveway reaches, and the driveways themselves.
 
     `drawn`: yards drawn by hand, a table with an attribute `surface`; they win over what the photo shows.
     `leave`: places that stay free, such as sports fields and pools.
+    `highways`: roads that no driveway joins or crosses.
     """
     zone = lambda *kinds: plan.zone("main", *kinds)
     streets, foot = zone("lane", "lot"), zone("foot", "walk")
     taken = shapely.union_all([streets, foot, plan.islands, plan.zone("low", "lane", "walk", "foot"), plan.decks])
     roofs = shapely.union_all(shapely.buffer(houses, 0.3, join_style="mitre"))
     leave = shapely.Polygon() if leave is None else leave
+    if highways is not None and not highways.is_empty:
+        beside = shapes.polygons(highways.buffer(shapes.APART))
+        streets = shapes.polygons(streets.difference(beside))
+        leave = shapes.polygons(leave.union(beside))
     built = built | photo.paint(leave.buffer(1.0))
     houses = [g for g in houses if g.intersects(shapely.box(*photo.bounds))]
     by_hand = []
@@ -173,6 +179,9 @@ def find(photo, houses, plan, built, drawn=None, leave=None):
     out = [(g, dict(mapped=0.0, visible=1.0, yard="drawn", drawn=surface)) for g, surface in by_hand if not g.is_empty]
     passage = drives.buffer(0.6).difference(shapely.union_all(houses)).intersection(shapely.union_all([taken, roofs.buffer(0.7)]))      # a tight place between two houses
     whole = shapes.polygons(shapely.union_all([whole, shapes.polygons(passage.difference(taken))]))
+    walls = shapes.polygons(shapely.union_all([taken, roofs]))
+    whole = shapes.calm(whole, walls, leave if photo.strips is None else leave.union(photo.strips))
+    whole = shapes.polygons(shapely.union_all([whole, drives.difference(shapely.union_all([walls, leave]))]))       # nothing breaks a driveway
     for g in shapely.get_parts(whole):
         if g.area < 0.5 * AREA or not g.intersects(ways):                                  # nothing without a way to it
             continue
