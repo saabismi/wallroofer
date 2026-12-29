@@ -78,7 +78,8 @@ def corners(chain, half, mask):
     """Discs that fill the outside of sharp bends."""
     turn = np.einsum("ij,ij->i", chain.side[:-1], chain.side[1:])
     at = np.flatnonzero((turn < 0.95) & mask)
-    return shapely.union_all(shapely.buffer(shapely.points(chain.xy[at + 1]), half[at + 1], quad_segs=4)) if len(at) else shapely.Polygon()
+    middle = chain.xy + chain.side * chain.edges.shift[:, None]
+    return shapely.union_all(shapely.buffer(shapely.points(middle[at + 1]), half[at + 1], quad_segs=4)) if len(at) else shapely.Polygon()
 
 
 def rounded(area, places):

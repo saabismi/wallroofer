@@ -25,6 +25,7 @@ CLEAR_HEIGHT = dict(car=4.5, foot=3.0)   # metres left free above a road or path
 BESIDE = 0.3            # metres between the edge of the road and the wall of the tunnel
 THIN_WALL = 7.0         # metres; roads closer together than this share one opening
 PILLARS, PILLAR = 8, 0.6    # metres from one pillar to the next in such an opening, and from the edge of a road to a pillar's middle
+ASHORE = 10.0            # metres from the free end of a bridge within which the ground tells its height
 CROSSED = 30            # metres around a crossing where the lower road has no say in the height of the bridge
 
 
@@ -98,6 +99,18 @@ class Roads:
                 if c.inside[a:b].mean() > 0.4:
                     level[a:b] = 0
             self.level[n] = level
+
+    def free_ends(self, points):
+        """A bridge that meets no other road, such as one to an islet, lies on the ground at its ends."""
+        out, tree = [], None
+        for n, c in enumerate(self.chains):
+            for k, end in ((0, c.ends[0]), (len(c) - 1, c.ends[1])):
+                if self.level[n][k] == 1 and self.ends[end] == 1:
+                    tree = tree or cKDTree(points[:, :2])
+                    d, i = tree.query(c.xy[k], k=min(10, len(points)))
+                    if (d < ASHORE).any():
+                        out.append((n, k, float(np.median(points[i[d < ASHORE], 2]))))
+        return out
 
     def passages(self, buildings):
         """What the buildings have to leave free: (polygon, facts) of the roads inside them and a metre more at both ends, and points of pillars
@@ -381,7 +394,7 @@ class Roads:
         """Heights of all stations. A lower road without points of its own gets the usual clearance; a footpath follows its stairs."""
         half = [c.edges.outer.max(0) for c in self.chains]
         z, used = heights.solve(self.chains, half, self.level, points)
-        fixed = self.shared_decks(z) + self.on_stairs(stairs)
+        fixed = self.shared_decks(z) + self.on_stairs(stairs) + self.free_ends(points)
         if fixed:
             z, used = heights.solve(self.chains, half, self.level, points, fixed)
         for b in self.bridges:
