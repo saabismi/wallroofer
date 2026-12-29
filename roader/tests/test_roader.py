@@ -810,3 +810,9 @@ def test_lots_without_notches_and_without_a_core_get_a_shape(tmp_path):
 def test_a_lot_too_narrow_for_rows_gets_no_spots():
     assert spots.lay_out(shapely.box(0, 0, 150, 1.5)) is None
     assert spots.lay_out(shapely.Polygon()) is None
+
+
+def test_lanes_cut_to_a_mix_of_shapes_are_fine_for_a_bay():
+    lot = shapely.box(0, 0, 40, 20)
+    lanes = shapely.GeometryCollection([shapely.box(-60, 25, 60, 32), shapely.LineString([(0, 24), (5, 24)])])
+    assert clean.bay(lot, lanes).is_empty

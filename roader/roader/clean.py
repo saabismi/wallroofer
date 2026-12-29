@@ -429,7 +429,7 @@ def bay(g, lanes):
 
     The lot keeps the distance to the road there that it has along the grass beside it.
     """
-    edge = shapes.around(lanes, g.buffer(BESIDE + 2)).boundary.intersection(g.buffer(BESIDE))
+    edge = shapes.polygons(shapes.around(lanes, g.buffer(BESIDE + 2))).boundary.intersection(g.buffer(BESIDE))
     edge = shapely.line_merge(edge) if edge.geom_type == "MultiLineString" else edge
     out = []
     for line in shapes.parts(edge):
