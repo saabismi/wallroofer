@@ -810,3 +810,22 @@ def test_lots_without_notches_and_without_a_core_get_a_shape(tmp_path):
 def test_a_lot_too_narrow_for_rows_gets_no_spots():
     assert spots.lay_out(shapely.box(0, 0, 150, 1.5)) is None
     assert spots.lay_out(shapely.Polygon()) is None
+
+
+def test_lanes_cut_to_a_mix_of_shapes_are_fine_for_a_bay():
+    lot = shapely.box(0, 0, 40, 20)
+    lanes = shapely.GeometryCollection([shapely.box(-60, 25, 60, 32), shapely.LineString([(0, 24), (5, 24)])])
+    assert clean.bay(lot, lanes).is_empty
+
+
+def test_a_bridge_to_an_islet_lies_on_the_ground_at_its_ends():
+    area = crossing_of(("foot", "foot"))
+    area.level = [np.ones(121, int), np.zeros(121, int)]
+    ground = np.array([(-60.0, 1, 2.0), (-61, 0, 2.0), (60, 1, 1.4), (61, 0, 1.4), (0, 30, 9.0)])
+    assert area.free_ends(ground) == [(0, 0, 2.0), (0, 120, 1.4)]
+
+
+def test_every_road_class_of_the_map_has_a_style():
+    from roader.library import Library
+    known = Library(Path(roads.__file__).parent / "data").by_class
+    assert {"12111", "12112", "12121", "12122", "12131", "12132", "12141", "12313", "12314", "12316"} <= set(known)
