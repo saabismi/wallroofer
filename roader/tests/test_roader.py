@@ -780,3 +780,33 @@ def test_a_road_inside_a_drawn_yard_gets_its_surface():
     area.styles, area.surface = [dict(changed=set()), dict(changed=set())], [("asphalt", 0.8, "photo colour", 0.03)] * 2
     area.drawn_surfaces(gpd.GeoDataFrame(dict(surface=["gravel"]), geometry=[shapely.box(-5, -2, 35, 2)], crs="EPSG:3067"))
     assert [s[0] for s in area.surface] == ["gravel", "asphalt"]
+
+
+def test_a_lot_in_several_parts_or_none_can_have_islands(tmp_path):
+    left, right, bed = shapely.box(5, 5, 33, 45), shapely.box(37, 5, 65, 45), shapely.box(17, 12, 19, 38)
+    p = lawn(tmp_path, shapely.union_all([left, right]).difference(bed))
+    both = shapely.union_all([left, right])
+    found = clean.islands(clean.Worth(p, both, shapely.Polygon()), both)
+    assert found.intersection(bed).area > 0.6 * bed.area
+    assert clean.islands(clean.Worth(p, both, shapely.Polygon()), shapely.Polygon()).is_empty
+
+
+def test_one_odd_lot_does_not_stop_the_run(tmp_path, monkeypatch, caplog):
+    area = shapely.box(5, 5, 35, 35)
+    p = lawn(tmp_path, area)
+    monkeypatch.setattr(clean, "lot", lambda *a: 1 / 0)
+    (g, _), = clean.everything(p, [(area, {})], shapely.Polygon(), shapely.Polygon())[0]
+    assert g.equals(area) and "20, 20" in caplog.text
+
+
+def test_lots_without_notches_and_without_a_core_get_a_shape(tmp_path):
+    whole, thin = shapely.box(5, 5, 35, 35), shapely.box(5, 40, 78, 45)                # nothing to close; nowhere wide enough to fit
+    p = lawn(tmp_path, shapely.union_all([whole, thin]))
+    assert clean.closed(whole, shapely.Polygon()).equals(whole)
+    assert clean.lot(p, whole, shapely.Polygon()).area == pytest.approx(900, rel=0.1)
+    assert clean.lot(p, thin, shapely.Polygon()).area == pytest.approx(thin.area, rel=0.2)
+
+
+def test_a_lot_too_narrow_for_rows_gets_no_spots():
+    assert spots.lay_out(shapely.box(0, 0, 150, 1.5)) is None
+    assert spots.lay_out(shapely.Polygon()) is None

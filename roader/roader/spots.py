@@ -24,11 +24,11 @@ PAINT = 0.10                # metres; width of a line
 def sides(lot):
     """The even sides of the outline and of the islands in it, each as points with the lot on the left."""
     out = []
-    whole = shapes.polygons(shapely.union_all([shapely.Polygon(p.exterior) for p in shapely.get_parts(lot)]))
+    whole = shapes.polygons(shapely.union_all([shapely.Polygon(p.exterior) for p in shapes.parts(lot)]))
     whole = whole.buffer(NOTCH, join_style="mitre").buffer(-2 * NOTCH, join_style="mitre").buffer(NOTCH, join_style="mitre")
-    islands = [shapely.Polygon(r) for p in shapely.get_parts(lot) for r in p.interiors]
+    islands = [shapely.Polygon(r) for p in shapes.parts(lot) for r in p.interiors]
     even = shapes.polygons(whole.simplify(EVEN).difference(shapely.union_all(shapely.simplify(islands, 0.7)) if islands else shapely.Polygon()))
-    for p in shapely.get_parts(even):
+    for p in shapes.parts(even):
         for ring in (p.exterior, *p.interiors):
             xy = shapely.get_coordinates(shapely.LinearRing(ring))[:-1]
             if shapely.is_ccw(ring) != (ring is p.exterior or ring.equals(p.exterior)):
@@ -63,11 +63,11 @@ def stations(line, start):
 
 def passages(lot):
     """The narrow places that lead from one part of a lot to another."""
-    wide = shapely.get_parts(lot.buffer(-NARROW)).tolist()
+    wide = shapes.parts(lot.buffer(-NARROW)).tolist()
     if len(wide) < 2:
         return shapely.Polygon()
     wide = [g.buffer(NARROW * 1.02) for g in wide]
-    left = [p for p in shapely.get_parts(shapes.polygons(lot.difference(shapely.union_all(wide)))) if sum(p.dwithin(g, 0.1) for g in wide) > 1]
+    left = [p for p in shapes.parts(shapes.polygons(lot.difference(shapely.union_all(wide)))) if sum(p.dwithin(g, 0.1) for g in wide) > 1]
     return shapely.union_all(left).buffer(1.0) if left else shapely.Polygon()
 
 
@@ -81,7 +81,7 @@ class Lot:
         self.keep = shapely.union_all([shapely.Point(g).buffer(GATE) for g in gates]) if len(gates) else shapely.Polygon()
         self.keep = self.keep.union(passages(lot))
         self.spots, self.fronts, self.rows = shapely.Polygon(), shapely.Polygon(), []
-        empty = shapely.get_parts(shapes.polygons(lot.buffer(-LANE / 2 + 0.05)))
+        empty = shapes.parts(shapes.polygons(lot.buffer(-LANE / 2 + 0.05)))
         self.apart = [p for p in empty if not any(p.dwithin(shapely.Point(g), LANE + 1) for g in gates)]
 
     def fit(self, line, both=False):
@@ -128,7 +128,7 @@ class Lot:
     def reached(self, spots):
         """The ground that a car can get to from the ways in, when `spots` are taken."""
         way = shapes.polygons(self.lot.difference(spots).buffer(-LANE / 2 + 0.05))
-        parts = shapely.get_parts(way).tolist()
+        parts = shapes.parts(way).tolist()
         if not parts:
             return shapely.Polygon()
         at = [p for p in parts if any(p.dwithin(shapely.Point(g), LANE + 1) for g in self.gates)]
@@ -179,7 +179,7 @@ def middle(lot, side):
         ahead, back = xy[-1] - xy[-2], xy[0] - xy[1]
         far = lambda v: v / max(np.linalg.norm(v), 1e-9) * 200
         g = shapely.LineString(np.vstack((xy[0] + far(back), xy, xy[-1] + far(ahead))))
-        parts = [p for p in shapely.get_parts(g.intersection(lot)) if p.geom_type == "LineString" and p.length > SIDE]
+        parts = [p for p in shapes.parts(g.intersection(lot)) if p.geom_type == "LineString" and p.length > SIDE]
         if not parts:
             return
         yield from parts
@@ -198,7 +198,7 @@ def seen(rows, look):
 
 def even_outline(lot):
     """The outer edges of a lot, without its islands."""
-    return shapely.union_all([p.exterior for p in shapely.get_parts(lot)])
+    return shapely.union_all([p.exterior for p in shapes.parts(lot)])
 
 
 def lay_out(lot, gates=(), look=None):

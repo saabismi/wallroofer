@@ -3,6 +3,7 @@
 The photo says for each place how much it looks like asphalt. A shape is good when it covers much asphalt and little else, and
 each corner has its price. So a side stays straight past a parked car, a crown or a shadow.
 """
+import logging
 import os
 from concurrent.futures import ThreadPoolExecutor
 
@@ -12,6 +13,7 @@ from scipy import ndimage
 
 from . import shapes
 
+log = logging.getLogger("roader")
 CELL = 0.4
 PRICE = 9.0             # square metres of asphalt that a corner must be worth
 CROOKED = 4.0           # the same for a side that runs neither along nor across the lot
@@ -220,7 +222,11 @@ def strip(xy, weight):
 
 
 def islands(worth, outside):
-    """Strips and islands of grass inside a clean outline."""
+    """Strips and islands of grass inside a clean outline, which may have fallen into several parts."""
+    rims = [p.exterior for p in shapes.parts(outside)]
+    if not rims:
+        return shapely.Polygon()
+    rim = shapely.union_all(rims)
     looks = ndimage.gaussian_filter(worth.looks, 0.7)
     h, w = looks.shape
     grid = np.stack(np.meshgrid(np.arange(w), np.arange(h)), -1) * CELL + worth.origin
@@ -237,7 +243,7 @@ def islands(worth, outside):
     for xy, weight in found:
         shape = shapely.union_all(shapely.box(*(xy - CELL / 2).T, *(xy + CELL / 2).T))
         fat = shapes.polygons(shapes.opened(shape.buffer(0.3), STRIP[1] / 2 + 0.3))
-        fat = [p for p in shapely.get_parts(fat) if p.area > ISLE and long_and_wide(p)[0] < 2.2 * long_and_wide(p)[1]]
+        fat = [p for p in shapes.parts(fat) if p.area > ISLE and long_and_wide(p)[0] < 2.2 * long_and_wide(p)[1]]
         blobs += fat
         fat = shapely.union_all(fat)
         slim = ~shapely.contains_xy(fat.buffer(0.5), xy) if not fat.is_empty else np.ones(len(xy), bool)
@@ -263,7 +269,7 @@ def islands(worth, outside):
         g = shapes.polygons(shapely.simplify(g, 0.6).buffer(-2.0).buffer(2.0)) if g.area > 40 else shapes.polygons(shapely.simplify(g, 0.8).buffer(-0.8).buffer(0.8))
         if g.area > ISLE / 2:
             round_ones.append(g)
-    sides = [shapely.LineString(p) for p in zip(shapely.get_coordinates(shapely.simplify(outside.exterior, 1.0)), shapely.get_coordinates(shapely.simplify(outside.exterior, 1.0))[1:])] if outside.geom_type == "Polygon" else []
+    sides = [shapely.LineString(p) for xy in (shapely.get_coordinates(shapely.simplify(g, 1.0)) for g in rims) for p in zip(xy, xy[1:])]
     sides = [g for g in sides if g.length > 0.3 * max(q.length for q in sides)]
     out = []
     while strips:                                                  # the longest first, with every piece that lies in its line
@@ -283,7 +289,7 @@ def islands(worth, outside):
             continue
         line, wide = band
         full = line.buffer(wide / 2, cap_style="flat")
-        if len(xy) * CELL**2 < 0.45 * full.area or line.length < 25 and line.distance(outside.exterior) < 4 and aslant(line, outside):
+        if len(xy) * CELL**2 < 0.45 * full.area or line.length < 25 and line.distance(rim) < 4 and aslant(line, rim):
             continue                                               # mostly bare ground, or the edge of the lot
         ends = shapely.get_coordinates(line)
         aim = way(ends[-1] - ends[0])
@@ -302,10 +308,10 @@ def islands(worth, outside):
     return shapes.polygons(shapely.union_all([*out, *kept])) if out or kept else shapely.Polygon()
 
 
-def aslant(line, outside):
+def aslant(line, rim):
     """Whether a short strip lies beside the edge of the lot and is only what the clean outline left over there."""
     ends = shapely.points(shapely.get_coordinates(line)[[0, -1]])
-    return shapely.distance(ends, outside.exterior).max() < line.length
+    return shapely.distance(ends, rim).max() < line.length
 
 
 def where_near(p, grid, far):
@@ -389,7 +395,7 @@ def tidy(g, r=1.1):
 def closed(whole, apart):
     """The outline over long, narrow notches: a strip of grass between two rows that is open at one end is still a strip inside the lot."""
     filled = []
-    for p in shapely.get_parts(shapes.polygons(whole.buffer(NOTCH).buffer(-NOTCH).difference(whole).buffer(-0.2).buffer(0.2))):
+    for p in shapes.parts(shapes.polygons(whole.buffer(NOTCH).buffer(-NOTCH).difference(whole).buffer(-0.2).buffer(0.2))):
         long, wide = long_and_wide(p)
         if long > 2 * LONG and p.area / long < 1.6 * STRIP[1] and p.intersection(apart).area < 0.1 * p.area:
             filled.append(p.buffer(0.25))
@@ -400,12 +406,12 @@ def lot(photo, g, apart):
     """A clean shape in place of a detected lot. `apart`: roads and buildings, which cut it."""
     if g.area < LEAST:
         return shapes.polygons(tidy(g).difference(apart))
-    whole = shapes.polygons(shapely.union_all([shapely.Polygon(p.exterior) for p in shapely.get_parts(g)]))
+    whole = shapes.polygons(shapely.union_all([shapely.Polygon(p.exterior) for p in shapes.parts(g)]))
     apart = shapes.around(apart, whole.buffer(MARGIN + 3))
     whole = closed(whole, apart)
     core = whole.buffer(-ARM).buffer(ARM)
     out = []
-    for p in shapely.get_parts(core):
+    for p in shapes.parts(core):
         worth = Worth(photo, p, apart)
         if p.area < LEAST / 2 or worth.value[within(p.buffer(-0.5), worth.grid)].mean() < PALE:           # small, or not asphalt
             out.append(tidy(p.intersection(g)))
@@ -414,7 +420,7 @@ def lot(photo, g, apart):
         outline = shapes.opened(curved(fitted(worth, ring)), 0.5)
         out.append(outline.difference(islands(worth, outline.difference(apart.buffer(1.0)))))
     clean = shapes.polygons(shapely.union_all(out))
-    arms = [a for a in shapely.get_parts(tidy(shapes.polygons(g.difference(core.buffer(0.3))))) if a.area > 12]
+    arms = [a for a in shapes.parts(tidy(shapes.polygons(g.difference(core.buffer(0.3))))) if a.area > 12]
     return shapes.polygons(shapely.union_all([clean, *shapely.buffer(arms, 0.4)]).difference(apart))
 
 
@@ -426,7 +432,7 @@ def bay(g, lanes):
     edge = shapes.around(lanes, g.buffer(BESIDE + 2)).boundary.intersection(g.buffer(BESIDE))
     edge = shapely.line_merge(edge) if edge.geom_type == "MultiLineString" else edge
     out = []
-    for line in shapely.get_parts(edge):
+    for line in shapes.parts(edge):
         if line.geom_type != "LineString" or line.length < 3 * BAY[0]:
             continue
         at = shapely.line_interpolate_point(line, np.arange(0, line.length, 1.0))
@@ -446,7 +452,7 @@ def bay(g, lanes):
 
 def without_crumbs(g):
     """Without holes too small for an island."""
-    return shapely.union_all([shapely.Polygon(p.exterior, [r for r in p.interiors if shapely.Polygon(r).area > CRUMB]) for p in shapely.get_parts(g)])
+    return shapely.union_all([shapely.Polygon(p.exterior, [r for r in p.interiors if shapely.Polygon(r).area > CRUMB]) for p in shapes.parts(g)])
 
 
 def everything(photo, found, lanes, apart, only=None, entries=()):
@@ -454,6 +460,12 @@ def everything(photo, found, lanes, apart, only=None, entries=()):
     they are needed."""
     before, bays = [g for g, _ in found], []
     tree = shapely.STRtree(before)
+    def safe(n):
+        try:
+            return one(n)
+        except Exception as e:                                     # one odd lot must not stop a run of hours
+            log.warning("the parking lot at %.0f, %.0f keeps its detected shape: %s: %s", *before[n].representative_point().coords[0], type(e).__name__, e)
+            return before[n]
     def one(n):
         g = before[n]
         if only is not None and not only.intersects(g):
@@ -473,5 +485,5 @@ def everything(photo, found, lanes, apart, only=None, entries=()):
             new = shapes.opened(shapes.polygons(new.difference(found)), 0.5)
         return new
     with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
-        new = list(pool.map(one, range(len(found))))
+        new = list(pool.map(safe, range(len(found))))
     return [(g, facts) for g, (_, facts) in zip(new, found) if g.area > 8], shapely.union_all(bays)
