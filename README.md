@@ -16,8 +16,15 @@ Usage in its simplest form (for more detailed instructions see [Usage](docs/usag
 ```shell
 wallroofer pointcloud.laz footprints.gpkg output
 ```
+## Showcase of the results inside GODOT, the open source game engine
+![ESSO Petrol station in Niittykumpu, espoo](https://github.com/saabismi/wallroofer/blob/main/screenshots/2026-12-29%2012_52_44-Tapio-ota_viewer%20(DEBUG)%20esso.png?raw=true)
+![Kehä 1 in Keilaniemi, with noise barrier walls](https://github.com/saabismi/wallroofer/blob/main/screenshots/2026-12-28%2023_31_02-Tapio-ota_viewer%20(DEBUG)%20meluaita.png?raw=true)
+![An early version of the road markings](https://github.com/saabismi/wallroofer/blob/main/screenshots/2026-12-29%2012_53_52-Tapio-ota_viewer%20(DEBUG)%20tiemerkinn%C3%A4t.png?raw=true)
+![Buildings in Sateenkuja, Tapiola](https://github.com/saabismi/wallroofer/blob/main/screenshots/2026-12-29%2013_52_03-Tapio-ota_viewer%20(DEBUG)%20sateenkuja.png?raw=true)
+![Aerial view of Southern Tapiola](https://github.com/saabismi/wallroofer/blob/main/screenshots/2026-12-29%2013_59_13-Tapio-ota_viewer%20(DEBUG)%20elosalamantie.png?raw=true)
 
-Disclaimer: the making of this roofer fork has involved extensive use of AI. Some people have mixed or negative feelings towards things made with AI, which is why this is explicitly disclosed here. For me AI is a tool that allows me to implement projects and ideas that I have been dreaming of making for some 10 years already (modeling the area of Tapiola and Otaniemi as they were in the early 2000s, before they faced extensive demolition and new construction as well as trees being cut). There are certain philosophies towards AI in this project: even though by default textures, tree models, etc might be created using AI generated scripts, the project is built in a way that allows for changing all of those to human-made ones with relative ease.
+## AI Disclaimer
+The making of this roofer fork has involved extensive use of AI. Some people have mixed or negative feelings towards things made with AI, which is why this is explicitly disclosed here. For me AI is a tool that allows me to implement projects and ideas that I have been dreaming of making for some 10 years already (modeling the area of Tapiola and Otaniemi as they were in the early 2000s, before they faced extensive demolition and new construction as well as trees being cut). There are certain philosophies towards AI in this project: even though by default textures, tree models, etc might be created using AI generated scripts, the project is built in a way that allows for changing all of those to human-made ones with relative ease.
 
 ## Highlights (AI written)
 - Works with sparse national lidar, such as the National Land Survey of Finland's 0.5 points/m² data.
