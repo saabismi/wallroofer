@@ -1,6 +1,6 @@
 # Generator issues and plans
 
-Updated 2026-12-29 21:50 (Helsinki time)
+Updated 2026-12-29 22:07 (Helsinki time)
 
 This is the to-do list for the generator.
 
@@ -117,6 +117,9 @@ Picture: I19_hakalehto_pit.png (E 378053, N 6672441, heading 87).
 
 ### I20: Neste Otaniemi canopy
 At least on this canopy you can see through some faces from their opposite side. The stepped shape is only on the long side; it should continue all the way around the canopy, also around the ends, with a curve if needed.
+
+### I21: Grassy areas look flat
+There should be small, simple grass objects in grassy areas, except in parks. Now the terrain looks quite flat, with almost no grass plants.
 
 ## Plan details
 
