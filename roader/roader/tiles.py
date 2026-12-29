@@ -216,6 +216,14 @@ class Plan:
     @staticmethod
     def spots(lot, taken, lanes, look):
         """Lines between the parking spots of one lot, a list for each row."""
+        try:
+            return Plan.spot_lines(lot, taken, lanes, look)
+        except Exception as e:                                     # one odd lot must not stop a run of hours
+            log.warning("the parking lot at %.0f, %.0f gets no spots: %s: %s", *lot.representative_point().coords[0], type(e).__name__, e)
+            return []
+
+    @staticmethod
+    def spot_lines(lot, taken, lanes, look):
         out = []
         for g in shapely.get_parts(shapes.polygons(lot.difference(shapes.around(taken, lot)))):
             if g.area > spots.LEAST:

@@ -35,6 +35,12 @@ def polygons(g):
     return shapely.union_all(parts) if parts else shapely.Polygon()
 
 
+def parts(g):
+    """The parts of a geometry. shapely.get_parts gives one empty polygon for an empty polygon, which has no corners and no size."""
+    found = shapely.get_parts(g)
+    return found[~shapely.is_empty(found)]
+
+
 def around(g, place):
     """The part of a large geometry near a small one: quick, and the same as before for everything done inside `place`."""
     x0, y0, x1, y1 = place.bounds
