@@ -1,6 +1,6 @@
 # Generator issues and plans
 
-Updated 2026-12-29 22:07 (Helsinki time)
+Updated 2026-12-30 16:22 (Helsinki time)
 
 This is the to-do list for the generator.
 
@@ -121,6 +121,9 @@ At least on this canopy you can see through some faces from their opposite side.
 ### I21: Grassy areas look flat
 There should be small, simple grass objects in grassy areas, except in parks. Now the terrain looks quite flat, with almost no grass plants.
 
+### I22: Car steering at speed
+In the Godot viewer, the maximum steering angle of the car must not get smaller as the speed rises; now it is annoying to drive fast because the car doesn't steer properly. The same fix is wanted in Historyviewer (H10 in that repository's issues-plans.md).
+
 ## Plan details
 
 ### P1: Command center
@@ -128,6 +131,8 @@ A GUI "hub" for the three programs that sets the toml parameters. You can use yo
 
 ### P2: Street lights
 Pole and lamp are separate objects, chosen by separate logics (one pole can carry different lamps in different places and the other way round), using your hand-made models. It runs as its own command after roader. It must work without your painted light layer but can use it, adjusting positions to roader's roads. There is a third type for the light source (mercury, high or low pressure sodium, metal halide; no LEDs in 2004). You split the models into poles and lamps and give a table of types; the QGIS area layer is made together after that. Espoo's present poles are not used at first. Night lighting in Godot is not a priority. Plan: https://claude.ai/artifact/7H1LBArQwRMx8sWbxMB99y
+
+Street lights should also be added to Historyviewer when roader gets them (HP1 in the historical_city_model list).
 
 ### P3: Street signs and bus stops
 You asked where street signs, street lights and bus stops belong. The unanswered suggestion was an optional step in roader. An idea only, not a decision to build.
