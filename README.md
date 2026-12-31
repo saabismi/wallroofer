@@ -36,6 +36,7 @@ The making of this roofer fork has involved extensive use of AI. Some people hav
 ## Documentation (AI written)
 
 - [Usage](docs/usage.md): installing, running, the config file, and changing the result
+- [Adding your own model](docs/own-models.md): how to get a model you made yourself into the Godot viewer, and what Aikalaatikko shows
 - [How it works, and how it differs from roofer](wallroofer/docs/how-it-works.md)
 - [The original roofer README](README-old.md). Roofer's own documentation is still in [docs](docs), and its C++ source code is unchanged.
 
