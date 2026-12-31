@@ -1,6 +1,6 @@
 # Generator issues and plans
 
-Updated 2026-12-30 16:22 (Helsinki time)
+Updated 2026-12-31 12:43 (Helsinki time)
 
 This is the to-do list for the generator.
 
@@ -45,9 +45,9 @@ An issue can belong to several programs. It stays open until every part is done.
 | P5 | viewer | VR viewing with the Varjo headset | Plan written |
 | P6 | roader, landcoverer | Remaining Maastotietokanta features: piers, sports areas, chimneys, masts and towers, reeds, boulders and rocks, storage areas, more marsh detail | On hold |
 | P7 | wallroofer | Hand-read facades of more large buildings from photos | On hold |
-| P8 | all, viewers | Name tiles by real coordinates, 200 m tiles by default, any extent can be extended later | Planned |
-| P9 | all | One shared .toml config file for wallroofer, roader and landcoverer | Planned |
-| P10 | all, viewers | The programs must not rely on the Godot viewer's folder | Partly done: run_all.bat no longer copies to the viewer |
+| P8 | all, viewers | Name tiles by real coordinates, 200 m tiles by default, any extent can be extended later | Started 2026-12-31 |
+| P9 | all | One shared .toml config file for wallroofer, roader and landcoverer | Approved: the tile naming thread does it with P8 |
+| P10 | all, viewers | The programs must not rely on the Godot viewer's folder | Approved: the tile naming thread does the rest with P8 |
 
 ## Issue details
 
@@ -123,6 +123,9 @@ There should be small, simple grass objects in grassy areas, except in parks. No
 
 ### I22: Car steering at speed
 In the Godot viewer, the maximum steering angle of the car must not get smaller as the speed rises; now it is annoying to drive fast because the car doesn't steer properly. The same fix is wanted in Historyviewer (H10 in that repository's issues-plans.md).
+
+### I23: Piers must reach the shore
+Piers should be extended to the shore even when the image they are read from, or the Maastotietokanta data, doesn't take them all the way there. To be done when landcoverer gets generator changes next.
 
 ## Plan details
 
