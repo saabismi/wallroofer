@@ -57,3 +57,11 @@ water-level = 0.5                                                # metres
 
 [wallroofer]
 point-cloud = "testdata/tapiola_otaniemi_keilaniemi/points_2004.laz"          # from wallroofer/tools/points_2004.py
+
+[[data.own-models]]
+file = "models/aslakki.glb"
+points = "models/aslakki_gcp.csv"
+
+[[data.own-models]]
+file = "models/maarintalo.glb"
+points = "models/maarintalo_gcp.csv"

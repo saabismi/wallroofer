@@ -1,6 +1,6 @@
 # Generator issues and plans
 
-Updated 2026-12-31 14:00 (Helsinki time)
+Updated 2026-12-31 14:46 (Helsinki time)
 
 This is the to-do list for the generator.
 
@@ -126,6 +126,12 @@ In the Godot viewer, the maximum steering angle of the car must not get smaller 
 
 ### I23: Piers must reach the shore
 Piers should be extended to the shore even when the image they are read from, or the Maastotietokanta data, doesn't take them all the way there. To be done when landcoverer gets generator changes next.
+
+### I24: Invalid value in cast at cli.py:199
+The wallroofer run prints this warning, reproduced at least once by Samuli on 2026-12-31:
+RuntimeWarning: invalid value encountered in cast
+  (i0, j0), (i1, j1) = (np.floor((np.array(p) - self.low) / self.cell).astype(int) for p in ((x0, y0), (x1, y1)))
+Claude's reading, not checked: a point or bounding corner with NaN or infinite coordinates, or a cell size of zero, turns into an invalid integer cell index. Find the input that produces it, check that the run still skips or handles it cleanly, and check whether any building is affected. Owner: buildings.
 
 ## Plan details
 
