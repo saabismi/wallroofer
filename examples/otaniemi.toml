@@ -1,0 +1,39 @@
+# Otaniemi only, with less data: a small example. One file for roader, landcoverer and wallroofer.
+# Run from the repository root:  roader -c examples/otaniemi.toml --tile 3792_66738
+# then the same with landcoverer and wallroofer. Paths are relative to the folder you run the command in.
+
+[area]
+area-file = "examples/areas/otaniemi.json"                       # written by the first run; without extent the area is that of the photo
+origin = [379359.328948974609375, 6673924.668731689453125]       # 0, 0 in Godot: the same as in the larger area
+
+[data]
+point-cloud = "testdata/tapio-ota_2008_mml.laz"
+orthophoto = "testdata/tapio-ota-orto-2005_pieni.tif"
+infrared-photo = "testdata/infrared_2009.tif"                    # false colour, before the leaves came out
+autumn-photo = "testdata/leafless_2008.tif"                      # the oblique photos of 6 November 2008 as a map; tells reeds and evergreens
+buildings = "testdata/tapio-ota_rakennukset_kantakartalta.gpkg"
+building-use = "testdata/tapio-ota_mtk_rakennukset_2009.gpkg"    # building use class, LUOKKA
+roads = "testdata/mtk_2007/roads_2007.gpkg"
+parking = "testdata/mtk_2007/parking_2007.gpkg"                  # where parking areas are; the photo gives their shape
+map = "testdata/mtk_2007/mtk_2007.gpkg"                          # Maastotietokanta 2007: ditches, cliffs, marsh, rock, lakes, forest types, fences, pools, power lines
+sea = "testdata/mtk_2007/sea_2007.gpkg"
+features = "landcoverer/examples/otaniemi_features.geojson"      # sports fields, flower beds, piers; edit it in QGIS
+plant-models = "testdata/plant_models"                           # your own tree and bush models
+scans = "testdata/scans.json"                                    # the scans of the viewer: buildings and plants under them are hidden with the scan
+
+# Your own models and scans, placed with control points; see "Your own model" in docs/usage.md
+# [[data.own-models]]
+# file = "testdata/own_models/town_hall.glb"
+# points = "testdata/own_models/town_hall_gcp.csv"
+
+[output]
+roader = "roader_output_otaniemi"
+landcoverer = "landcoverer_output_otaniemi"
+wallroofer = "wallroofer_output_otaniemi"
+
+[landcoverer]
+point-cloud = "testdata/tapiola_otaniemi_keilaniemi/points_2008.laz"
+
+[wallroofer]
+# About 20 points per m2, from 2008 and 2013: shows roof shapes such as domes, but also the buildings as they were in 2013.
+# point-cloud = "testdata/tapio-ota-2008-2013_merged_espoo_mmld.las"

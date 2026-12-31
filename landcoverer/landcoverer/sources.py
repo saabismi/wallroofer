@@ -27,9 +27,11 @@ MTK_LAYERS = dict(field="maatalousmaa", meadow="niitty", park="puisto", sports="
                   lake="jarvi", wide_stream="virtavesialue")
 
 
-def files(path, endings):
-    p = Path(path)
-    return sorted(f for f in p.rglob("*") if f.suffix.lower() in endings) if p.is_dir() else [p]
+def files(paths, endings):
+    out = []
+    for p in map(Path, [paths] if isinstance(paths, (str, Path)) else paths):
+        out += sorted(f for f in p.rglob("*") if f.suffix.lower() in endings) if p.is_dir() else [p]
+    return out
 
 
 def photo(path, raster):
@@ -51,6 +53,11 @@ def bounds_of_photo(path):
     return (*b[:, :2].min(0), *b[:, 2:].max(0))
 
 
+def crs_of_photo(path):
+    with rasterio.open(files(path, (".tif", ".tiff", ".jp2", ".vrt"))[0]) as r:
+        return r.crs
+
+
 def cloud(path, bounds):
     """x, y, z and class of the points inside the bounds."""
     out = []
@@ -69,20 +76,26 @@ def cloud(path, bounds):
     return np.vstack(out) if out else np.empty((0, 4))
 
 
-def shapes(path, bounds, crs=3067):
+def inside(path, bounds, crs, **which):
+    """Rows of a map file that touch the bounds, in the area's projection whatever the file's own is."""
+    g = gpd.read_file(path, bbox=gpd.GeoSeries([shapely.box(*bounds)], crs=crs), **which)
+    return g if g.crs is None or g.crs == crs else g.to_crs(crs)
+
+
+def shapes(path, bounds, crs):
     """All areas of a map file as one array."""
     if not path:
         return np.empty(0, object)
-    g = gpd.read_file(path, bbox=tuple(bounds)).to_crs(crs).geometry
+    g = inside(path, bounds, crs).geometry
     g = shapely.make_valid(shapely.force_2d(g[g.notna()].values))
     return g[~shapely.is_empty(g)]
 
 
-def stairs(path, bounds):
+def stairs(path, bounds, crs):
     """Ground covered by the staircases and retaining walls of a list that are marked with keep = yes."""
     if not path:
         return np.empty(0, object)
-    g = gpd.read_file(path, bbox=tuple(bounds)).to_crs(3067)
+    g = inside(path, bounds, crs)
     out = []
     for row in g[g.geometry.notna()].itertuples(index=False):
         if str(getattr(row, "keep", "yes")).lower() != "yes":
@@ -96,7 +109,7 @@ def stairs(path, bounds):
     return np.array(out, object)
 
 
-def terrain_map(paths, bounds):
+def terrain_map(paths, bounds, crs):
     """{kind: areas} from MTK files, whatever the year of the file."""
     out = {k: [] for k in MTK}
     for path in paths:
@@ -109,7 +122,7 @@ def terrain_map(paths, bounds):
             if attribute is None and named is None:
                 continue
             wanted = "" if attribute is None else f'"{attribute}" IN ({",".join(str(c) for v in MTK.values() for c in v)})'
-            g = gpd.read_file(path, layer=layer, bbox=tuple(bounds), where=wanted or None)
+            g = inside(path, bounds, crs, layer=layer, where=wanted or None)
             if g.empty:
                 continue
             classes = g[attribute].astype(int).values if attribute else None
@@ -120,7 +133,7 @@ def terrain_map(paths, bounds):
     return out
 
 
-def map_things(paths, bounds):
+def map_things(paths, bounds, crs):
     """{kind: shapes} of what Maastotietokanta draws as lines, points and small areas. Nothing that is underground."""
     out = {k: [] for k in MTK_THINGS}
     wanted = ",".join(str(c) for numbers, _ in MTK_THINGS.values() for c in numbers)
@@ -130,7 +143,7 @@ def map_things(paths, bounds):
             attribute = fields.get("luokka") or fields.get("kohdeluokka")
             if attribute is None:
                 continue
-            g = gpd.read_file(path, layer=layer, bbox=tuple(bounds), where=f'"{attribute}" IN ({wanted})')
+            g = inside(path, bounds, crs, layer=layer, where=f'"{attribute}" IN ({wanted})')
             level = fields.get("versuh") or fields.get("vertikaalisuhde")
             if level and len(g):
                 g = g[~(pd.to_numeric(g[level], errors="coerce") < 0)]
@@ -169,16 +182,19 @@ class Terrain:
 
     def __init__(self, folder, grid):
         self.dir, self.grid = Path(folder), grid
-        self.tiles = json.loads((self.dir / "manifest.json").read_text(encoding="utf-8"))["tiles"]
+        manifest = json.loads((self.dir / "manifest.json").read_text(encoding="utf-8"))
+        if not grid.fits(manifest):
+            raise SystemExit(f"landcoverer: the tiles in {self.dir} are on another grid than the area file. Run roader first, with the same area file")
+        self.tiles = manifest["tiles"]
         self.kept = {}
 
     def has(self, key):
-        return "{}_{}".format(*key) in self.tiles
+        return self.grid.name(key) in self.tiles
 
     def triangles(self, key, kinds):
         """Triangles of a tile in map coordinates (east, north, height)."""
         out = []
-        entry = self.tiles.get("{}_{}".format(*key), {}).get("files", {})
+        entry = self.tiles.get(self.grid.name(key), {}).get("files", {})
         for kind in kinds:
             if kind in entry and (self.dir / entry[kind]).exists():
                 if (key, kind) not in self.kept:

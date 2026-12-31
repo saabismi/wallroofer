@@ -21,8 +21,8 @@ def vertices(folder, name):
     """Corner points of all triangles of a tile, in map coordinates."""
     g = json.loads((folder / f"{name}.gltf").read_text(encoding="utf-8"))
     raw = (folder / g["buffers"][0]["uri"]).read_bytes()
-    i, j = (int(v) for v in name[1:].split("_")[:2])
-    middle = np.array((X0 + (i + 0.5) * 150, Y0 + (j + 0.5) * 150))
+    i, j = (int(v) for v in name.split("_")[:2])
+    middle = np.array((i * 100 + 50, j * 100 + 50))
     out = []
     for p in g["meshes"][0]["primitives"]:
         a = g["accessors"][p["attributes"]["POSITION"]]
@@ -67,7 +67,7 @@ def place(tmp_path_factory):
 
 
 def go(place, out, *options):
-    cli.run(cli.settings(["--map-origin", str(X0), str(Y0), *options, *(str(place / f) for f in ("cloud.las", "photo.tif", "roads.gpkg")), str(out)]))
+    cli.run(cli.settings(["--tile-size", "100", *options, *(str(place / f) for f in ("cloud.las", "photo.tif", "roads.gpkg")), str(out)]))
     return json.loads((out / "checks.json").read_text(encoding="utf-8"))
 
 
@@ -82,14 +82,14 @@ def layer(out, name):
 
 def test_terrain_stays_below_the_roads(result):
     checks = result[1]
-    assert set(checks) == {"0_0", "0_1", "1_0", "1_1"}
+    assert set(checks) == {f"{i}_{j}" for i in (10, 11, 12) for j in (20, 21, 22)}
     assert all(c["points"] > 100 and c["above"] == 0 for c in checks.values())
 
 
 def test_neighbouring_tiles_meet(result):
     folder = result[0] / "tiles"
-    a, b = (np.vstack([vertices(folder, f"{t}_{k}") for k in ("paved", "terrain")]) for t in ("t00_00", "t01_00"))
-    a, b = (np.unique(v[np.abs(v[:, 0] - 1150) < 0.001][:, 1:].round(2), axis=0) for v in (a, b))
+    a, b = (np.vstack([vertices(folder, f"{t}_{k}") for k in ("paved", "terrain")]) for t in ("10_20", "11_20"))
+    a, b = (np.unique(v[np.abs(v[:, 0] - 1100) < 0.001][:, 1:].round(2), axis=0) for v in (a, b))
     assert len(a) > 20
     for one, other in ((a, b), (b, a)):
         assert np.hypot(*(one[:, None] - other[None]).transpose(2, 0, 1)).min(1).max() < 0.03
@@ -103,7 +103,7 @@ def test_edges_follow_the_photo(result):
 
 
 def test_path_goes_under_the_street(result):
-    assert min(result[1]["0_0"]["clearance"]) > 2.2
+    assert min(result[1]["10_20"]["clearance"]) > 2.2
     assert len(layer(result[0], "bridges")) == 1
 
 
@@ -128,7 +128,7 @@ def test_changes_made_by_hand(place, result, tmp_path):
     lanes = g[g.kind == "lanes"].union_all()
     assert abs(lanes.intersection(shapely.LineString([(1130, 2050), (1130, 2100)])).length - 5) < 0.3
     assert "parking" not in set(gpd.list_layers(out / "roads_report.gpkg").name)      # it was the only one
-    old, new = (vertices(o / "tiles", "t00_00_structures") for o in (result[0], out))
+    old, new = (vertices(o / "tiles", "10_20_structures") for o in (result[0], out))
     assert new[:, 2].min() == pytest.approx(old[:, 2].min(), abs=0.5) and len(old) != len(new)
     assert json.loads((out / "roads" / "E1144_N2075.json").read_text(encoding="utf-8"))["overrides"]["width"] == 5.0
 
@@ -148,8 +148,8 @@ def test_a_parked_car_does_not_dent_a_lot():
 def test_the_sea_is_flat(place, tmp_path):
     sea = shapely.box(1000, 2200, 1060, 2300)
     gpd.GeoDataFrame(geometry=[sea], crs="EPSG:3067").to_file(tmp_path / "sea.gpkg")
-    go(place, tmp_path / "out", "--sea-source", str(tmp_path / "sea.gpkg"), "--tile", "0_1")
-    ground = vertices(tmp_path / "out" / "tiles", "t00_01_terrain")
+    go(place, tmp_path / "out", "--sea-source", str(tmp_path / "sea.gpkg"), "--tile", "10_22")
+    ground = vertices(tmp_path / "out" / "tiles", "10_22_terrain")
     inside = shapely.contains_xy(sea.buffer(-4.5), *ground[:, :2].T)
     assert inside.any()
     assert np.ptp(ground[inside, 2]) < 1e-3
@@ -204,7 +204,7 @@ def test_crossing_and_centre_line_are_painted(result):
     zebra = paint[paint.kind == "zebra crossing"]
     assert len(zebra) == 1 and zebra.source.iloc[0] == "photo"
     assert abs(zebra.geometry.iloc[0].centroid.x - 1150) < 0.6 and 2 < zebra.geometry.iloc[0].bounds[2] - zebra.geometry.iloc[0].bounds[0] < 5
-    names = [m["name"] for m in json.loads((result[0] / "tiles" / "t01_00_structures.gltf").read_text(encoding="utf-8"))["materials"]]
+    names = [m["name"] for m in json.loads((result[0] / "tiles" / "11_20_structures.gltf").read_text(encoding="utf-8"))["materials"]]
     assert "marking_white" in names
     lines = paint[paint.kind == "lines"].union_all()
     assert abs(lines.intersection(shapely.box(1160, 2000, 1190, 2100)).centroid.y - 2075) < 0.3
@@ -212,8 +212,8 @@ def test_crossing_and_centre_line_are_painted(result):
 
 
 def test_marks_can_be_left_out(place, tmp_path):
-    go(place, tmp_path / "out", "--no-marks", "--tile", "1_0")
-    assert not list((tmp_path / "out" / "tiles").glob("*structures*")) or "marking_white" not in (tmp_path / "out" / "tiles" / "t01_00_structures.gltf").read_text(encoding="utf-8")
+    go(place, tmp_path / "out", "--no-marks", "--tile", "11_20")
+    assert not list((tmp_path / "out" / "tiles").glob("*structures*")) or "marking_white" not in (tmp_path / "out" / "tiles" / "11_20_structures.gltf").read_text(encoding="utf-8")
 
 
 def test_a_median_is_opened_at_a_crossing():
@@ -510,10 +510,10 @@ def test_the_ground_fits_the_stairs_of_the_list(place, tmp_path):
     file = stair_list(tmp_path / "stairs.geojson", (dict(id="path", keep="yes", kind="stairs", builder="path", ground="shape"), path),
                       (dict(id="house", keep="yes", kind="stairs", builder="building", ground="shape"), house),
                       (dict(id="wall", keep="yes", kind="wall", builder="path"), [[(x - 20, y, low + 1.2), (x - 10, y, low + 1.2)]]))
-    result = go(place, tmp_path / "out", "--no-marks", "--tile", "0_0", "--stairs-source", str(file))
-    assert result["0_0"]["above"] == 0
+    result = go(place, tmp_path / "out", "--no-marks", "--tile", "11_21", "--stairs-source", str(file))
+    assert result["11_21"]["above"] == 0
     folder = tmp_path / "out/tiles"
-    drawn, land = vertices(folder, "t00_00_structures"), vertices(folder, "t00_00_terrain")
+    drawn, land = vertices(folder, "11_21_structures"), vertices(folder, "11_21_terrain")
     near = lambda p, a: p[(np.abs(p[:, 0] - a) < 1.2) & (p[:, 1] > y - 0.1) & (p[:, 1] < y + 4.4)]
     assert near(drawn, x)[:, 2].max() > low + 1.6 and not len(near(drawn, x + 12))         # wallroofer draws the other one
     for a in (x, x + 12):

@@ -1,0 +1,59 @@
+# Otaniemi, Tapiola and Keilaniemi as they were in 2004. One file for roader, landcoverer and wallroofer.
+# Run from the repository root, in this order, or use run_all.bat:
+#   roader -c examples/tapiola_otaniemi_keilaniemi.toml
+#   landcoverer -c examples/tapiola_otaniemi_keilaniemi.toml
+#   wallroofer -c examples/tapiola_otaniemi_keilaniemi.toml
+# Add --tile 3792_66738 to make only one tile. Paths are relative to the folder you run the command in.
+# Sources: orthophotos and base map City of Espoo, map data and point clouds National Land Survey of Finland, CC BY 4.0.
+
+[area]
+area-file = "examples/areas/tapiola_otaniemi_keilaniemi.json"    # written by the programs, never by hand
+extent = [376592.88, 6671287.60, 380300.88, 6674845.71]          # west, south, east, north; every tile that this touches is made. Enlarge it to extend the area
+origin = [379359.328948974609375, 6673924.668731689453125]       # 0, 0 in Godot: the same as in the old tiles, so scans and old layers stay in place
+
+[data]
+point-cloud = "testdata/tapiola_otaniemi_keilaniemi/points_2008.laz"
+orthophoto = "testdata/tapiola_otaniemi_keilaniemi/orthophoto_2005.tif"
+sharp-photo = "testdata/tapiola_otaniemi_keilaniemi/orthophoto_2005_sharp"    # a folder: the same photo as sheets with 0.2 m pixels, for crossings and lane markings
+# the city's orthophotos of other years: they only tell what lies in the shade of the 2005 one, beside parking lots and yards
+other-photos = ["testdata/tapiola_otaniemi_keilaniemi/orthophoto_2001.tif", "testdata/tapiola_otaniemi_keilaniemi/orthophoto_2007.tif", "testdata/tapiola_otaniemi_keilaniemi/orthophoto_2009.tif", "testdata/tapiola_otaniemi_keilaniemi/orthophoto_2013.tif"]
+infrared-photo = "testdata/infrared_2009.tif"                    # false colour, before the leaves came out
+autumn-photo = "testdata/leafless_2008.tif"                      # the oblique photos of 6 November 2008 as a map; tells reeds and evergreens
+buildings = "testdata/tapiola_otaniemi_keilaniemi/footprints_2004.gpkg"       # from wallroofer/tools/footprints_2004.py
+building-use = "testdata/tapiola_otaniemi_keilaniemi/use_2004.gpkg"           # MTK 2009 in Otaniemi, MTK 2005 elsewhere
+doors = "testdata/tapiola_otaniemi_keilaniemi/doors.gpkg"        # from wallroofer/tools/door_spots.py
+roads = "testdata/mtk_2007/roads_2007.gpkg"
+parking = "testdata/mtk_2007/parking_2007.gpkg"
+map = "testdata/mtk_2007/mtk_2007.gpkg"                          # Maastotietokanta 2007: ditches, cliffs, marsh, rock, lakes, forest types, fences, pools, power lines
+sea = "testdata/mtk_2007/sea_2007.gpkg"
+stairs = "roader/examples/tapiola_otaniemi_keilaniemi_stairs.geojson"         # outdoor stairs and retaining walls; edit it in QGIS
+yards = "roader/examples/tapiola_otaniemi_keilaniemi_yards.geojson"           # yards drawn by hand: asphalt, gravel or none
+features = ["landcoverer/examples/otaniemi_features.geojson", "landcoverer/examples/tapiola_keilaniemi_features.geojson"]    # sports fields, flower beds, piers; edit them in QGIS
+plant-models = "testdata/plant_models"                           # your own tree and bush models
+scans = "testdata/scans.json"                                    # the scans of the viewer: buildings and plants under them are hidden with the scan
+
+[output]                                                         # one program reads another's result from here too
+roader = "roader_output_v5"
+landcoverer = "landcoverer_output_v7"
+wallroofer = "wallroofer_output_v9"
+
+# What only one program uses. Write a line of [data] here to give one program other data than the rest.
+
+[roader]
+# best first, each fills only the gaps of the ones before; points_2013_part1-3: the 2013 cloud without the ground that was dug or filled after 2008
+point-cloud = ["testdata/tapio-ota_2008_mml.laz", "testdata/tapiola_otaniemi_keilaniemi/points_2013_part1.laz", "testdata/tapiola_otaniemi_keilaniemi/points_2013_part2.laz", "testdata/tapiola_otaniemi_keilaniemi/points_2013_part3.laz", "testdata/tapiola_otaniemi_keilaniemi/points_2008.laz"]
+tree-source = "testdata/tapiola_otaniemi_keilaniemi/points_2008.laz"
+tree-class = [3]
+texture-area = [378447.04, 6673066.71, 380299.69, 6674844.53]    # the photo that the viewer's terrain texture was made from
+
+[landcoverer]
+plants = "instanced"                                             # or "linked" or "realized", see docs/usage.md
+format = "gltf"                                                  # or "glb"
+forest-density = 1.0                                             # 1 = as read, 0 = none, 2 = twice as many
+undergrowth = 1.0
+reeds = 1.0
+meadow = 1.0
+water-level = 0.5                                                # metres
+
+[wallroofer]
+point-cloud = "testdata/tapiola_otaniemi_keilaniemi/points_2004.laz"          # from wallroofer/tools/points_2004.py

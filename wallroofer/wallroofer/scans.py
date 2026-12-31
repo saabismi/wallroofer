@@ -2,7 +2,6 @@
 import json
 import logging
 import re
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -30,12 +29,12 @@ class Scan:
         return "swap_{}_buildings".format(re.sub(r"[^A-Za-z0-9_-]+", "_", self.name).strip("_") or "unnamed")
 
 
-def read(path, origin):
-    """The scans of a models.json. Its map origin has to be the one the tiles use."""
+def read(path, area):
+    """The scans of a models.json. Their places are map coordinates, so they have to be in the area's projection."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
-    crs = data.get("crs", {})
-    if not np.allclose([crs.get("origin_e", np.nan), crs.get("origin_n", np.nan)], origin, atol=1e-6):
-        sys.exit(f"wallroofer: the origin in {path} is not the map origin of the tiles ({origin[0]:g}, {origin[1]:g})")
+    epsg = data.get("crs", {}).get("epsg")
+    if epsg:
+        area.check(path, epsg)
     found = {}
     for name, entry in data.get("models", {}).items():
         if entry.get("footprint", {}).get("rows"):

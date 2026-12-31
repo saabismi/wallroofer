@@ -29,10 +29,10 @@ If you leave `H` empty, wallroofer uses the height of the terrain there, so do t
 
 ## 3. Add the model to the config file
 
-Add this to the end of the config file you use for wallroofer. Repeat the block for each model:
+Add this to the end of your config file. Repeat the block for each model:
 
 ```toml
-[[input.own-model]]
+[[data.own-models]]
 file = "my_models/town_hall.glb"
 points = "my_models/town_hall_gcp.csv"
 ```
@@ -43,13 +43,13 @@ The other settings (`name`, `scale`, `terrain-fit`) and the accuracy of the poin
 
 ## 4. Run wallroofer for that place
 
-Use the **same output folder** as in your last whole run, so that the other tiles stay as they are. Give the area around the model in map coordinates, with about 50 m extra on every side: west, south, east, north.
+Use the **same output folder** as in your last whole run, so that the other tiles stay as they are. If the config file names it, nothing more is needed. Give the area around the model in map coordinates, with about 50 m extra on every side: west, south, east, north.
 
 ```shell
-wallroofer -c my_config.toml --box 379540 6673330 379740 6673540 my_output
+wallroofer -c my_config.toml --extent 379540 6673330 379740 6673540
 ```
 
-wallroofer builds every tile that the area touches. If you know the tiles, you can name them with `--tile` instead.
+wallroofer builds every tile that the area touches. If you know the tiles, you can name them instead, for example `--tile 3794_66732`.
 
 Then read the log. It tells how far each point is from its place in the model, and warns about points that don't fit. A warning usually means a typing mistake in a coordinate or two names that are swapped.
 

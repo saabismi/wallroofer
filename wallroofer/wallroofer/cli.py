@@ -7,7 +7,6 @@ import os
 import re
 import sys
 import time
-import tomllib
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -20,7 +19,7 @@ from scipy.interpolate import LinearNDInterpolator
 from scipy.spatial import QhullError, cKDTree
 from shapely.geometry import box
 
-from . import __version__, domes, doors, extras, georef, qgis, roofs, scans, site, stairs
+from . import __version__, domes, doors, extras, georef, project, qgis, roofs, scans, site, stairs
 from .geometry import Library
 from .gltf import Gltf, save
 
@@ -33,6 +32,7 @@ ID = "wallroofer_id"                      # footprint attribute: the building's 
 SURVEY, OLD_SURVEY = "points", "2008"     # footprint attribute: which survey the roof comes from. The old one is for buildings that are gone now
 GONE = 0.6                                # share of the outline that roof points must cover, or the building was gone in the old survey too
 ROOF_FIT = 0.45                           # share of the old survey's points that must be on the fitted roof, or they are trees
+STAIRS = 10                               # metres around the footprints where outdoor stairs still belong to them
 ORIGIN, OWN = "origin", "own"             # footprint attribute: where it comes from. The usual rules were made for the area of the "own" ones
 USAGE = """wallroofer [options] <pointcloud-path>... <polygon-source> <output-directory>
        wallroofer [options] -c <config-file> [<pointcloud-path>... <polygon-source>] <output-directory>"""
@@ -48,8 +48,6 @@ def parser():
     g.add_argument("--id-attribute", help="footprint attribute used as building id; by default the id comes from the location")
     g.add_argument("--polygon-source-layer", help="layer of the footprint file; default: the first")
     g.add_argument("--filter", help="WHERE clause that selects footprints")
-    g.add_argument("--box", nargs=4, type=float, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
-                   help="region of interest; every tile it touches is built completely")
     g.add_argument("--bld-class", type=int, help="LAS class of building points; default 6")
     g.add_argument("--grnd-class", type=int, help="LAS class of ground points; default 2")
     g.add_argument("--use-source", help="polygons with a building use class (MTK)")
@@ -68,15 +66,13 @@ def parser():
                    help="road class that is ignored when entrances are placed; default 12111 and 12112 (MTK); can be repeated")
     g.add_argument("--own-model", nargs=2, action="append", metavar=("MODEL", "POINTS"),
                    help="your own model or scan (.glb) and its control points (.csv, at least 3); can be repeated")
-    g.add_argument("--scans", help="models.json of the viewer; buildings inside a scan go into a file that the viewer hides while the scan shows")
+    g.add_argument("--terrain-tiles", help="roader's tiles folder; your own models are fitted to its ground; default: the one in roader's output folder of the config file, if it is there")
+    g.add_argument("--scans", help="models.json with the places of scanned models; buildings inside a scan go into a file that the viewer hides while the scan shows")
     g = p.add_argument_group("output")
-    g.add_argument("--tile", action="append", metavar="I_J", help="build only this tile, for example 4_5; can be repeated")
-    g.add_argument("--tilesize", type=float, help="tile size in metres; default 150, or the manifest's")
-    g.add_argument("--manifest", help="manifest.json of the viewer's tiles; the grid is read from it, the file is not changed")
-    g.add_argument("--map-origin", nargs=2, type=float, metavar=("E", "N"), help="map coordinates of the scene origin")
     g.add_argument("--terrain", action="store_true", default=None,
                    help="also write a simple ground surface for each tile, for previews; it is not added to the manifest")
     g.add_argument("--library", help="folder with styles, rules and textures; default: the ones in wallroofer")
+    project.add_area_options(p)
     return p
 
 
@@ -84,26 +80,15 @@ def settings(argv):
     """Command line on top of the config file on top of the defaults."""
     p = parser()
     a = vars(p.parse_args(argv))
-    paths, conf = a.pop("paths"), {}
+    paths = a.pop("paths")
     s = dict(jobs=max(1, (os.cpu_count() or 2) - 1), bld_class=6, grnd_class=2, use_attribute="LUOKKA",
              road_attribute="LUOKKA", highway_class=[12111, 12112])
     if a["config"]:
         try:
-            conf = tomllib.loads(a["config"].read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as e:
-            p.error(f"cannot read {a['config']}: {e}")
-        if "own-models" in conf.get("input", {}):
-            p.error("own-models is not used any more; give each model at least 3 control points under [[input.own-model]], see usage.md")
-        known = set(a) | {"polygon_source", "pointclouds", "output_directory"}
-        for section, table in conf.items():
-            if section not in ("input", "output"):
-                p.error(f"{a['config']}: unknown section or key [{section}]; use [input] and [output]")
-            for key, value in table.items():
-                if key.replace("-", "_") not in known:
-                    p.error(f"{a['config']}: unknown key {key} in [{section}]")
-                s[key.replace("-", "_")] = value
-        clouds = s.pop("pointclouds", [])
-        s["clouds"] = [f for c in clouds for f in (c["source"] if isinstance(c["source"], list) else [c["source"]])]
+            s.update(project.read_config(a["config"], "wallroofer", {*a, "clouds", "polygon_source", "output_directory"}))
+        except ValueError as e:
+            p.error(str(e))
+        s["clouds"] = [s["clouds"]] if isinstance(s.get("clouds"), str) else s.get("clouds")
     s.update({k: v for k, v in a.items() if v is not None})
     s["own_model"] = own_model_settings(p, s.get("own_model", []))
     if len(paths) >= 3:
@@ -112,10 +97,18 @@ def settings(argv):
         s["output_directory"] = paths[0]
     elif paths:
         p.error("give the point cloud, the footprints and the output directory")
+    folder = s.pop("roader_output", None)                       # used if roader has been run; nobody has to run it first
+    if folder and not s.get("terrain_tiles") and (Path(folder) / "tiles" / "manifest.json").exists():
+        s["terrain_tiles"] = str(Path(folder) / "tiles")
+    if folder and s.get("passage_source") is None:
+        if (Path(folder) / "passages.geojson").exists():
+            s["passage_source"] = str(Path(folder) / "passages.geojson")
+        else:
+            log.warning("no passages.geojson in %s: buildings get no openings for roads. Run roader first to have them", folder)
     for key, what in (("clouds", "point cloud"), ("polygon_source", "footprints"), ("output_directory", "output directory")):
         if not s.get(key):
             p.error(f"no {what} given")
-    for key in ("polygon_source", "use_source", "road_source", "stairs_source", "door_source", "scans", "manifest", "library"):
+    for key in ("polygon_source", "use_source", "road_source", "stairs_source", "door_source", "scans", "terrain_tiles", "library"):
         if s.get(key) and not Path(s[key]).exists():
             p.error(f"{key.replace('_', '-')}: {s[key]} does not exist")
     if isinstance(s.get("passage_source"), str):
@@ -123,8 +116,6 @@ def settings(argv):
     for file in s.get("passage_source") or ():
         if not Path(file).exists():
             p.error(f"passage-source: {file} does not exist")
-    if s.get("manifest") and not s.get("map_origin"):
-        p.error("--manifest also needs --map-origin: the scene's crs x and crs y in Blender")
     return s
 
 
@@ -261,67 +252,18 @@ def clean(geometry):
     return max(parts, key=lambda g: g.area).simplify(0.1) if parts else None
 
 
-class Grid:
-    """The viewer's tile grid in map coordinates."""
-
-    def __init__(self, s, bounds):
-        if s.get("manifest"):
-            m = json.loads(Path(s["manifest"]).read_text(encoding="utf-8"))
-            self.size = float(m["tile_size"])
-            self.terrain = {k: t["files"].get("terrain") for k, t in m["tiles"].items()}
-            if s.get("tilesize") and s["tilesize"] != self.size:
-                sys.exit(f"wallroofer: the manifest's tile size is {self.size:g} m, not {s['tilesize']:g} m")
-            self.origin = np.array(s["map_origin"], float)
-            self.grid, self.centre = np.array(m["grid_origin"], float), np.array(m["world_origin"], float)
-        else:
-            self.size = float(s.get("tilesize") or 150)
-            self.origin = np.array(s.get("map_origin") or np.floor(np.array(bounds[:2]) / self.size) * self.size, float)
-            self.grid, self.centre = np.zeros(2), np.zeros(2)
-
-    def empty_manifest(self):
-        return dict(tile_size=self.size, world_origin=self.centre.tolist(), grid_origin=self.grid.tolist(),
-                    map_origin=self.origin.tolist(), tiles={}, swaps={})
-
-    def earlier_manifest(self, folder):
-        """What is left of an earlier run in the same folder, if it has the same grid."""
-        new = self.empty_manifest()
-        try:
-            old = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return new
-        same = all(np.allclose(old.get(k, np.nan), new[k]) for k in ("tile_size", "world_origin", "grid_origin"))
-        if not same or old.get("map_origin", new["map_origin"]) != new["map_origin"]:
-            return new
-        there = lambda name: bool(name) and (folder / name).exists()
-        for key, tile in old.get("tiles", {}).items():
-            if there(tile["files"].get("buildings")):
-                new["tiles"][key] = {k: {"buildings": v["buildings"]} if k in ("files", "bounds") else v for k, v in tile.items()}
-        for name, swap in old.get("swaps", {}).items():
-            if there(swap.get("buildings", {}).get("file")):
-                new["swaps"][name] = dict(buildings=swap["buildings"])
-        return new
-
-    def key(self, geometry):
-        x0, y0, x1, y1 = geometry.bounds
-        i, j = np.floor((np.array([x0 + x1, y0 + y1]) / 2 - self.origin - self.grid) / self.size).astype(int)
-        return int(i), int(j)
-
-    def middle(self, key):
-        """Tile centre in map coordinates."""
-        return self.origin + self.grid + (np.array(key) + 0.5) * self.size
-
-    def touched(self, area):
-        lo = np.floor((np.array(area[:2]) + 0.01 - self.origin - self.grid) / self.size).astype(int)
-        hi = np.floor((np.array(area[2:]) - 0.01 - self.origin - self.grid) / self.size).astype(int)
-        return {(int(i), int(j)) for i in range(lo[0], hi[0] + 1) for j in range(lo[1], hi[1] + 1)}
-
-    def position(self, key):
-        return self.viewer(self.middle(key))
-
-    def viewer(self, point):
-        """Position of a map point in the viewer."""
-        x, y = np.array(point) - self.origin - self.centre
-        return [float(x), 0.0, -float(y)]
+def earlier_manifest(grid, folder):
+    """What is left of an earlier run in the same folder, if it has the same grid."""
+    new = dict(grid.head(), tiles={}, swaps={})
+    old = grid.adopt(folder / "manifest.json", new)
+    there = lambda name: bool(name) and (folder / name).exists()
+    for key, tile in old["tiles"].items():
+        if there(tile["files"].get("buildings")):
+            new["tiles"][key] = {k: {"buildings": v["buildings"]} if k in ("files", "bounds") else v for k, v in tile.items()}
+    for name, swap in old["swaps"].items():
+        if there(swap.get("buildings", {}).get("file")):
+            new["swaps"][name] = dict(buildings=swap["buildings"])
+    return new
 
 
 def read_roads(s, crs):
@@ -427,14 +369,18 @@ def surface(near, middle):
 
 
 def terrain_heights(s, grid, ground, area):
-    """Terrain around a model: the viewer's terrain tiles if they are beside its manifest, else the ground points."""
-    points, folder = [], Path(s["manifest"]).parent if s.get("manifest") else None
-    for key in sorted(grid.touched(area)) if folder else ():
-        name = grid.terrain.get("{}_{}".format(*key), "")
+    """Terrain around a model: roader's tiles if there are any, else the ground points."""
+    points, folder = [], Path(s["terrain_tiles"]) if s.get("terrain_tiles") else None
+    made = json.loads((folder / "manifest.json").read_text(encoding="utf-8")) if folder else {}
+    if folder and not grid.fits(made):
+        log.warning("the tiles in %s are on another grid than the area file, so they are not used", folder)
+        made = {}
+    for key in grid.keys(area) if made else ():
+        name = made["tiles"].get(grid.name(key), {}).get("files", {}).get("terrain", "")
         if name and (folder / name).exists():
             points.append(georef.read_model(folder / name)[0] + (*grid.middle(key), 0))
     if points:
-        log.info("terrain height from %d terrain tiles of the viewer", len(points))
+        log.info("terrain height from %d of roader's tiles", len(points))
         near = np.vstack(points)
     else:
         near = ground
@@ -603,7 +549,7 @@ def outdoor_stairs(s, grid, wanted, ground, tree, library, steps, slabs):
     number = 0
     for f in steps + slabs:
         key = grid.key(f.area)
-        if f.builder != "building" or key not in wanted and (s.get("tile") or s.get("box")):      # a tile can have stairs and no building
+        if f.builder != "building" or key not in wanted:      # a tile can have stairs and no building
             continue
         if f.material not in library.materials:
             log.warning("stairs %s: there is no material %s; concrete is used", f.id, f.material)
@@ -633,16 +579,12 @@ def run(s):
         sys.exit("wallroofer: no footprints selected")
     source["geometry"] = [clean(g) for g in source.geometry]
     source = source[source.geometry.notna()].reset_index(drop=True)
-    grid = Grid(s, source.total_bounds)
+    grid, wanted = project.open_area(s, source.crs, source.total_bounds + (-STAIRS, -STAIRS, STAIRS, STAIRS))
+    if source.crs is not None and not project.same_projection(source.crs, grid.epsg):
+        source = source.to_crs(grid.epsg)
+    project.check_clouds(grid, las_files(s["clouds"]))
     keys = [grid.key(g) for g in source.geometry]
-    wanted = set(keys)
-    if s.get("tile"):
-        try:
-            wanted = {tuple(int(v) for v in t.split("_")) for t in s["tile"]}
-        except ValueError:
-            sys.exit("wallroofer: write a tile as column_row, for example --tile 4_5")
-    if s.get("box"):
-        wanted &= grid.touched(s["box"])
+    wanted = set(wanted)
     chosen = [i for i, k in enumerate(keys) if k in wanted]
     if not chosen:
         sys.exit("wallroofer: no buildings in the selected area")
@@ -650,7 +592,7 @@ def run(s):
         names = [str(v) for v in source[s["id_attribute"]]]
     else:
         names = building_ids(source)
-    models = scans.read(s["scans"], grid.origin) if s.get("scans") else {}
+    models = scans.read(s["scans"], grid) if s.get("scans") else {}
     own = [georef.Placement(m["name"], m["file"], m["points"], grid.origin, m["scale"], m["terrain-fit"]) for m in s["own_model"]]
     placed = scans.earlier(out / "tiles" / "models.json")
     models.update({m.name: scans.Scan(m.name, dict(nudge=placed.get(m.name, {}).get("nudge"), footprint=m.footprint())) for m in own})
@@ -771,7 +713,7 @@ def run(s):
         if isinstance(result, Exception):
             e = result
             log.warning("building %s was left out: %s: %s (its file: %s)", ids[n], type(e).__name__, e, file)
-            report.append(dict(id=ids[n], failed=f"{type(e).__name__}: {e}", tile="{}_{}".format(*key)))
+            report.append(dict(id=ids[n], failed=f"{type(e).__name__}: {e}", tile=grid.name(key)))
             continue
         mesh, facts, spec = result
         for q in facts.get("passages", ()):
@@ -788,24 +730,24 @@ def run(s):
             facts["wall_from"] = ids[walls[n][1]]
         if scan:
             facts["scan"] = scan.name
-        report.append(dict(facts, points=len(points), tile="{}_{}".format(*key)))
+        report.append(dict(facts, points=len(points), tile=grid.name(key)))
         total = covered.setdefault(scan.name, site.Mesh()) if scan else tiles.setdefault(key, site.Mesh())
         append(total, mesh)
     for key, mesh in outdoor_stairs(s, grid, wanted, ground, ground_tree, library, *listed):
         append(tiles.setdefault(key, site.Mesh()), mesh)
-    manifest = grid.earlier_manifest(out / "tiles")
+    manifest = earlier_manifest(grid, out / "tiles")
     for key in wanted:
-        manifest["tiles"].pop("{}_{}".format(*key), None)
+        manifest["tiles"].pop(grid.name(key), None)
     for name in set(manifest["swaps"]) - set(hidden.values()):
         del manifest["swaps"][name]
     for key, mesh in sorted(tiles.items()):
-        name = f"t{key[0]:02d}_{key[1]:02d}_buildings"
+        name = f"{grid.name(key)}_buildings"
         doc = Gltf(library)
         doc.add_mesh(f"{name}-col", mesh)
         doc.write(out / "tiles" / f"{name}.gltf")
         if s.get("terrain"):
             write_terrain(out / "tiles" / f"{name.replace('buildings', 'terrain_preview')}.gltf", grid, key, ground, roads, highways)
-        manifest["tiles"]["{}_{}".format(*key)] = dict(
+        manifest["tiles"][grid.name(key)] = dict(
             pos=grid.position(key), files=dict(buildings=f"{name}.gltf"), bounds=dict(buildings=doc.bounds()))
         log.info("%s.gltf: %d triangles", name, sum(len(f) - 2 for f in mesh.f))
     for name, mesh in covered.items():
@@ -822,6 +764,7 @@ def run(s):
         data = dict(version=1, crs=dict(epsg=source.crs.to_epsg(), origin_e=e, origin_n=n, height_datum="N2000", z_offset=0.0),
                     models={m.name: m.entry(placed.get(m.name, {})) for m in own})
         save({out / "tiles" / "models.json": json.dumps(data, indent=1)})
+    grid.save(out / "tiles")
     save({out / "tiles" / "manifest.json": json.dumps(manifest, indent=1),
           out / "report.json": json.dumps(report, indent=1, ensure_ascii=False)})
     qgis.write(out / "report.gpkg", report, dict(zip(ids, shapes)), pieces,

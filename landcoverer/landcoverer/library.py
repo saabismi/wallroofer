@@ -17,10 +17,10 @@ def first(folder, name, endings):
 
 
 class Library:
-    """`human` files win over everything, then come the viewer's own models, then the generated ones."""
+    """`human` files win over everything, then come the models of the folder plant-models, then the generated ones."""
 
-    def __init__(self, folder, viewer_species=None, viewer_path="res://tiles/species/"):
-        self.dir, self.viewer, self.viewer_path = Path(folder), Path(viewer_species) if viewer_species else None, viewer_path.rstrip("/") + "/"
+    def __init__(self, folder, plant_models=None):
+        self.dir, self.given = Path(folder), Path(plant_models) if plant_models else None
         load = lambda n: json.loads((self.dir / f"{n}.json").read_text(encoding="utf-8"))
         self.species, self.looks, self.ground = load("species"), load("materials"), load("ground")
         self.materials, self.sizes, self.used = {}, {}, {}
@@ -42,20 +42,20 @@ class Library:
         return self.materials[name], self.looks[name].get("width_m", 1.0)
 
     def models(self, species):
-        """[(name in the tiles, file, whether it is the viewer's own)] for a species; one of them is picked for each plant."""
+        """[(name in the tiles, file)] for a species; one of them is picked for each plant."""
         if species not in self.species:
             raise SystemExit(f"landcoverer: there is no species {species} in species.json")
         if species not in self.used:
             human = self.dir / "models" / "human"
             files = [f for f in [first(human, species, MODELS), *(first(human, f"{species}_{i}", MODELS) for i in range(1, 10))] if f]
-            found = [(f.stem, f, False) for f in files]
-            if not found and self.viewer:
-                found = [(n, f, True) for n in self.species[species].get("viewer", ()) if (f := first(self.viewer, n, MODELS))]
+            found = [(f.stem, f) for f in files]
+            if not found and self.given:
+                found = [(n, f) for n in self.species[species].get("models", ()) if (f := first(self.given, n, MODELS))]
             if not found:
                 f = first(self.dir / "models" / "generated", species, MODELS)
-                found = [(species, f, False)] if f else []
+                found = [(species, f)] if f else []
             if not found:
-                raise SystemExit(f"landcoverer: no model for {species}; put {species}.gltf in {human}, or set viewer-species in the config")
+                raise SystemExit(f"landcoverer: no model for {species}; put {species}.gltf in {human}, or set plant-models in the config")
             self.used[species] = found
         return self.used[species]
 
@@ -67,13 +67,10 @@ class Library:
         return self.sizes[file]
 
     def publish(self, folder):
-        """Copies the models that are not the viewer's own, and the ground textures. Returns what the manifest says about them."""
+        """Copies the models and the ground textures beside the tiles. Returns what the manifest says about them."""
         species = {}
         for models in self.used.values():
-            for name, file, own in models:
-                if own:
-                    species[name] = self.viewer_path + file.name
-                    continue
+            for name, file in models:
                 goal = folder / "species"
                 goal.mkdir(exist_ok=True)
                 d = [file]

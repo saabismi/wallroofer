@@ -17,8 +17,8 @@ from PIL import Image
 from scipy import ndimage
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from landcoverer import cli, sources  # noqa: E402
-from landcoverer.grid import Grid, Raster  # noqa: E402
+from landcoverer import cli, project, sources  # noqa: E402
+from landcoverer.grid import Raster  # noqa: E402
 
 GREY = 95.0             # how bright sunny asphalt becomes
 EDGE = 6                # pixels left out at the edges of a photo
@@ -106,11 +106,12 @@ def gains(views, shape, grey):
 
 
 def main(config, cameras, folder, output):
-    s = cli.settings(["-c", config, "unused"], check=("pointcloud", "orthophoto", "terrain_tiles", "manifest"))
+    s = cli.settings(["-c", config, "unused"], check=("pointcloud", "orthophoto", "terrain_tiles"))
+    grid, _ = project.open_area(s, sources.crs_of_photo(s["orthophoto"]), sources.bounds_of_photo(s["orthophoto"]))
     raster = Raster(sources.bounds_of_photo(s["orthophoto"]), 1.0)
     points = sources.cloud(s["pointcloud"], raster.bounds)
     top = surface(points, raster, s["grnd_class"])
-    grey = sources.Terrain(s["terrain_tiles"], Grid(s["manifest"], s["map_origin"])).paved(raster)
+    grey = sources.Terrain(s["terrain_tiles"], grid).paved(raster)
     lens = json.loads(Path(cameras).read_text(encoding="utf-8"))
     views = []
     for name, camera in lens["photos"].items():
@@ -125,7 +126,7 @@ def main(config, cameras, folder, output):
         total[r, c] += colours * gain * near[:, None]
         weight[r, c] += near
     out = np.where(weight[..., None] > 0, np.clip(total / np.maximum(weight, 1e-9)[..., None], 1, 255), 0).astype("u1")
-    with rasterio.open(output, "w", driver="GTiff", height=raster.shape[0], width=raster.shape[1], count=3, dtype="uint8", crs="EPSG:3067", transform=raster.transform,
+    with rasterio.open(output, "w", driver="GTiff", height=raster.shape[0], width=raster.shape[1], count=3, dtype="uint8", crs=f"EPSG:{grid.epsg}", transform=raster.transform,
                        nodata=0, compress="deflate", predictor=2, tiled=True) as f:
         f.write(np.moveaxis(out, 2, 0))
     print(f"{len(views)} photos, {(weight > 0).mean():.0%} of the area: {output}")

@@ -1,45 +1,7 @@
-"""The viewer's tile grid, and grids of values that cover the whole area."""
-import json
-from pathlib import Path
-
+"""Grids of values that cover the whole area."""
 import numpy as np
-import shapely
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
-
-
-class Grid:
-    """The viewer's tile grid in map coordinates."""
-
-    def __init__(self, manifest, map_origin):
-        m = json.loads(Path(manifest).read_text(encoding="utf-8"))
-        self.size, self.origin = float(m["tile_size"]), np.array(map_origin, float)
-        self.grid, self.centre = np.array(m["grid_origin"], float), np.array(m["world_origin"], float)
-
-    def middle(self, key):
-        return self.origin + self.grid + (np.array(key) + 0.5) * self.size
-
-    def box(self, key):
-        x, y = self.middle(key)
-        h = self.size / 2
-        return shapely.box(x - h, y - h, x + h, y + h)
-
-    def keys(self, bounds):
-        lo, hi = (np.floor((np.array(b) - self.origin - self.grid) / self.size).astype(int) for b in (bounds[:2], bounds[2:]))
-        return [(int(i), int(j)) for i in range(lo[0], hi[0] + 1) for j in range(lo[1], hi[1] + 1)]
-
-    def world(self, xy):
-        """x and z in the viewer."""
-        p = np.asarray(xy, float) - self.origin - self.centre
-        return p * (1, -1)
-
-    def position(self, key):
-        x, z = self.world(self.middle(key))
-        return [float(x), 0.0, float(z)]
-
-    @staticmethod
-    def name(key):
-        return "t{:02d}_{:02d}".format(*key)
 
 
 class Raster:

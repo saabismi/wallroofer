@@ -1,13 +1,12 @@
 # Using wallroofer, roader and landcoverer
 
-You can use it by providing each parameter by hand or from a config file ending in .toml.
-For an example see wallroofer/examples/otaniemi.toml. To make one for your own area, see [Make your own config file](#make-your-own-config-file).
+Give the parameters on the command line or, more easily, in a config file ending in .toml. One config file serves all three programs. For an example see [examples/otaniemi.toml](../examples/otaniemi.toml). To make one for your own area, see [Make your own config file](#make-your-own-config-file).
 
 Usage e.g.
 ````shell
-wallroofer -c wallroofer/examples/otaniemi.toml wallroofer_output_v1
-roader -c roader/examples/otaniemi.toml roader_output_v1
-landcoverer -c landcoverer/examples/otaniemi.toml landcoverer_output_v1
+roader -c examples/otaniemi.toml
+landcoverer -c examples/otaniemi.toml
+wallroofer -c examples/otaniemi.toml
 ````
 
 | Command | Makes |
@@ -16,9 +15,9 @@ landcoverer -c landcoverer/examples/otaniemi.toml landcoverer_output_v1
 | `roader` | Roads, sidewalks, parking areas, bridges and the terrain |
 | `landcoverer` | Trees and other plants, ground textures, water, sports fields |
 
-Run the commands in the repository's root folder. Each one builds the whole area; add for example `--tile 4_5` to build only one tile.
+Run the commands in the repository's root folder. Each one builds the whole area; add for example `--tile 3792_66738` to build only one tile. [Tiles are named](#the-area-and-its-tiles) by where they are on the map.
 
-Run `roader` before `landcoverer`, because the plants stand on roader's terrain. `landcoverer` reads it from the folder that `terrain-tiles` names in its config file, so copy roader's new tiles there first.
+Run them in this order: landcoverer's plants stand on roader's terrain, and wallroofer makes openings where roader's roads run through buildings. Both read them straight from roader's output folder, which the config file names. No program needs the viewer. When everything is ready, copy the tiles to it by hand.
 
 ## Install
 
@@ -48,15 +47,17 @@ The arguments are in the same order as in roofer:
 
 ```shell
 wallroofer [options] <pointcloud-path>... <polygon-source> <output-directory>
-wallroofer [options] -c <config-file> <output-directory>
+wallroofer [options] -c <config-file> [<output-directory>]
 ```
 
 For the Otaniemi test data:
 
 ```shell
-wallroofer -c wallroofer/examples/otaniemi.toml --tile 4_5 output     # one 150 m tile
-wallroofer -c wallroofer/examples/otaniemi.toml output                # everything
+wallroofer -c examples/otaniemi.toml --tile 3792_66738      # one 200 m tile
+wallroofer -c examples/otaniemi.toml                        # everything
 ```
+
+The output folder is in the config file. One given on the command line wins over it.
 
 If a building cannot be built, for example because of a mistake in its file, it is left out and the run continues. The last lines of the output list the buildings that were left out, and the reason is in the report.
 
@@ -64,13 +65,11 @@ If a run stops midway, start it again with the same command. It builds everythin
 
 Your edits to single buildings are in `buildings` inside the output folder. To use them in a new output folder, copy `buildings` there first.
 
-For a denser point cloud there is `wallroofer/examples/otaniemi_dense.toml`. It uses the merged 2008 and 2013 cloud, which shows roof shapes such as domes, but also the buildings as they were in 2013. Use a separate output folder for it, and copy `buildings` there first:
-
-```shell
-wallroofer -c wallroofer/examples/otaniemi_dense.toml output_dense
-```
+A denser point cloud, such as the merged 2008 and 2013 cloud, shows roof shapes such as domes, but also the buildings as they were in 2013. To try one, write it as `point-cloud` under `[wallroofer]` in the config file, name another output folder, and copy `buildings` there first. The other two programs then keep their own cloud.
 
 ### What wallroofer needs
+
+The names in this chapter are those of the command line. [Which file goes where](#which-file-goes-where) tells what each one is called in the config file.
 
 | Input | Needed? | What it is used for |
 |---|---|---|
@@ -83,8 +82,8 @@ wallroofer -c wallroofer/examples/otaniemi_dense.toml output_dense
 | `--road-source` | optional | Entrances face a nearby road. Highways are ignored |
 | `--passage-source` | optional | [Openings for roads](#roads-through-buildings) that run inside buildings, for example the `passages.geojson` that roader writes. Can be repeated |
 | `--stairs-source` | optional | The list of [outdoor stairs](#outdoor-stairs). wallroofer draws those that touch a building |
-| `--manifest` and `--map-origin` | for tapio-ota-viewer | The viewer's tile grid and terrain. The map origin is `crs x` and `crs y` of the Blender scene |
-| `--scans` | optional | The viewer's `tiles/models.json`. Buildings that are at least half inside a scan go into a file of their own, `swap_<scan>_buildings.gltf`, which the viewer hides while the scan shows |
+| `--terrain-tiles` | optional | roader's tiles. Your own models are fitted to their ground. Default: those in roader's output folder, if they are there |
+| `--scans` | optional | A copy of the viewer's `tiles/models.json`, which tells where the scanned models are. Buildings that are at least half inside a scan go into a file of their own, `swap_<scan>_buildings.gltf`, which the viewer hides while the scan shows |
 | `--own-model` | optional | Your own model or scan and its control points, see [below](#your-own-model-instead-of-a-generated-building) |
 
 All layers are converted to the coordinate system of the footprints. The point cloud must already be in it.
@@ -93,9 +92,8 @@ All layers are converted to the coordinate system of the footprints. The point c
 
 | Option | Meaning |
 |---|---|
-| `--tile 4_5` | Build only this tile. Can be repeated |
-| `--box XMIN YMIN XMAX YMAX` | Build every tile that this area touches |
-| `--tilesize 150` | Tile size in metres, when there is no manifest |
+| `--tile 3792_66738` | Build only this tile. Can be repeated |
+| `--extent W S E N` | Build every tile that this area touches, and add those tiles to the area. In metres, or in degrees of longitude and latitude |
 | `--filter "..."` | Select footprints with a WHERE clause. A tile then contains only the selected buildings |
 | `--id-attribute NAME` | Use this footprint attribute as the building id. By default the id is made from the location |
 | `--bld-class`, `--grnd-class` | Point classes, if yours are not 6 and 2 |
@@ -104,14 +102,14 @@ All layers are converted to the coordinate system of the footprints. The point c
 | `--library FOLDER` | Another folder of styles, rules and textures |
 | `-j 4` | Number of worker processes |
 
-`wallroofer --help` lists them all. In the config file they have the same names without the dashes in front; see [otaniemi.toml](../wallroofer/examples/otaniemi.toml). The command line wins over the config file.
+`wallroofer --help` lists them all. In the config file they go under `[wallroofer]`, with the same names without the dashes in front. The command line wins over the config file.
 
 Roofer's own reconstruction options, such as `--lod22` or `--complexity-factor`, do not exist here.
 
 ### What roader needs
 
 ```shell
-roader [options] -c <config-file> <output-directory>
+roader [options] -c <config-file> [<output-directory>]
 roader [options] <pointcloud> <orthophoto> <road-lines> <output-directory>
 ```
 
@@ -141,12 +139,10 @@ Three options leave something out. In the config file they are written as `no-ya
 | `--no-new-paths` | Paths that only the photo shows, not the map |
 | `--no-marks` | Zebra crossings, lane markings and the lines between parking spots. The other half of a divided street that is found from a zebra crossing is left out too |
 
-A tile west or south of the origin has a minus sign and needs `=`: `--tile=-5_3`. This is the same in all three programs.
-
 ### What landcoverer needs
 
 ```shell
-landcoverer [options] -c <config-file> <output-directory>
+landcoverer [options] -c <config-file> [<output-directory>]
 ```
 
 | Input | Needed? | What it is used for |
@@ -154,7 +150,6 @@ landcoverer [options] -c <config-file> <output-directory>
 | `pointcloud` | yes | Tree heights and places. Needs ground points (class 2) and vegetation (3, 4 or 5) |
 | `orthophoto` | yes | Colours in summer. It wins over the point cloud when the two disagree |
 | `terrain-tiles` | yes | roader's tiles. Plants stand on this ground. Where a tile is missing, the point cloud is used |
-| `manifest` and `map-origin` | yes | The tile grid |
 | `building-source` | recommended | Footprints. Only they decide what is a building. Where the point cloud has a roof without a footprint, the cloud is ignored and the photo decides what grows there |
 | `infrared` | recommended | A false colour photo from before the leaves came out: what is bright then is evergreen |
 | `autumn` | optional | A colour map made from photos taken after the leaves fell. It tells dead reeds from open water, and evergreen trees better than `infrared` alone. `autumn-sun` is the direction and height of the sun in those photos, in degrees; it is used to find shadows |
@@ -163,7 +158,7 @@ landcoverer [options] -c <config-file> <output-directory>
 | `sea-source` | optional | The sea as areas. Use the same file as in roader |
 | `stairs-source` | optional | The same list as in roader. Nothing grows on the stairs |
 | `features` | optional | Sports fields, flower beds and other things [drawn on the map](#draw-things-on-the-map) |
-| `scans` | optional | The viewer's `models.json`: plants under a scan go to files of their own and hide with it |
+| `scans` | optional | A copy of the viewer's `tiles/models.json`: plants under a scan go to files of their own and hide with it |
 
 The whole area is always read first, about half a minute to a minute for Otaniemi, so that neighbouring tiles agree. One tile then takes about a second.
 
@@ -175,209 +170,189 @@ The whole area is always read first, about half a minute to a minute for Otaniem
 
 `format = "glb"` packs textures and geometry into one file for each tile and class.
 
-[tapiola_otaniemi_keilaniemi.toml](../landcoverer/examples/tapiola_otaniemi_keilaniemi.toml) is an example with all of these inputs. If your autumn photos are oblique, `landcoverer/tools/make_leafless_map.py` joins them into one map for `autumn`. It needs a file that says where each photo was taken, like [oblique_2008_cameras.json](../landcoverer/examples/oblique_2008_cameras.json):
+[tapiola_otaniemi_keilaniemi.toml](../examples/tapiola_otaniemi_keilaniemi.toml) is an example with all of these inputs. If your autumn photos are oblique, `landcoverer/tools/make_leafless_map.py` joins them into one map for `autumn-photo`. It needs a file that says where each photo was taken, like [oblique_2008_cameras.json](../landcoverer/examples/oblique_2008_cameras.json):
 
 ```shell
-python landcoverer/tools/make_leafless_map.py landcoverer/examples/tapiola_otaniemi_keilaniemi.toml landcoverer/examples/oblique_2008_cameras.json PHOTO_FOLDER testdata/leafless_2008.tif
+python landcoverer/tools/make_leafless_map.py examples/tapiola_otaniemi_keilaniemi.toml landcoverer/examples/oblique_2008_cameras.json PHOTO_FOLDER testdata/leafless_2008.tif
 ```
 
 ## Make your own config file
 
-Each program reads its own `.toml` file, because a program stops when it finds a setting it does not know. For one area you therefore make up to three files. Keep them together, for example in `my_area/`.
+One `.toml` file has everything about one area. It is organised by data: a file such as the point cloud is written once, and every program that needs it uses it.
 
-1. Copy the templates below into `my_area/wallroofer.toml`, `my_area/roader.toml` and `my_area/landcoverer.toml`.
+1. Copy the [template](#template) below, for example into `my_area/area.toml`.
 2. Change the paths to your own files. Lines that start with `#` are optional: remove the `#` to use one.
-3. Try one tile first, in a new output folder. Look at the report in QGIS before you run the whole area.
+3. Try one tile first. Run roader for it and look at the report in QGIS before you run the whole area. The first run writes the area file, which lists the names of all tiles.
 
    ```shell
-   roader -c my_area/roader.toml --tile 1_1 my_output_roads
+   roader -c my_area/area.toml --tile 3792_66738
    ```
 
-The finished examples for Otaniemi are [wallroofer/examples/otaniemi.toml](../wallroofer/examples/otaniemi.toml), [roader/examples/otaniemi.toml](../roader/examples/otaniemi.toml) and [landcoverer/examples/otaniemi.toml](../landcoverer/examples/otaniemi.toml).
+The finished examples are [examples/otaniemi.toml](../examples/otaniemi.toml) and [examples/tapiola_otaniemi_keilaniemi.toml](../examples/tapiola_otaniemi_keilaniemi.toml).
 
 ### Which file goes where
 
-| Your file | wallroofer | roader | landcoverer |
-|---|---|---|---|
-| Point cloud (.las, .laz or a folder) | **`[[input.pointclouds]]`** | **`pointcloud`** | **`pointcloud`** |
-| Orthophoto in summer (GeoTIFF) | | **`orthophoto`** | **`orthophoto`** |
-| Sharp orthophoto, pixels of 0.3 m or less | | `detail-source` | |
-| Orthophotos of other years | | `shade-source` | |
-| Building footprints | **`polygon-source`** | `polygon-source` | `building-source` |
-| Road lines (MTK tieviiva) | `road-source` | **`road-source`** | |
-| Places of doors (from `tools/door_spots.py`) | `door-source` | | |
-| Building use (MTK buildings) | `use-source` | | |
-| Parking areas (MTK autoliikennealue) | | `parking-source` | |
-| Sea areas (MTK meri) | | `sea-source` | `sea-source` |
-| Outdoor stairs and retaining walls (GeoJSON) | `stairs-source` | `stairs-source` | `stairs-source` |
-| Ditches, embankments, cliffs (MTK) | | `map-source` | |
-| Yards drawn by hand (GeoJSON) | | `yard-source` | |
-| Sports fields, flower beds and other drawn things (GeoJSON) | | `leave-source` | `features` |
-| Openings through buildings (`passages.geojson` from roader) | `passage-source` | | |
-| Parks, marsh, rock, lakes, fences, pools, power lines (MTK) | | | `map-source` |
-| False colour photo without leaves | | | `infrared` |
-| Colour photo from late autumn, as a map | | | `autumn` |
-| roader's finished tiles | | | **`terrain-tiles`** |
-| The tile grid | `manifest`, `map-origin` | `manifest`, `map-origin` | **`manifest`**, **`map-origin`** |
+| Your file | In `[data]` | roader | landcoverer | wallroofer |
+|---|---|---|---|---|
+| Point cloud (.las, .laz or a folder) | `point-cloud` | **`pointcloud`** | **`pointcloud`** | **point cloud** |
+| Orthophoto in summer (GeoTIFF) | `orthophoto` | **`orthophoto`** | **`orthophoto`** | |
+| Sharp orthophoto, pixels of 0.3 m or less | `sharp-photo` | `detail-source` | | |
+| Orthophotos of other years | `other-photos` | `shade-source` | | |
+| False colour photo without leaves | `infrared-photo` | | `infrared` | |
+| Colour photo from late autumn, as a map | `autumn-photo` | | `autumn` | |
+| Building footprints | `buildings` | `polygon-source` | `building-source` | **footprints** |
+| Building use (MTK buildings) | `building-use` | | | `use-source` |
+| Places of doors (from `tools/door_spots.py`) | `doors` | | | `door-source` |
+| Road lines (MTK tieviiva) | `roads` | **`road-source`** | | `road-source` |
+| Parking areas (MTK autoliikennealue) | `parking` | `parking-source` | | |
+| MTK: ditches, embankments, cliffs, parks, marsh, rock, lakes, fences, pools, power lines | `map` | `map-source` | `map-source` | |
+| Sea areas (MTK meri) | `sea` | `sea-source` | `sea-source` | |
+| Outdoor stairs and retaining walls (GeoJSON) | `stairs` | `stairs-source` | `stairs-source` | `stairs-source` |
+| Yards drawn by hand (GeoJSON) | `yards` | `yard-source` | | |
+| Sports fields, flower beds and other drawn things (GeoJSON) | `features` | `leave-source` | `features` | |
+| Openings through buildings | `passages` | | | `passage-source` |
+| Your own plant models | `plant-models` | | `plant-models` | |
+| Places of the scanned models (`models.json`) | `scans` | | `scans` | `scans` |
+| Your own building models | `[[data.own-models]]` | | | `own-model` |
 
-The ones in bold are required. MTK is the topographic database of the National Land Survey of Finland.
+The program columns have the name on the command line, and the ones in bold are required. MTK is the topographic database of the National Land Survey of Finland.
 
-The area comes from your files: wallroofer builds every footprint, and roader and landcoverer cover the area of the orthophoto.
+Two things need no line of their own, because they come from roader's output folder: the terrain that landcoverer needs, and the openings (`passages.geojson`).
 
-Use the same coordinate system in all files. ETRS-TM35FIN (EPSG:3067) is the safest choice, and landcoverer works only in it. Point clouds are never converted.
+**Other data for one program.** Write the same name again under that program. Here roader and landcoverer use one point cloud and wallroofer another:
+
+```toml
+[data]
+point-cloud = "my_area/points_2008.laz"
+
+[wallroofer]
+point-cloud = "my_area/points_dense.laz"
+```
+
+**Coordinates.** Everything is made in one map projection, the one of the [area](#the-area-and-its-tiles). Maps and footprints in another projection are converted. Photos and point clouds are not: they must already be in it, and the program stops and says so if they are not.
 
 ### How to write the file
 
 - Paths are relative to the folder you run the command in, not to the `.toml` file.
 - Write paths with `/`, also on Windows: `"C:/data/points.laz"`. A single `\` inside `"…"` is an error.
 - Text goes in quotes. Numbers and `true` or `false` do not. Lists go in brackets: `[379373, 6673956]`.
-- Every option in `--help` works in the file without the dashes in front: `--grnd-class 2` becomes `grnd-class = 2`. An option that can be repeated becomes a list: `tile = ["4_5", "4_6"]`.
+- Data goes under `[data]`. What only one program uses goes under `[roader]`, `[landcoverer]` or `[wallroofer]`. Every option in `--help` works there without the dashes in front: `--no-yards` becomes `no-yards = true`. An option that can be repeated becomes a list: `highway-class = [12111, 12112]`.
 - The command line wins over the file.
-- The output folder is normally given on the command line.
+- The output folders go under `[output]`. A program finds the results of another one there.
 
-### Template: wallroofer.toml
+### Template
 
 ```toml
-# wallroofer -c my_area/wallroofer.toml --tile 1_1 my_output_buildings
+# roader -c my_area/area.toml, then landcoverer and wallroofer
 
-[input]
-polygon-source = "my_area/footprints.gpkg"          # required: building outlines
-use-source = "my_area/mtk_buildings.gpkg"           # recommended: what each building is used for
-road-source = "my_area/mtk_roads.gpkg"              # entrances face a nearby road
-# stairs-source = "my_area/stairs.geojson"          # stairs that touch a building; the same file as in roader.toml
-# door-source = "my_area/doors.gpkg"                # where a map shows doors, from tools/door_spots.py
-# passage-source = "my_output_roads/passages.geojson" # openings where a road runs through a building; run roader first
-# scans = "../viewer/tiles/models.json"             # the viewer hides the buildings under these scans
+[area]
+area-file = "my_area/area.json"                     # written by the programs, never by hand; see "The area and its tiles"
+# extent = [378400, 6673000, 380300, 6674800]       # west, south, east, north; default: the area of the photo
+# tile-size = 200                                   # metres
+# epsg = 3067                                       # map projection; default: that of your data
+# origin = [379400, 6673800]                        # 0, 0 in the 3D scene; default: a tile corner in the middle of the area
 
-# use-attribute = "LUOKKA"                          # the attribute with the use class
-# road-attribute = "LUOKKA"                         # the attribute with the road class
-# highway-class = [12111, 12112]                    # road classes that are ignored when entrances are placed
-# year-attribute = "year"                           # year of completion, in the footprint file; for doors of the right period
-# purpose-attribute = "purpose"                     # purpose code, in the footprint file
-# floors-attribute = "floors"                       # number of floors, in the footprint file
-# id-attribute = "my_id"                            # default: the id is made from the location
-# filter = "height > 3"                             # build only these footprints
-# bld-class = 6                                     # point class of buildings
-# grnd-class = 2                                    # point class of the ground
-
-[[input.pointclouds]]
-source = ["my_area/points.laz"]                     # required: files or folders
+[data]
+point-cloud = "my_area/points.laz"                  # required: ground, building and vegetation points; a file, a folder or a list
+orthophoto = "my_area/orthophoto.tif"               # required
+buildings = "my_area/footprints.gpkg"               # required in wallroofer: building outlines
+roads = "my_area/mtk_roads.gpkg"                    # required in roader: road lines
+building-use = "my_area/mtk_buildings.gpkg"         # recommended: what each building is used for
+parking = "my_area/mtk_parking.gpkg"                # where parking areas are; the photo gives their shape
+# map = ["my_area/mtk_terrain.gpkg", "my_area/mtk_water.gpkg"]   # ditches, cliffs, parks, marsh, rock, lakes, fences, pools, power lines
+# sea = "my_area/mtk_sea.gpkg"                      # makes the ground under the sea flat, and the sea
+# sharp-photo = "my_area/orthophoto_sharp"          # crossings, lane markings, parking spots; a file, a folder of map sheets, or a list
+# other-photos = ["my_area/orthophoto_2009.tif"]    # photos of other years, to see what lies in the shade
+# infrared-photo = "my_area/infrared.tif"           # false colour, before the leaves come out; without it or autumn-photo every tree is deciduous
+# autumn-photo = "my_area/leafless.tif"             # colour, after the leaves fell; helps with reeds and evergreens
+# stairs = "my_area/stairs.geojson"                 # outdoor stairs and retaining walls; see "Outdoor stairs"
+# yards = "my_area/yards.geojson"                   # yards drawn by hand: asphalt, gravel or none; see "Yards drawn by hand"
+# features = "my_area/features.geojson"             # sports fields, flower beds, piers; one file or a list; see "Draw things on the map"
+# doors = "my_area/doors.gpkg"                      # where a map shows doors, from tools/door_spots.py
+# plant-models = "my_area/plant_models"             # a folder with your own plant models
+# scans = "my_area/scans.json"                      # a copy of the viewer's models.json: buildings and plants under the scans are hidden with them
 
 # Your own model instead of a generated building. Repeat the block for each model.
-# [[input.own-model]]
+# [[data.own-models]]
 # file = "my_area/town_hall.glb"
 # points = "my_area/town_hall_gcp.csv"              # at least 3 control points
 
+[fields]                                            # names of attributes in your files; these are the defaults
+# road-class = "LUOKKA"                             # the MTK road class
+# road-level = "VERSUH"                             # -1 under, 0 ground, 1 bridge
+# building-use = "LUOKKA"                           # the use class, in the building-use file
+# building-year = "VALMISTUNUTYYYYMMDD"             # year of completion, in the footprints; for doors of the right period
+# building-purpose = "KAYTTOTARKOITUS_KOODI"        # purpose code, in the footprints
+# building-floors = "KERROSLUKU"                    # number of floors, in the footprints
+# building-id = "my_id"                             # default: the id is made from the location
+
+[point-classes]                                     # these are the defaults
+# ground = 2
+# building = 6
+# trees = [3, 4, 5]
+# low-plants = [1]                                  # classes in which low bushes are looked for
+
 [output]
-# manifest = "my_output_roads/tiles/manifest.json"  # the tile grid; see "The tile grid" below
-# map-origin = [378300, 6672900]                    # required with manifest
-# tilesize = 150                                    # metres; only without a manifest
-```
+roader = "my_output_roads"
+landcoverer = "my_output_plants"
+wallroofer = "my_output_buildings"
 
-### Template: roader.toml
-
-```toml
-# roader -c my_area/roader.toml --tile 1_1 my_output_roads
-
-[input]
-pointcloud = "my_area/points.laz"                   # required: needs ground points
-orthophoto = "my_area/orthophoto.tif"               # required: its area is the area that is built
-road-source = "my_area/mtk_roads.gpkg"              # required: road lines
-parking-source = "my_area/mtk_parking.gpkg"         # where parking areas are; the photo gives their shape
-polygon-source = "my_area/footprints.gpkg"          # so that roofs are not taken for yards, and houses get driveways
-
-# detail-source = "my_area/orthophoto_sharp"        # crossings, lane markings, parking spots; a file, a folder of map sheets, or a list
-# shade-source = ["my_area/orthophoto_2009.tif"]    # photos of other years, to see what lies in the shade
-# yard-source = "my_area/yards.geojson"             # yards drawn by hand: asphalt, gravel or none; see "Yards drawn by hand"
-# leave-source = ["my_area/features.geojson"]       # the same files as features in landcoverer.toml
+[roader]
+# tree-source = "my_area/points.laz"                # so that a treetop over a road is not taken for a grass island
 # no-yards = true                                   # leave out driveways and yards
 # no-new-paths = true                               # leave out paths that only the photo shows
 # no-marks = true                                   # leave out crossings, lane markings and parking spot lines
-
-# sea-source = "my_area/mtk_sea.gpkg"               # makes the ground under the sea flat
-# map-source = "my_area/mtk_terrain.gpkg"           # ditches, streams, embankments and cliffs; one file or a list
-# stairs-source = "my_area/stairs.geojson"          # outdoor stairs and retaining walls; see "Outdoor stairs"
-# tree-source = "my_area/points.laz"                # so that a treetop over a road is not taken for a grass island
-# tree-class = [3, 4, 5]                            # point classes of trees
-# road-class = "LUOKKA"                             # the attribute with the MTK road class
-# level = "VERSUH"                                  # the attribute with the level: -1 under, 0 ground, 1 bridge
-# bld-class = 6                                     # point class of buildings
-# grnd-class = 2                                    # point class of the ground
-
-[output]
-# manifest = "../viewer/tiles/manifest.json"        # the tile grid; see "The tile grid" below
-# map-origin = [378300, 6672900]                    # required with manifest
-# tilesize = 150                                    # metres; only without a manifest
 # texture-area = [378400, 6673000, 380300, 6674800] # west, south, east, north of the viewer's ground texture; default: the photo's area
 # jobs = 4                                          # tiles built at the same time; no effect on Windows
-```
 
-`pointcloud` can also be a list, best cloud first: `pointcloud = ["new.laz", "old.laz"]`. Each cloud fills only the places where the ones before it have no points.
-
-### Template: landcoverer.toml
-
-```toml
-# landcoverer -c my_area/landcoverer.toml --tile 1_1 my_output_plants
-
-[input]
-pointcloud = "my_area/points.laz"                   # required: needs ground and vegetation points
-orthophoto = "my_area/orthophoto.tif"               # required: its area is the area that is built
-terrain-tiles = "my_output_roads/tiles"             # required: roader's result; plants stand on this ground
-building-source = "my_area/footprints.gpkg"         # nothing grows inside these
-# infrared = "my_area/infrared.tif"                 # false colour, before the leaves come out; without it or autumn every tree is deciduous
-# autumn = "my_area/leafless.tif"                   # colour, after the leaves fell; helps with reeds and evergreens
-# autumn-sun = [164, 12.5]                          # direction and height of the sun in the autumn photo, degrees
-# map-source = ["my_area/mtk_terrain.gpkg", "my_area/mtk_water.gpkg"]   # parks, marsh, rock, lakes, forest types, fences, pools, power lines
-# leave-out = ["fences"]                            # not taken from the map: fences, pools, path-barriers, power-lines
-# sea-source = "my_area/mtk_sea.gpkg"               # the same file as in roader.toml
-# stairs-source = "my_area/stairs.geojson"          # nothing grows on these; the same file as in roader.toml
-# features = "my_area/features.geojson"             # sports fields, flower beds, piers; one file or a list; see "Draw things on the map"
-# scans = "../viewer/tiles/models.json"             # plants under these are hidden with the scan
-# viewer-species = "../viewer/tiles/species"        # the viewer's own plant models
-# grnd-class = 2                                    # point class of the ground
-# veg-class = [3, 4, 5]                             # point classes of trees
-# low-class = [1]                                   # point classes in which low bushes are looked for
-
-[output]
-manifest = "my_output_roads/tiles/manifest.json"    # required: the tile grid; see "The tile grid" below
-map-origin = [378300, 6672900]                      # required
+[landcoverer]
 plants = "instanced"                                # or "linked" or "realized"
 format = "gltf"                                     # or "glb"
-
-[amounts]                                           # 1 = as read, 0 = none, 2 = twice as many
-forest-density = 1.0
+forest-density = 1.0                                # 1 = as read, 0 = none, 2 = twice as many
 undergrowth = 1.0
 reeds = 1.0
 meadow = 1.0
 water-level = 0.5                                   # height of the sea in metres
+# autumn-sun = [164, 12.5]                          # direction and height of the sun in the autumn photo, degrees
+# leave-out = ["fences"]                            # not taken from the map: fences, pools, path-barriers, power-lines
+
+[wallroofer]
+# highway-class = [12111, 12112]                    # road classes that are ignored when entrances are placed
+# filter = "height > 3"                             # build only these footprints
 ```
 
-### The tile grid
+For roader, `point-cloud` can be a list, best cloud first: `point-cloud = ["new.laz", "old.laz"]`. Each cloud fills only the places where the ones before it have no points. The other two programs read all points of a list together.
 
-All three programs must use the same grid, or the tiles do not line up. `manifest` is a file that describes the grid, and `map-origin` is the place on the map (east, north) that is 0, 0 in the 3D scene. A manifest in the config file is only read, never changed.
+### The area and its tiles
 
-**With tapio-ota-viewer:** use the viewer's `tiles/manifest.json` in all three files. `map-origin` is `crs x` and `crs y` of the Blender scene.
+A tile is named by its south-west corner on the map, in hundreds of metres: tile `3792_66738` begins at E 379200, N 6673800. The name of a tile is therefore always the same, however large the area is and wherever it began. If the tile size can't be divided by 100, the names have as many digits as are needed.
 
-**Without the viewer:** let roader make the grid.
+The extent you give is not exact. Every tile that is needed to cover it is made, so there is a little extra around it.
 
-1. Run roader without `manifest` and `map-origin`.
-2. Open `my_output_roads/tiles/manifest.json` in a text editor and copy the two numbers of `map_origin`.
-3. Write them as `map-origin` in `wallroofer.toml` and `landcoverer.toml`, and use that `manifest.json` as their `manifest`.
+The **area file** (`area-file`) says what the area is: map projection, tile size, the origin of the 3D scene and the list of tiles. The programs write it, and all three must use the same one, so that the tiles line up. Don't edit it. A copy, `area.json`, goes beside the tiles for the viewers.
 
-Tile `1_1` is the second tile from the west and the second from the south in a grid that roader has made. To find the tile of a place, subtract `map-origin` from its coordinates, divide by the tile size and round down: E 379000, N 6673500 with the origin above is (700 / 150, 600 / 150), so tile `4_4`. With the viewer's manifest, subtract its `grid_origin` too.
+- **To begin an area,** run roader. Without `extent` the area is that of the orthophoto.
+- **To make it larger,** enlarge `extent` in the config file, in any direction. The tiles that are ready keep their names and places. `--extent` on the command line does the same for one run.
+- **Without `extent`,** the tiles of the area file are made.
+- **The map projection, the tile size and the origin can't change later,** because every tile would change with them. For another one, start a new area file and a new output folder.
+
+By default the projection is that of your data, if it is UTM or ETRS-TM35FIN, and otherwise the UTM zone in the middle of the first extent. Set `epsg` to choose it yourself. An area that later grows past the edge of its zone stays in the same zone. ETRS-TM35FIN (EPSG:3067) is UTM zone 35, used for the whole of Finland.
+
+The origin is the map point that is 0, 0 in the 3D scene. It keeps the numbers in the viewers small and never moves. To place scans or old tiles from another scene beside these, give the origin of that scene.
 
 ### If the program stops
 
 | Message | What to do |
 |---|---|
-| `unknown key … in [input]` | A typing mistake, or the setting belongs to another program. `--help` lists the right names |
-| `unknown section` | The sections are `[input]` and `[output]`, and in landcoverer also `[amounts]` |
+| `config file of the old kind` | The file was made for one program. Copy its paths into the [template](#template) |
+| `unknown key … in [data]` or in a program's section | A typing mistake, or the setting belongs elsewhere. The message lists the right names |
+| `unknown section` | The sections are `[area]`, `[data]`, `[fields]`, `[point-classes]`, `[output]`, `[roader]`, `[landcoverer]` and `[wallroofer]` |
 | `… does not exist` | Check the path. It starts from the folder you run the command in |
 | `cannot read …` | The file is not valid TOML. Often a `\` in a path or a missing quote; the message gives the line |
-| `--manifest also needs --map-origin` | Add `map-origin` |
-| `no ground points` | The ground has another class in your point cloud. Set `grnd-class` |
+| `… already has the tile size …, which can't change` | The area file was made with another tile size, projection or origin. Take the setting out of the config file, or start a new area file |
+| `no ground points` | The ground has another class in your point cloud. Set `ground` in `[point-classes]` |
 | `no data in the selected area` or `no buildings in the selected area` | The tile is outside your data. Check the number, or run without `--tile` |
-| `have no attribute LUOKKA` | Your map file has another name for it. Set `road-class` in roader or `use-attribute` in wallroofer |
+| `have no attribute LUOKKA` | Your map file has another name for it. Set `road-class` or `building-use` in `[fields]` |
 
 If roader warns that no style lists a road class, those roads are left out. Add the class number to `classes` in one of the files in [roader/roader/data/styles](../roader/roader/data/styles).
 
@@ -387,11 +362,12 @@ If roader warns that no style lists a road class, those roads are left out. Add 
 
 | In the output folder | Contents |
 |---|---|
-| `tiles/t04_05_buildings.gltf` and `.bin` | One tile of buildings |
-| `tiles/t04_05_terrain_preview.gltf` and `.bin` | Only with `--terrain`: the ground of that tile. Open it together with the buildings; both have the same origin |
+| `tiles/3792_66738_buildings.gltf` and `.bin` | One tile of buildings |
+| `tiles/3792_66738_terrain_preview.gltf` and `.bin` | Only with `--terrain`: the ground of that tile. Open it together with the buildings; both have the same origin |
 | `tiles/wallroofer_textures/` | Textures shared by all tiles |
 | `tiles/swap_<scan>_buildings.gltf` and `.bin` | With `--scans` or own models: the buildings under a scan or model |
 | `tiles/models.json` and `tiles/models/` | Only with own models: where they are, and the models |
+| `tiles/area.json` | A copy of the [area file](#the-area-and-its-tiles) |
 | `tiles/manifest.json` | The list of the building tiles, with their positions and sizes. With `--tile`, tiles from earlier runs in the same folder stay in it |
 | `buildings/*.json` | One small specification per building, which you can edit |
 | `report.gpkg` | The same report as map layers for QGIS, see below |
@@ -400,7 +376,7 @@ If roader warns that no style lists a road class, those roads are left out. Add 
 To see the buildings in tapio-ota-viewer, copy the contents of `tiles` into the viewer's `tiles_wallroofer` folder. Do not copy them into the viewer's `tiles` folder: `manifest.json` there lists the terrain, trees and scans too, and this one has only buildings. In PowerShell, from the repository's root folder:
 
 ```shell
-robocopy output\tiles ..\Godot_projects\tapio-ota-viewer\tiles_wallroofer /E
+robocopy wallroofer_output_v1\tiles ..\Godot_projects\tapio-ota-viewer\tiles_wallroofer /E
 ```
 
 ### The report on buildings in QGIS
@@ -416,8 +392,9 @@ Green says nothing about windows, doors and colours. They are always assumed unl
 
 | In roader's output folder | Contents |
 |---|---|
-| `tiles/t04_05_paved`, `_unpaved`, `_structures` and `_terrain`, as `.gltf` and `.bin` | One tile. `structures` has the kerbs, the bridges and the painted markings |
+| `tiles/3792_66738_paved`, `_unpaved`, `_structures` and `_terrain`, as `.gltf` and `.bin` | One tile. `structures` has the kerbs, the bridges and the painted markings |
 | `tiles/roader_textures/` | Textures shared by all tiles |
+| `tiles/area.json` | A copy of the [area file](#the-area-and-its-tiles) |
 | `tiles/manifest.json` | The list of the tiles |
 | `roads/*.json` | One small file for each road, parking area and yard, which you can edit |
 | `passages.geojson` | Only with `polygon-source`: the openings where [roads run through buildings](#roads-through-buildings), for wallroofer's `passage-source`. It covers the tiles of that run. `kind` is `passage` (an area with `clear`, `floor`, `top`, `name` and `source`) or `pillar` (a point with `radius`, `name` and `source`) |
@@ -428,7 +405,7 @@ In the report, `status` is "check first", "assumed", "ok" or "set by hand". Each
 
 In the layer `roads`, `line_source` says whether the line comes from the `map` or the `photo`. The lines between parking spots are in `markings` as the kind `parking spots`. Their source is "shape of the lot", because they are laid out by a rule and not read from the photo. Ids that start with P are parking areas, and those that start with Y are yards.
 
-If wallroofer uses `passage-source`, run roader for the whole area before wallroofer, and check that the path names the output folder of that run.
+Run roader for the whole area before wallroofer. wallroofer takes `passages.geojson` from roader's output folder, and says so if there is none.
 
 For tapio-ota-viewer, copy the contents of `tiles` into the viewer's `tiles_roader` folder:
 
@@ -440,10 +417,11 @@ robocopy roader_output_v1\tiles ..\Godot_projects\tapio-ota-viewer\tiles_roader 
 
 | In landcoverer's output folder | Contents |
 |---|---|
-| `tiles/t04_05_trees`, `_forest` and `_undergrowth` | Plants: single trees; trees of forest areas; bushes, saplings, reeds, meadow plants and flower beds |
-| `tiles/t04_05_landcover` | Models: tracks, courts, piers, fences, noise barriers, power lines, cliffs and so on |
-| `tiles/t04_05_water` | The sea at `water-level`, and lakes, streams and ditches on their own ground |
+| `tiles/3792_66738_trees`, `_forest` and `_undergrowth` | Plants: single trees; trees of forest areas; bushes, saplings, reeds, meadow plants and flower beds |
+| `tiles/3792_66738_landcover` | Models: tracks, courts, piers, fences, noise barriers, power lines, cliffs and so on |
+| `tiles/3792_66738_water` | The sea at `water-level`, and lakes, streams and ditches on their own ground |
 | `tiles/ground.png` | One map of the ground for the whole area. Each pixel is the number of a texture slot, 1 to 11 |
+| `tiles/area.json` | A copy of the [area file](#the-area-and-its-tiles) |
 | `tiles/manifest.json` | The list of the tiles |
 | `areas/*.json` | One small file for each forest area, which you can edit |
 | `landcover_report.gpkg` | The report for QGIS: forest areas (what to check first, and why), trees by species, kinds of ground, and the features from the files and the map |
@@ -649,14 +627,14 @@ A hand-made model or a photogrammetry scan is placed with control points, the sa
 4. **Add the model to the config file** and run wallroofer:
 
    ```toml
-   [[input.own-model]]
+   [[data.own-models]]
    file = "models/town_hall.glb"
    points = "models/town_hall_gcp.csv"
    ```
 
    On the command line it is `--own-model town_hall.glb town_hall_gcp.csv`. Repeat either one for more models.
 
-The model stays upright. Its rotation and position are the best fit to all points, and its height is the average of the points' heights. After that the height moves by at most 0.5 m, so that the lower edge of the model meets the terrain. The terrain comes from the viewer's terrain tiles if they are in the same folder as `--manifest`, and otherwise from the ground points.
+The model stays upright. Its rotation and position are the best fit to all points, and its height is the average of the points' heights. After that the height moves by at most 0.5 m, so that the lower edge of the model meets the terrain. The terrain comes from roader's tiles in its output folder (or `terrain-tiles`), and otherwise from the ground points.
 
 | CSV column | Meaning |
 |---|---|
@@ -696,7 +674,7 @@ Any other key of a style works too, for example `kerb.surface` or `bridge.column
 
 ### Yards drawn by hand
 
-Where the photo shows something newer or older than what you want, draw the yard yourself. [tapiola_otaniemi_keilaniemi_yards.geojson](../roader/examples/tapiola_otaniemi_keilaniemi_yards.geojson) is an example that you can open in QGIS. Name your file as `yard-source` in the config file. Asphalt and gravel yards are made only when `polygon-source` is given too. Without it, their places are left unpaved. Yards with the surface `none` work without it. A yard may overlap roads and buildings, because roader cuts those out. A road or path with more than 60 % of its length inside the yard gets the yard's surface too, unless [its own file](#one-road-or-parking-area) sets another.
+Where the photo shows something newer or older than what you want, draw the yard yourself. [tapiola_otaniemi_keilaniemi_yards.geojson](../roader/examples/tapiola_otaniemi_keilaniemi_yards.geojson) is an example that you can open in QGIS. Name your file as `yards` in the config file. Asphalt and gravel yards are made only when `polygon-source` is given too. Without it, their places are left unpaved. Yards with the surface `none` work without it. A yard may overlap roads and buildings, because roader cuts those out. A road or path with more than 60 % of its length inside the yard gets the yard's surface too, unless [its own file](#one-road-or-parking-area) sets another.
 
 | Attribute | Meaning |
 |---|---|
@@ -725,7 +703,7 @@ These keys in a style decide what is made on and beside the road:
 
 ### Outdoor stairs
 
-All three programs read one list of stairs, the file that `stairs-source` names. [tapiola_otaniemi_keilaniemi_stairs.geojson](../roader/examples/tapiola_otaniemi_keilaniemi_stairs.geojson) is an example. Its positions, widths and heights come from the base map of the City of Espoo (CC BY 4.0). Open it in QGIS, change it, and run the tiles again.
+All three programs read one list of stairs, the file that `stairs` in the config file names. [tapiola_otaniemi_keilaniemi_stairs.geojson](../roader/examples/tapiola_otaniemi_keilaniemi_stairs.geojson) is an example. Its positions, widths and heights come from the base map of the City of Espoo (CC BY 4.0). Open it in QGIS, change it, and run the tiles again.
 
 A staircase is one feature made of lines that lie across it, from the bottom to the top. Two lines are enough: the foot of the lowest step and the edge of the top. The programs make the steps between them.
 
@@ -803,7 +781,7 @@ Fences, noise barriers, pools, barriers on paths and power lines also come from 
 The first plant model that is found wins:
 
 1. `landcoverer/landcoverer/data/models/human/<species>.gltf` (or `.glb`), and `<species>_1`, `<species>_2` … for several versions
-2. the viewer's own model that `species.json` names, if `viewer-species` is set
+2. the model that `species.json` names, in the folder of your own plant models, if `plant-models` is set
 3. `landcoverer/landcoverer/data/models/generated/<species>.gltf`
 
 A model stands at 0, 0, 0 with y up, in metres. It is scaled to each plant's height, so its own height does not matter. Textures must be separate files beside a `.gltf`. Only the first mesh of the file is used.

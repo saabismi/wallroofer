@@ -16,6 +16,7 @@ testdata/*
 /output*/
 /wallroofer_output*/
 /roader_output*/
+/landcoverer_output*/
 /preview*/
 *.blend
 *.blend1

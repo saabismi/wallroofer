@@ -40,7 +40,7 @@ def matrices(plants, library, middle, foot):
         rows = np.flatnonzero(plants.species == species)
         models = library.models(species)
         pick = (np.abs(plants.xy[rows] * 7.3).sum(1) * 13).astype(int) % len(models)
-        for k, (name, file, _) in enumerate(models):
+        for k, (name, file) in enumerate(models):
             i = rows[pick == k]
             if not len(i):
                 continue
@@ -64,7 +64,7 @@ def as_text(species):
 
 def realized(path, species, library, binary, linked):
     """The plants as real geometry. `linked` keeps one mesh for each model and repeats it with nodes, otherwise everything is one mesh."""
-    files = {name: file for models in library.used.values() for name, file, _ in models}
+    files = {name: file for models in library.used.values() for name, file in models}
     models, nodes, joined = [], [], {}
     for n, (name, rows) in enumerate(species.items()):
         model = gltf.read(files[name])
@@ -96,7 +96,7 @@ class Tiles:
     def __init__(self, folder, grid, library, features, plants, terrain, base, waters, settings, scans=None):
         self.dir, self.grid, self.library, self.features = folder, grid, library, features
         self.plants, self.terrain, self.base, self.waters, self.set, self.scans = plants, terrain, base, waters, settings, scans or {}
-        self.keys = np.floor((plants.xy - grid.origin - grid.grid) / grid.size).astype(int) if len(plants.xy) else np.empty((0, 2), int)
+        self.keys = grid.of(plants.xy) if len(plants.xy) else np.empty((0, 2), int)
         self.ending = ".glb" if settings["format"] == "glb" else ".gltf"
 
     def write(self, key):

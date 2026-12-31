@@ -2,6 +2,8 @@
 
 wallroofer makes buildings, roader makes roads and terrain, and landcoverer makes plants, ground and water. All three write tiles on the same grid. For running them, see [usage](usage.md).
 
+All three read the same config file and the same area file, which `project.py` takes care of. It is the same file in each program, and a test checks that the copies don't differ. A tile is named by the map coordinates of its south-west corner in hundreds of metres. Positions in a tile are counted from its middle, and the middle's place from the area's fixed origin, so a tile stays as it is when the area grows.
+
 ## Why use wallroofer instead of roofer?
 
 Roofer makes accurate, plain building models for mapping. It works best with a dense point cloud. If you have tried it with sparse data, you may have seen missing buildings, ragged roof parts, or towers where a tree reaches over a roof. And its models have no windows, doors or textures.

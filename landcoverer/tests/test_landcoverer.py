@@ -8,7 +8,7 @@ import shapely
 
 from landcoverer import gltf, mapped, sources, street, tiles
 from landcoverer.features import Features, Flat, markings
-from landcoverer.grid import Grid, Raster
+from landcoverer.grid import Raster
 from landcoverer.library import Library
 from landcoverer.mesh import Mesh, triangles_of
 from landcoverer.plants import Planter, Plants, spread
@@ -21,13 +21,6 @@ X, Y = 379000.0, 6673000.0
 @pytest.fixture
 def library():
     return Library(DATA)
-
-
-@pytest.fixture
-def grid(tmp_path):
-    f = tmp_path / "grid.json"
-    f.write_text(json.dumps(dict(tile_size=150, world_origin=[0, 0], grid_origin=[0, 0], tiles={})))
-    return Grid(f, (X, Y))
 
 
 @pytest.fixture(scope="module")
@@ -216,7 +209,7 @@ def test_gltf_round_trip(library, tmp_path):
 
 def test_every_species_has_a_model(library):
     for name, v in library.species.items():
-        if "viewer" not in v:
+        if "models" not in v:
             tall, wide = library.size(library.models(name)[0][1])
             assert 0.3 < tall < 25 and wide > 0.2
 
@@ -232,9 +225,9 @@ def test_own_model_wins(tmp_path):
     assert Library(tmp_path / "data").models("linden")[0][1].parent == human
 
 
-def test_realized_equals_instanced(library, grid, tmp_path):
+def test_realized_equals_instanced(library, tmp_path):
     p = Plants.make(np.array([(X + 20, Y + 30), (X + 50.5, Y + 70)]), "alder", [10.0, 14.0], "trees", "t", radius=2.0)
-    rows = tiles.matrices(p, library, grid.middle((0, 0)), np.array([1.0, 2.0]))["alder"]
+    rows = tiles.matrices(p, library, (X + 75, Y + 75), np.array([1.0, 2.0]))["alder"]
     assert np.allclose(rows[:, 9:], [(-55, 1, 45), (-24.5, 2, 5)])
     library.models("alder")
     box = tiles.realized(tmp_path / "r.glb", dict(alder=rows), library, True, False)
@@ -286,9 +279,9 @@ def test_nothing_grows_on_stairs(tmp_path):
             for kind, keep, lines in (("stairs", "yes", [line(10), line(16)]), ("stairs", "check", [line(40), line(46)]), ("wall", "yes", [line(60)]))]
     f.write_text(json.dumps(dict(type="FeatureCollection", crs=dict(type="name", properties=dict(name="urn:ogc:def:crs:EPSG::3067")), features=rows)))
     r = Raster((X, Y, X + 150, Y + 150), 1.0)
-    on = r.paint(sources.stairs(f, r.bounds))
+    on = r.paint(sources.stairs(f, r.bounds, "EPSG:3067"))
     assert r.at(on, np.array([(X + 12, Y + 13), (X + 12, Y + 43), (X + 12, Y + 60), (X + 30, Y + 13)]), False).tolist() == [True, False, True, False]
-    assert not len(sources.stairs(None, r.bounds))
+    assert not len(sources.stairs(None, r.bounds, 3067))
 
 
 def nothing():

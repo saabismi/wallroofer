@@ -4,15 +4,15 @@ import json
 import logging
 import sys
 import time
-import tomllib
 from pathlib import Path
 
 import numpy as np
+import pyproj
 import shapely
 
-from . import __version__, mapped, qgis, sources
+from . import __version__, mapped, project, qgis, sources
 from .features import Features
-from .grid import Grid, Raster
+from .grid import Raster
 from .library import Library
 from .plants import Planter
 from .survey import Areas, Survey
@@ -20,10 +20,10 @@ from .tiles import Tiles, ground_map, save_picture
 
 log = logging.getLogger("landcoverer")
 USAGE = "landcoverer [options] -c <config-file> <output-directory>"
-FILES = ("pointcloud", "orthophoto", "infrared", "autumn", "building_source", "sea_source", "stairs_source", "terrain_tiles", "scans", "viewer_species", "manifest", "library")
+FILES = ("pointcloud", "orthophoto", "infrared", "autumn", "building_source", "sea_source", "stairs_source", "terrain_tiles", "scans", "plant_models", "library")
 DEFAULTS = dict(grnd_class=2, veg_class=[3, 4, 5], low_class=[1], plants="instanced", format="gltf", water_level=0.5, forest_density=1.0, undergrowth=1.0, reeds=1.0, meadow=1.0,
-                viewer_path="res://tiles/species/", autumn_sun=[164, 12.5], leave_out=[])
-NEEDED = ("pointcloud", "orthophoto", "terrain_tiles", "manifest", "map_origin", "output_directory")
+                autumn_sun=[164, 12.5], leave_out=[])
+NEEDED = ("pointcloud", "orthophoto", "terrain_tiles", "output_directory")
 
 
 def parser():
@@ -32,7 +32,7 @@ def parser():
     p.add_argument("-v", "--version", action="version", version=f"landcoverer {__version__}")
     p.add_argument("-c", "--config", type=Path, help="TOML file; options on the command line win over it")
     g = p.add_argument_group("input")
-    g.add_argument("--pointcloud", help="LAS or LAZ file or folder with ground and vegetation points")
+    g.add_argument("--pointcloud", nargs="+", help="LAS or LAZ files or folders with ground and vegetation points")
     g.add_argument("--orthophoto", help="colour photo, or a folder of them")
     g.add_argument("--infrared", help="false colour photo without leaves: infrared, red, green")
     g.add_argument("--autumn", help="colour photo map from late autumn, without leaves; tells evergreens, reeds and uncut grass apart")
@@ -42,18 +42,16 @@ def parser():
     g.add_argument("--leave-out", nargs="+", metavar="THING", help=f"things that are not taken from the map: {', '.join(mapped.THINGS)}")
     g.add_argument("--sea-source", help="the sea as areas")
     g.add_argument("--stairs-source", help="list of outdoor stairs and retaining walls, the same file as in roader; nothing grows on them")
-    g.add_argument("--terrain-tiles", help="roader's tiles folder; plants stand on its ground")
+    g.add_argument("--terrain-tiles", help="roader's tiles folder; plants stand on its ground; default: the one in roader's output folder of the config file")
     g.add_argument("--features", nargs="+", help="GeoJSON files with sports fields, flower beds, piers and so on")
-    g.add_argument("--scans", help="the viewer's models.json; plants under a scan are kept apart so that the viewer can hide them")
-    g.add_argument("--viewer-species", help="the viewer's tiles/species folder with its own plant models")
+    g.add_argument("--scans", help="models.json with the places of scanned models; plants under a scan are kept apart so that the viewer can hide them")
+    g.add_argument("--plant-models", help="folder with your own plant models; they are copied beside the tiles")
     g.add_argument("--grnd-class", type=int)
     g = p.add_argument_group("output")
-    g.add_argument("--tile", action="append", metavar="I_J", help="build only this tile, for example 10_7; can be repeated")
-    g.add_argument("--manifest", help="manifest.json of the viewer's tiles; the grid is read from it, the file is not changed")
-    g.add_argument("--map-origin", nargs=2, type=float, metavar=("E", "N"), help="map coordinates of the scene origin")
     g.add_argument("--plants", choices=("instanced", "linked", "realized"), help="instanced: a list for the viewer; linked: glTF that repeats one mesh; realized: every plant as geometry")
     g.add_argument("--format", choices=("gltf", "glb"), help="for everything that is not a list; default gltf")
     g.add_argument("--library", help="folder with models, textures and species; default: the one in landcoverer")
+    project.add_area_options(p)
     return p
 
 
@@ -64,17 +62,13 @@ def settings(argv, check=None):
     s = dict(DEFAULTS)
     if a["config"]:
         try:
-            conf = tomllib.loads(a["config"].read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as e:
-            p.error(f"cannot read {a['config']}: {e}")
-        for section, table in conf.items():
-            if section not in ("input", "output", "amounts"):
-                p.error(f"{a['config']}: unknown section [{section}]; use [input], [output] and [amounts]")
-            for key, value in table.items():
-                if key.replace("-", "_") not in {*a, *DEFAULTS}:
-                    p.error(f"{a['config']}: unknown key {key} in [{section}]")
-                s[key.replace("-", "_")] = value
+            s.update(project.read_config(a["config"], "landcoverer", {*a, *DEFAULTS}))
+        except ValueError as e:
+            p.error(str(e))
     s.update({k: v for k, v in a.items() if v is not None})
+    folder = s.pop("roader_output", None)
+    if folder and not s.get("terrain_tiles"):
+        s["terrain_tiles"] = str(Path(folder) / "tiles")
     for key in NEEDED:
         if not s.get(key):
             p.error(f"no {key.replace('_', '-')} given")
@@ -83,7 +77,7 @@ def settings(argv, check=None):
     s["leave_out"] = [s["leave_out"]] if isinstance(s["leave_out"], str) else s["leave_out"]
     if set(s["leave_out"]) - set(mapped.THINGS):
         p.error(f"leave-out must be some of {', '.join(mapped.THINGS)}")
-    for key, path in [(k, s[k]) for k in FILES if s.get(k)] + [(k, v) for k in ("map_source", "features") for v in s[k]]:
+    for key, path in [(k, v) for k in FILES if s.get(k) for v in (s[k] if isinstance(s[k], list) else [s[k]])] + [(k, v) for k in ("map_source", "features") for v in s[k]]:
         if (check is None or key in check) and not Path(path).exists():
             p.error(f"{key.replace('_', '-')}: {path} does not exist")
     for key, allowed in (("plants", ("instanced", "linked", "realized")), ("format", ("gltf", "glb"))):
@@ -107,8 +101,13 @@ def run(s):
     started = time.time()
     clock = lambda: f"({time.time() - started:.0f} s)"
     out = Path(s["output_directory"])
-    grid = Grid(s["manifest"], s["map_origin"])
-    library = Library(s.get("library") or Path(__file__).parent / "data", s.get("viewer_species"), s["viewer_path"])
+    grid, keys = project.open_area(s, sources.crs_of_photo(s["orthophoto"]), sources.bounds_of_photo(s["orthophoto"]))
+    crs = pyproj.CRS.from_epsg(grid.epsg)
+    for key in ("orthophoto", "infrared", "autumn"):
+        if s.get(key):
+            grid.check(s[key], sources.crs_of_photo(s[key]))
+    project.check_clouds(grid, sources.files(s["pointcloud"], (".las", ".laz")))
+    library = Library(s.get("library") or Path(__file__).parent / "data", s.get("plant_models"))
     features = Features(s.get("features"))
     raster = Raster(sources.bounds_of_photo(s["orthophoto"]), 1.0)
     points = sources.cloud(s["pointcloud"], raster.bounds)
@@ -123,14 +122,14 @@ def run(s):
         log.warning("no infrared photo: evergreen trees can't be told apart, all trees become deciduous")
     autumn = sources.photo(s["autumn"], raster) if s.get("autumn") else None
     terrain = sources.Terrain(s["terrain_tiles"], grid)
-    buildings = sources.shapes(s.get("building_source"), raster.bounds)
-    maps = sources.terrain_map(s["map_source"], raster.bounds) | sources.map_things(s["map_source"], raster.bounds)
+    buildings = sources.shapes(s.get("building_source"), raster.bounds, crs)
+    maps = sources.terrain_map(s["map_source"], raster.bounds, crs) | sources.map_things(s["map_source"], raster.bounds, crs)
     features.ditches, features.cliffs = mapped.read_land(s["terrain_tiles"])
     maps["ditch"] = [d.bed for d in features.ditches]
-    sea = sources.shapes(s.get("sea_source"), raster.bounds)
+    sea = sources.shapes(s.get("sea_source"), raster.bounds, crs)
     log.info("photos and maps read %s", clock())
 
-    paved = terrain.paved(raster) | raster.paint(sources.stairs(s.get("stairs_source"), raster.bounds))
+    paved = terrain.paved(raster) | raster.paint(sources.stairs(s.get("stairs_source"), raster.bounds, crs))
     survey = Survey(raster.bounds, points, photo, infrared, buildings, paved, maps, sea, base, s["veg_class"], s["low_class"], autumn, s["autumn_sun"])
     del points
     features.all += mapped.Finder(maps, survey, features.all).all(s["leave_out"])
@@ -141,10 +140,6 @@ def run(s):
     log.info("%d plants: %s %s", len(plants.xy), ", ".join(f"{(plants.kind == k).sum()} {k}" for k in dict.fromkeys(plants.kind)), clock())
 
     data = shapely.box(*raster.bounds)
-    try:
-        keys = [tuple(int(v) for v in t.split("_")) for t in s.get("tile") or ()] or grid.keys(raster.bounds)
-    except ValueError:
-        sys.exit("landcoverer: write a tile as column_row, for example --tile 10_7")
     keys = [k for k in keys if grid.box(k).intersection(data).area > 1]
     if not keys:
         sys.exit("landcoverer: no data in the selected area")
@@ -158,16 +153,12 @@ def run(s):
 
     folder = out / "tiles"
     folder.mkdir(parents=True, exist_ok=True)
-    empty = dict(tile_size=grid.size, world_origin=grid.centre.tolist(), grid_origin=grid.grid.tolist(), map_origin=grid.origin.tolist(), species={}, swaps={}, tiles={})
-    manifest = empty
-    if (folder / "manifest.json").exists():                       # keep the tiles of earlier runs on the same grid
-        old = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
-        manifest = {**empty, **old} if all(np.allclose(old.get(k, np.nan), empty[k]) for k in ("tile_size", "world_origin", "grid_origin", "map_origin")) else empty
+    manifest = grid.adopt(folder / "manifest.json", dict(grid.head(), species={}, swaps={}, tiles={}))      # keeps the tiles of earlier runs on the same grid
     tiles = Tiles(folder, grid, library, features, plants, terrain, base, waters, s, scan_areas(s.get("scans")))
     covered = {}
     for key in keys:
         entry, count, _, _, swaps = tiles.write(key)
-        manifest["tiles"]["{}_{}".format(*key)] = entry
+        manifest["tiles"][grid.name(key)] = entry
         for (scan, kind), found in swaps.items():
             covered.setdefault((scan, kind), []).append((key, found))
         log.info("tile %s_%s: %s %s", *key, ", ".join(f"{k} {n}" for k, n in count.items()) or "empty", clock())
@@ -180,6 +171,7 @@ def run(s):
     x0, z0 = grid.world((fine.bounds[0], fine.bounds[3]))
     manifest["ground"] = dict(map="ground.png", origin=[float(x0), float(z0)], size=[fine.shape[1] * fine.cell, fine.shape[0] * fine.cell], textures=slots)
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    grid.save(folder)
 
     where = shapely.union_all([grid.box(k) for k in keys])
     (out / "areas").mkdir(exist_ok=True)
@@ -188,7 +180,7 @@ def run(s):
         if row["outline"].intersects(where):
             spec = dict(id=row["id"], measured={k: row[k] for k in keep if k not in row["overrides"]}, overrides=row["overrides"])
             (out / "areas" / f"{row['id']}.json").write_text(json.dumps(spec, indent=1), encoding="utf-8")
-    qgis.write(out / "landcover_report.gpkg", survey, areas, plants, planter.confidence, features, where)
+    qgis.write(out / "landcover_report.gpkg", survey, areas, plants, planter.confidence, features, where, grid.epsg)
     log.info("done in %.0f s: %s", time.time() - started, folder)
 
 

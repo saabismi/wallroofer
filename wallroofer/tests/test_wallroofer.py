@@ -146,7 +146,7 @@ def own_model(area, turn=30.0, at=(38, -3), h=10.5, empties=True, eaves=0, **cha
     names = "id;E;N;H" + ("" if empties else ";x;y;z")
     lines = [";".join([k] + ["" if v is None else f"{v:.4f}".replace(".", ",") for v in r[:3 if empties else 6]]) for k, r in rows.items()]
     (area / "gcp.csv").write_text("\n".join([names, *lines]), encoding="utf-8")
-    return "--own-model", str(area / "Own hall.glb"), str(area / "gcp.csv"), "--map-origin", "0", "0"
+    return "--own-model", str(area / "Own hall.glb"), str(area / "gcp.csv"), "--origin", "0", "0"
 
 
 @pytest.mark.parametrize("empties", [True, False])
@@ -476,7 +476,7 @@ def scan(area, *corners, name="scan"):
     entry = dict(file="scan.glb", footprint=dict(cell=0.5, origin_e=x0, origin_n=y0, rows=rows))
     data = dict(version=1, crs=dict(epsg=3067, origin_e=0.0, origin_n=0.0), models={name: entry})
     (area / "models.json").write_text(json.dumps(data), encoding="utf-8")
-    return "--scans", str(area / "models.json"), "--map-origin", "0", "0", "--tilesize", "30"
+    return "--scans", str(area / "models.json"), "--origin", "0", "0", "--tile-size", "30"
 
 
 def manifest_of(area):
@@ -495,26 +495,28 @@ def test_building_under_a_scan_goes_to_its_own_file(area):
     assert -6 < min(x) < -4.9 and 0.9 < max(x) < 2          # 40 to 46 m east, with overhangs
     assert doc["nodes"][0]["name"] == "swap_scan_buildings-col"
     report = run(area, *scan(area, 30, -10, 42, 20))        # a third of the building: it stays
-    assert "scan" not in report["b"] and set(manifest_of(area)["tiles"]) == {"0_0", "1_0"} and not manifest_of(area)["swaps"]
+    assert "scan" not in report["b"] and set(manifest_of(area)["tiles"]) == {"0_0", "3_0"} and not manifest_of(area)["swaps"]
 
 
-def test_scans_need_the_same_origin(area):
-    options = list(scan(area, 30, -10, 60, 20))
-    options[3] = "100"
-    with pytest.raises(SystemExit, match="map origin"):
+def test_scans_need_the_same_projection(area):
+    options = scan(area, 30, -10, 60, 20)
+    data = json.loads((area / "models.json").read_text(encoding="utf-8"))
+    data["crs"]["epsg"] = 3879
+    (area / "models.json").write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(SystemExit, match="another epsg"):
         run(area, *options)
 
 
 def test_one_tile_keeps_the_others_in_the_manifest(area):
-    grid = "--map-origin", "0", "0", "--tilesize", "30"
+    grid = "--origin", "0", "0", "--tile-size", "30"
     run(area, *grid)
     before = manifest_of(area)
-    assert set(before["tiles"]) == {"0_0", "1_0"}
+    assert set(before["tiles"]) == {"0_0", "3_0"}
     low, high = np.split(np.array(before["tiles"]["0_0"]["bounds"]["buildings"]), 2)
     assert low[0] == pytest.approx(-15, abs=1) and high[0] == pytest.approx(1, abs=1) and 17.8 < high[1] < 20
-    run(area, *grid, "--tile", "1_0")
+    run(area, *grid, "--tile", "3_0")
     assert manifest_of(area) == before
-    run(area, "--map-origin", "0", "0", "--tilesize", "50", "--tile", "0_0")
+    run(area, "--origin", "0", "0", "--tile-size", "50", "--tile", "0_0", "--area-file", str(area / "other.json"))
     assert set(manifest_of(area)["tiles"]) == {"0_0"}       # another grid: nothing to keep
 
 
@@ -788,7 +790,7 @@ def test_neighbour_in_another_tile_gives_the_same_wall(area):
     shapes = [box(100, 0, 148, 16), box(148, 0, 170, 10)]                   # a shop and its outbuilding, one tile each
     shapes.append(box(0, 0, 5, 5).buffer(0))                                # sets where the grid begins
     gpd.GeoDataFrame(dict(name=["a", "b", "c"], LUOKKA=[42221.0, 42261.0, 42261.0]), geometry=shapes, crs=3067).to_file(area / "plan.gpkg")
-    (b,) = run(area, "--tile", "1_0").values()
+    (b,) = run(area, "--tile-size", "150", "--tile", "15_0").values()
     assert (b["id"], b["wall"], b["wall_from"]) == ("b", "render_white", "a")
     assert not (area / "out/buildings/a.json").exists()                     # only studied, not built
     spec = json.loads((area / "out/buildings/b.json").read_text(encoding="utf-8"))

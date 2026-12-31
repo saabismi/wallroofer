@@ -1,6 +1,6 @@
 # Generator issues and plans
 
-Updated 2026-12-31 12:43 (Helsinki time)
+Updated 2026-12-31 14:00 (Helsinki time)
 
 This is the to-do list for the generator.
 
@@ -45,9 +45,9 @@ An issue can belong to several programs. It stays open until every part is done.
 | P5 | viewer | VR viewing with the Varjo headset | Plan written |
 | P6 | roader, landcoverer | Remaining Maastotietokanta features: piers, sports areas, chimneys, masts and towers, reeds, boulders and rocks, storage areas, more marsh detail | On hold |
 | P7 | wallroofer | Hand-read facades of more large buildings from photos | On hold |
-| P8 | all, viewers | Name tiles by real coordinates, 200 m tiles by default, any extent can be extended later | Started 2026-12-31 |
-| P9 | all | One shared .toml config file for wallroofer, roader and landcoverer | Approved: the tile naming thread does it with P8 |
-| P10 | all, viewers | The programs must not rely on the Godot viewer's folder | Approved: the tile naming thread does the rest with P8 |
+| P8 | all, viewers | Name tiles by real coordinates, 200 m tiles by default, any extent can be extended later | Done 2026-12-31 (branch tile-names). Needs one whole-area run |
+| P9 | all | One shared .toml config file for wallroofer, roader and landcoverer | Done 2026-12-31 (branch tile-names) |
+| P10 | all, viewers | The programs must not rely on the Godot viewer's folder | Done 2026-12-31 (branch tile-names) |
 
 ## Issue details
 
@@ -163,9 +163,15 @@ Today tiles are 150 m and numbered from one origin, so names don't say where a t
 - To take into account: the viewers (Godot and Historyviewer) must follow the new names and size. The old hand-made layers compared with B, N and V are on 150 m tiles and won't line up without being re-cut. Everything needs one new whole-area run.
 - Why 200 m: nicer names, about 330 tiles for the current area (about 600 at 150 m, 1,300 at 100 m), and fewer files and draw calls for old hardware. Not measured in Historyviewer.
 
+- Done: `tile-size`, `epsg`, `origin` and `extent` are settings, and the programs write the area file (`examples/areas/tapiola_otaniemi_keilaniemi.json`, 380 tiles). The origin is the zero point that the old tiles had, so the scans and the hand-made layers stay where they were. In Godot the old 150 m layers can still be compared with B, N and V: an old tile is swapped when its middle is inside a new one, so the edges don't match exactly.
+
 ### P9: One shared config file
 Combine the .toml files into one, so that the programs no longer have their own. The file is organised mainly around data sources, not around programs: an input such as the point cloud is written once, and every program that needs it uses it. It must still be possible to give a program different data from the others, for example another point cloud. Each program also has its own section, to some extent, for the settings that are only its own. Shared things (area, data paths, tile size, projection, output and viewer paths) are written once. Today each program has its own file and rejects keys it doesn't know. The example configs, docs and run_all.bat have to follow. It touches P1, whose proposal writes three separate files, and fits well together with P8.
+
+Done: `examples/tapiola_otaniemi_keilaniemi.toml` and `examples/otaniemi.toml` replace the seven old files. The layout and a template are in docs/usage.md. otaniemi_dense.toml is now a commented line in otaniemi.toml.
 
 ### P10: The programs don't rely on the Godot viewer's location
 The programs should not depend on where the Godot project is, or on it existing at all. run_all.bat had the viewer's path written into it and copied each program's tiles there, roader's before landcoverer ran. Each program should take the earlier program's output straight from that output folder, so the whole run works without any viewer. Copying to the viewer is done by you by hand.
 Partly done on 2026-12-29: run_all.bat no longer copies to the viewer, and landcoverer reads roader's tiles from roader's output folder. Still open: the configs read the tile grid (manifest.json), the scans (models.json) and the plant models from the viewer's folder.
+
+Done: the tile grid comes from the area file. The scans and the plant models are copies in testdata (`scans.json` and `plant_models`). When you change a scan's place in the viewer, copy its models.json there again. landcoverer now always copies the plant models beside its tiles.
