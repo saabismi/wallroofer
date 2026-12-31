@@ -4,9 +4,9 @@ How to put a model you made yourself, for example in Blender, or a photogrammetr
 
 **In short**
 
-- **Does everything have to be run again?** No. Only wallroofer, and only the tiles around the model. roader and landcoverer don't need a new run.
+- **Does everything have to be run again?** No. Only wallroofer, and only the tiles that the model is in. roader and landcoverer don't need a new run.
 - **Does it show in the Godot viewer (tapio-ota-viewer)?** Yes, when the camera is within 300 m of it. Farther away you see the generated building.
-- **Does it show in Aikalaatikko (earlier Historyviewer)?** Not yet. It shows the generated building instead. See [Aikalaatikko](#aikalaatikko).
+- **Does it show in Aikalaatikko (earlier Historyviewer)?** Yes, at every distance where buildings are shown, after you have run its converter. See [Aikalaatikko](#aikalaatikko).
 
 ## 1. Prepare the model in Blender
 
@@ -29,12 +29,12 @@ If you leave `H` empty, wallroofer uses the height of the terrain there, so do t
 
 ## 3. Add the model to the config file
 
-Add this to the end of your config file. Repeat the block for each model:
+Add this to the end of your config file, for example `examples/tapiola_otaniemi_keilaniemi.toml`. Repeat the block for each model:
 
 ```toml
 [[data.own-models]]
-file = "my_models/town_hall.glb"
-points = "my_models/town_hall_gcp.csv"
+file = "models/town_hall.glb"
+points = "models/town_hall_gcp.csv"
 ```
 
 The paths start from the folder you run the command in. Keep the blocks of your earlier models in the file: a model whose block is missing is dropped in the next run.
@@ -43,17 +43,19 @@ The other settings (`name`, `scale`, `terrain-fit`) and the accuracy of the poin
 
 ## 4. Run wallroofer for that place
 
-Use the **same output folder** as in your last whole run, so that the other tiles stay as they are. If the config file names it, nothing more is needed. Give the area around the model in map coordinates, with about 50 m extra on every side: west, south, east, north.
+Run it in the repository's root folder and name the tile that the model is in:
 
 ```shell
-wallroofer -c my_config.toml --extent 379540 6673330 379740 6673540
+wallroofer -c examples/tapiola_otaniemi_keilaniemi.toml --tile 3796_66734
 ```
 
-wallroofer builds every tile that the area touches. If you know the tiles, you can name them instead, for example `--tile 3794_66732`.
+A tile is named by its south-west corner in hundreds of metres. Tiles are 200 m wide, so the numbers are even: a building at E 379642, N 6673435 is in `3796_66734`. If the model reaches into other tiles, repeat `--tile` for each of them.
+
+The output folder comes from the config file. The other tiles there stay as they are, and roader's terrain is read straight from its own output folder. You can also run everything again with `run_all.bat`, but that takes much longer.
 
 Then read the log. It tells how far each point is from its place in the model, and warns about points that don't fit. A warning usually means a typing mistake in a coordinate or two names that are swapped.
 
-- If it says `no buildings in the selected area`, make the area larger until it includes a generated building.
+- If it says `no buildings in the selected area`, add a neighbouring tile that has a generated building.
 - `report.json` and `report.gpkg` will have only the buildings of this run. Copy them first if you still need the ones of the whole area.
 
 ## 5. See it in the Godot viewer
@@ -81,6 +83,9 @@ Export it again to the same file and do steps 4 and 5 again.
 
 ## Aikalaatikko
 
-Aikalaatikko's converter, `convert_wallroofer_tiles.py`, doesn't read your own models. It takes the generated buildings that the model hides in Godot, so in Aikalaatikko they stay visible. If there is no generated building at the place, nothing shows there.
+Aikalaatikko's converter, `convert_wallroofer_tiles.py`, puts the model into the buildings of the tile where its middle is, and leaves out the generated buildings that the model hides in Godot. The whole model is in that one tile, also the parts that reach over its edge. Small parts, such as window frames, are left out far away, as in other buildings.
 
-To change how the building looks in both viewers, edit the generated building instead, see [One building](usage.md#one-building). Then run wallroofer for that place, copy the tiles as in step 5 and run the converter again.
+1. Copy the tiles as in step 5. `models.json` and the folder `models` have to come along.
+2. Run the converter as Aikalaatikko's user guide tells. Its log has a line for each model, with the tile it went to.
+
+Run the converter again whenever you change the model or its `nudge`. `load_radius` has no effect in Aikalaatikko.
